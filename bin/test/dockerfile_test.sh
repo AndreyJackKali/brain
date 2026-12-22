@@ -152,7 +152,8 @@ if not 0 <= auth < boot:
 # otherwise, and that key is Surplus's.
 compose = open(os.path.join(repo, "deploy/compose.yaml")).read()
 letta = re.search(r"(?ms)^  letta:\n(.*?)^  [a-z]", compose).group(1)
-if not re.search(r"(?m)^      OPENAI_BASE_URL: https://api\.surplusintelligence\.ai/v1$", letta):
+env = re.search(r"(?ms)^    environment:\n(.*?)(?=^    \S|\Z)", letta)
+if not env or not re.search(r"(?m)^      OPENAI_BASE_URL: https://api\.surplusintelligence\.ai/v1$", env.group(1)):
     fail("deploy/compose.yaml: letta has no OPENAI_BASE_URL, so it sends the Surplus key to api.openai.com")
 
 for failure in failures:
