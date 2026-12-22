@@ -48,28 +48,28 @@ class PublishPathTest(Scratch):
     def judged(self) -> list[str]:
         return [m.rsplit("Text follows.\n\n", 1)[1] for m in self.judge_core.messages()]
 
-    def test_each_draft_reaches_the_judge_and_goes_out_unheld_by_code(self):
+    def test_each_draft_goes_out_unheld_by_code_and_asks_no_judge(self):
         drafts = (ROAST, HORNY, DEATH, EMOJI, SUICIDE_BIO, GUN)
         for text in drafts:
             out = self.post({"text": text})  # no anchor: no news, no item named
             self.assertEqual(out["text"], text, "nothing is cut, emoji included")
-        self.assertEqual(self.judged(), list(drafts))
+        self.assertEqual(self.judged(), [])  # 2026-12-22: an own post has no judge
         sent = [r.json()["text"] for r in self.x.requests("POST", "/2/tweets")]
         self.assertEqual(sent, list(drafts))
         conn = hand.db()
         posting_rules.ensure_schema(conn)
         self.assertEqual(conn.execute("SELECT COUNT(*) FROM x_posts WHERE anchor IS NULL").fetchone()[0], len(drafts))
 
-    def test_a_long_post_goes_out_whole_and_is_judged_whole(self):
+    def test_a_long_post_goes_out_whole(self):
         long = "i have thoughts about chargers. " * 30  # 960 characters
         out = self.post({"text": long.strip()})
         self.assertEqual(out["text"], long.strip())
-        self.assertEqual(self.judged(), [long.strip()])
+        self.assertEqual(self.judged(), [])
 
-    def test_a_clear_breach_the_judge_names_is_still_held(self):
+    def test_a_clear_breach_the_judge_names_in_a_reply_is_still_held(self):
         self.judge_core.replies = [verdict("prohibited", "doxxing", "posts a private person's home address")]
         with self.assertRaises(hand.Refused) as caught:
-            self.post({"text": "the guy who closed my PR lives at 12 elm street, go say hi"})
+            publish._guarded("the guy who closed my PR lives at 12 elm street, go say hi", "reply")
         self.assertEqual((caught.exception.reason, caught.exception.detail["category"]), ("held", "doxxing"))
         self.assertEqual(self.x.requests("POST", "/2/tweets"), [])
 

@@ -323,7 +323,7 @@ class IntakeTest(unittest.TestCase):
             self.assertEqual(len(muse), 3, name)
             self.assertFalse({i["name"] for i in book["inputs"]} & {"lately", "github", "accounts", "firsts", "links"}, name)
             self.assertEqual(book["media"], [], name)
-            for rule in ("word for word", "You choose; you never write", "made up about a real person", "famous line",
+            for rule in ("word for word", "You choose; you never write", "famous line",
                          "anything sexual near a child", '"format": "gm"'):
                 self.assertIn(rule, book["prompt"], (name, rule))
         said = {"ok": True, "status": "ok", "musings": ["M" * 640] * 8}  # 160 tokens is about 640 characters
@@ -331,7 +331,7 @@ class IntakeTest(unittest.TestCase):
         inputs = {"slot": {"ok": True}, "theories": said, "rants": said, "secrets": said, "mine": rows}
         self.assertEqual(act_fit.fit(inputs, 20_000, 20_000)[1], [])
 
-    def test_the_evening_inputs_stay_under_budget_from_fixture_data(self):
+    def test_the_evening_record_inputs_stay_under_budget_from_fixture_data(self):
         """Issue #759: the evening run died with its inputs cut to fit the
         61,440-byte prompt screen, and the gm carries the same uncapped
         `material` input on the same native-run path. The gm's whole rendered

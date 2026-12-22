@@ -6,7 +6,8 @@ comes back as it is: nothing filtered, ranked or rewritten. Most
 of it is noise and some of it is great. Whoever asked picks.
 
 Asking my own model reaches no one, so it runs under DRY_RUN. Nothing here is
-posted: a post still goes through the hand that posts and its guard.
+posted. What it said is kept for a few days (said.py), so hands/x can tell a
+post that is my raw voice word for word and leave its words alone.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from .. import hand
 from ..tinker import jobs
+from . import said
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS musings (
@@ -75,10 +77,11 @@ def musings(instructions: str, n: int, temperature: float, tokens: int) -> dict:
             return exc
 
     with ThreadPoolExecutor(MOST) as pool:
-        said = list(pool.map(one, range(n)))
-    texts = [text for text in said if isinstance(text, str)]
+        answers = list(pool.map(one, range(n)))
+    texts = [a for a in answers if isinstance(a, str) and a.strip()]
     if not texts:
-        raise said[0]
+        raise next((a for a in answers if isinstance(a, hand.HandError)), hand.HandError("Tinker answered no text"))
+    said.keep(texts)
     return {"status": "ok", "musings": texts}
 
 

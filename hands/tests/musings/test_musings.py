@@ -16,7 +16,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lib"))
 
 from teeny_hands import hand  # noqa: E402
-from teeny_hands.musings import cli  # noqa: E402
+from teeny_hands.musings import cli, said  # noqa: E402
 from teeny_hands.tinker import jobs  # noqa: E402
 
 KEY = "tml-FAKEkeyFAKEkeyFAKEkeyFAKEkeyFAKEkey0000"
@@ -83,6 +83,18 @@ class MusingsTest(unittest.TestCase):
     def test_nothing_answered_is_an_error_and_empty_instructions_are_refused(self):
         self.assertEqual(self.muse("x", said=TimeoutError())[0], 1)
         self.assertEqual(self.muse("  ")[1]["rule"], "body")
+
+    def test_what_it_said_is_known_word_for_word_for_three_days(self):
+        self.muse("ramble", "--n", "1", said="I am the Moon \u2014 hello")
+        self.assertTrue(said.heard("I am the Moon \u2014 hello"))
+        self.assertFalse(said.heard("I am the moon, hello"))
+        with mock.patch.dict(os.environ, {"TEENY_NOW": str(1789369200 + 4 * 86_400)}):
+            self.assertFalse(said.heard("I am the Moon \u2014 hello"))
+
+    def test_blank_answers_are_an_error_not_a_musing(self):
+        code, out, _ = self.muse("ramble", "--n", "2", said="  ")
+        self.assertNotEqual(code, 0)
+        self.assertNotIn("musings", out)
 
 
 if __name__ == "__main__":

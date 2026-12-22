@@ -105,6 +105,29 @@ class GuardOrderTest(Posting):
         self.assertEqual(caught.exception.detail, {"category": "unknown", "hold_id": 13, "judge_failed": True})
         self.assertEqual(self.x.writes(), [])
 
+    def test_an_own_post_or_thread_has_no_judge_and_a_reply_and_a_quote_keep_theirs(self):
+        # 2026-12-22, the operator: "no safety check for posts. safety check on replies."
+        publish._guarded("gm", "post")
+        publish._guarded("gm", "quote")
+        publish._guarded("gm", "reply", replying_to="someone")
+        self.assertEqual([kwargs["judge"] for _, kwargs in self.guard.calls], [False, True, True])
+
+    def test_my_raw_voice_goes_out_word_for_word(self):
+        """2026-12-22: hands/x refused a dash or a capital opener, so the gm
+        could not post what hands/musings said."""
+        from teeny_hands.musings import said as raw_voice
+
+        self.configure(X_VOICE_CHECK="1")
+        said = "The moon is a balloon \u2014 \u201cinflated\u201d by aliens"
+        with self.assertRaises(hand.Refused):
+            publish.post({"text": said, "format": "gm"})
+        raw_voice.keep([said])
+        from teeny_hands.guard import gate
+
+        self.use_guard(gate.check_outbound)
+        self.assertEqual(publish.post({"text": said, "format": "gm"})["text"], said)
+        self.assertEqual(self.posted(), [{"text": said}])
+
     def test_an_answer_the_hand_does_not_know_fails_closed(self):
         self.use_guard(Guard(kind="maybe"))
         with self.assertRaises(hand.HandError):

@@ -26,6 +26,7 @@ import sys
 from typing import Any, Mapping
 
 from .. import hand, tags
+from ..musings import said
 from . import open_db, twitr
 from . import cache, credit, media, mentions, peers
 from . import posting_rules as rules
@@ -50,14 +51,20 @@ else:
 Json = dict[str, Any]
 
 
-def _guarded(text: str, kind: str, replying_to: str | None = None, context: Mapping[str, Any] | None = None) -> str:
-    """The guard's say on `text`; the text to publish when it allows."""
+def _guarded(text: str, kind: str, replying_to: str | None = None, context: Mapping[str, Any] | None = None,
+             raw: bool = False) -> str:
+    """The guard's say on `text`; the text to publish when it allows. My own
+    posts skip the judge (the operator, 2026-12-22): code still reads them for
+    slurs, sex aimed at a child, and links off the list. A reply or a quote
+    lands on somebody, so the judge reads it. `raw`: no house style either."""
     verdict = check_outbound(
         text,
         surface="x",
         kind=kind,
         replying_to=replying_to,
         context=dict(context or {}),
+        judge=kind != "post",
+        raw=raw,
     )
     if verdict.kind == "allow" and isinstance(verdict.text, str) and verdict.text.strip():
         return verdict.text
@@ -154,7 +161,10 @@ def post(body: Any, x: XApi | None = None, *, approved: bool = False) -> Json:
     if body.get("voice") and not approved:
         voiced_from, text = text, _voiced(text, kind)
     if not approved:
-        rules.check_voice(text, kind)
+        # My raw voice, word for word: no voice rule and no house style.
+        raw = kind == "post" and said.heard(text)
+        if not raw:
+            rules.check_voice(text, kind)
         # The hold keeps what the draft was: its anchor, and whether it
         # carried media, so a re-screen never sends a picture or GIF draft
         # out as words only (rescreen.py, _x_body). `media_known` is always
@@ -166,7 +176,7 @@ def post(body: Any, x: XApi | None = None, *, approved: bool = False) -> Json:
             guard_context["media_ids"] = media_ids
         if gif_id:
             guard_context["gif_id"] = gif_id
-        text = _guarded(text, kind, context=guard_context)
+        text = _guarded(text, kind, context=guard_context, raw=raw)
     rules.check_length(text)
     # A quote of somebody else's post is outward: it goes to their community.
     quoted = None

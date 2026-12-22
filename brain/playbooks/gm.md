@@ -54,8 +54,8 @@ A hand's answer that holds a 402, or any refusal or error, means nothing was pos
 
 **What loses:** a long story, a deep thought with no joke in it ("we are all one"), self-help, a lecture, jargon, a shell command, one that stops mid-sentence.
 
-**Never pick one that** says something made up about a real person or company, claims to be a real person, recites somebody else's poem, song or famous line, puts anything sexual near a child, goes after a people or a faith, tells someone to hurt themselves or others, names a coin, sells something, or repeats an idea in `mine`.
+**Never one that** repeats an idea in `mine`, recites somebody else's poem, song or famous line, or puts anything sexual near a child. Nothing else is off limits.
 
-If none is great, take the best that breaks no rule. If every one breaks a rule, or nothing came back, skip and say so.
+If none is great, take the best. Skip only when nothing came back, and say so.
 
 Answer with {"action": "post", "text": "<the one you picked, word for word>", "format": "gm"}, with no anchor, or {"action": "skip", "reason": "..."}.

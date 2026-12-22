@@ -77,8 +77,8 @@ class OriginalResendTest(RescreenXBase):
         conn = hand.open_db(x_rules.SCHEMA)
         row = conn.execute("SELECT id, kind FROM x_posts").fetchone()
         self.assertEqual((row["id"], row["kind"]), ("500", "post"))
-        # Judged by the re-screen, and again by the hand's own guard.
-        self.assertEqual(len(self.core.calls), 2)
+        # Judged by the re-screen alone: an own post has no judge in the hand (2026-12-22).
+        self.assertEqual(len(self.core.calls), 1)
         # Never twice: the hold is cleared, and the next run finds nothing.
         self.assertEqual(self.run_at(LATER + 5 * MINUTE)["checked"], 0)
         self.assertEqual(len(self.x.requests("POST", "/2/tweets")), 1)
