@@ -359,6 +359,8 @@ class IntakeTest(unittest.TestCase):
             ]},
             # `links`: today's one link post is still free.
             "links": {"left": 1},
+            # `musings`: sixteen rambles, most of them short.
+            "musings": {"status": "ok", "musings": ["M" * 1500] * 3 + ["M" * 250] * 13},
             # `show-made` (#764): today's own `show` posts, at most one row.
             "show-made": {"posts": [{"format": "show", "text": "T" * 270}]},
         }

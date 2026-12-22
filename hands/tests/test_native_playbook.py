@@ -165,6 +165,18 @@ class NativePlaybookTest(unittest.TestCase):
             self.assertNotIn("## the workshop", native_playbook.message(book), output)
             self.assertNotIn(["hands/guard", "truth"], native_playbook.spec(book)["helpers"], output)
 
+    def test_a_musing_is_posted_word_for_word_not_workshopped(self):
+        """2026-12-22: the gm posts one of my raw voice's rambles as it was
+        said. The workshop would rewrite it, cut it and ask for its facts."""
+        gm = native_playbook.message(playbook.load(REPO / "brain", "gm", HANDS))
+        self.assertIn("When `musings` holds one worth posting, there is no workshop", gm)
+        self.assertNotIn("there is no workshop", native_playbook.message(self.write()))
+        for name in ("gm", "gm-catchup"):
+            book = playbook.load(REPO / "brain", name, HANDS)
+            entry = next(e for e in book["inputs"] if e["name"] == "musings")
+            self.assertEqual((entry["argv"][0], entry["required"]), ("hands/musings", False))
+            self.assertIn("**word for word**", book["prompt"])
+
     def test_the_cli_prints_the_message_and_the_spec(self):
         import subprocess
 

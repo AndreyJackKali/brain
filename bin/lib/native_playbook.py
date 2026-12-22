@@ -204,9 +204,15 @@ def _workshop(book: dict) -> list[str]:
     """How an original X post is made: in turns, never the first draft."""
     if not workshops(book):
         return []
+    first = [
+        "**When `musings` holds one worth posting, there is no workshop:** post it word for word, with no takes, no "
+        "rewrite, no cut to 200, no `truth` check and no picture. The steps below are for a day without one.",
+        "",
+    ] if any(entry["name"] == "musings" for entry in book["inputs"]) else []
     return [
         "## the workshop: get the post right before it goes out",
         "",
+        *first,
         "You have many turns in this run: use them. Never post your first draft. After the inputs:",
         "",
         "1. Write down the three biggest real steps in the inputs, each with its id, and pick the one a stranger "
