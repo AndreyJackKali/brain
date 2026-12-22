@@ -6,12 +6,12 @@
 // each agent holds); the checks here are the tool's own and hold without it.
 //
 // memory_forget is the one that can destroy. It deletes only the learnings whose text matches
-// the query, needs a reason that goes into CortexDB's audit note, and refuses when more than
-// MAX_FORGET match, so a loose query forgets nothing. It never asks CortexDB to forget a whole
-// scope: the original @cortexdb/openclaw 0.1.4 ignored its query and did exactly that.
-import type { CortexClient } from "../../src/memory/cortex.js";
+// the query, needs a reason that goes into the Gateway's log, and refuses when more than
+// MAX_FORGET match, so a loose query forgets nothing. It deletes by id, one at a time, and has no
+// way to clear the store: the original @cortexdb/openclaw 0.1.4 ignored its query and wiped the whole scope.
+import { searchable, type LettaClient } from "../../src/memory/letta.js";
 import type { ClientSource } from "./client.js";
-import type { CortexPluginConfig } from "./config.js";
+import type { LettaPluginConfig } from "./config.js";
 import { CHARS_PER_TOKEN, clip } from "./recall.js";
 import { screenForStore } from "./screen.js";
 
@@ -24,7 +24,7 @@ export const MAX_FORGET = 5;
 export const MIN_REASON_CHARS = 8;
 /** A query shorter than this would match nearly everything. */
 export const MIN_QUERY_CHARS = 3;
-/** Newest learnings a forget looks through for matches (pages of 200). */
+/** Newest learnings holding the query's longest word that a forget looks through for matches. */
 const FORGET_SCAN = 2000;
 const KINDS = ["fact", "preference", "decision", "other"];
 
@@ -50,11 +50,12 @@ export function matches(query: string, text: string): boolean {
 
 export class MemoryTools {
   constructor(
-    private readonly config: CortexPluginConfig,
+    private readonly config: LettaPluginConfig,
     private readonly source: ClientSource,
+    private readonly log: (message: string) => void = () => undefined,
   ) {}
 
-  private client(): CortexClient | ToolResult {
+  private client(): LettaClient | ToolResult {
     return this.source.get() ?? refuse("memory is not reachable right now");
   }
 
@@ -79,16 +80,16 @@ export class MemoryTools {
     }
   }
 
-  private async recall(client: CortexClient, p: Record<string, unknown>): Promise<ToolResult> {
+  private async recall(client: LettaClient, p: Record<string, unknown>): Promise<ToolResult> {
     const query = asString(p.query).trim();
     if (!query) return refuse("query is required");
     const limit = asLimit(p.limit, 10, 30);
-    const texts = (await client.recall(query.slice(0, 2000), this.config.tools.resultTokens, limit)).slice(0, limit);
+    const texts = await client.recall(query.slice(0, 2000), limit);
     const body = clip(texts, this.config.tools.resultTokens);
     return done(body || "Nothing in memory bears on that.", { count: texts.length });
   }
 
-  private async list(client: CortexClient, p: Record<string, unknown>): Promise<ToolResult> {
+  private async list(client: LettaClient, p: Record<string, unknown>): Promise<ToolResult> {
     const limit = asLimit(p.limit, 20, 100);
     const page = await client.listLearnings({ limit, ...(asString(p.cursor) ? { cursor: asString(p.cursor) } : {}) });
     const items = page.items.map((i) => ({ id: i.id, observed_at: i.meta.observed_at, text: i.text.slice(0, 300) }));
@@ -99,7 +100,7 @@ export class MemoryTools {
     return done(text || "No memories stored yet.", { items, next_cursor: page.next_cursor });
   }
 
-  private async store(client: CortexClient, p: Record<string, unknown>): Promise<ToolResult> {
+  private async store(client: LettaClient, p: Record<string, unknown>): Promise<ToolResult> {
     const raw = asString(p.content);
     if (!raw.trim()) return refuse("content is required");
     if (raw.length > this.config.tools.maxStoreChars) return refuse(`content is ${raw.length} characters; the limit is ${this.config.tools.maxStoreChars}`);
@@ -110,32 +111,32 @@ export class MemoryTools {
     return done(`Stored (${got.id}).`, { id: got.id });
   }
 
-  private async forget(client: CortexClient, p: Record<string, unknown>): Promise<ToolResult> {
+  private async forget(client: LettaClient, p: Record<string, unknown>): Promise<ToolResult> {
     const query = asString(p.query).trim();
     const reason = asString(p.reason).trim();
     if (query.length < MIN_QUERY_CHARS) return refuse(`query must be at least ${MIN_QUERY_CHARS} characters: it says which memories to delete`);
-    if (reason.length < MIN_REASON_CHARS) return refuse(`reason is required (at least ${MIN_REASON_CHARS} characters): it goes into the audit note`);
+    if (reason.length < MIN_REASON_CHARS) return refuse(`reason is required (at least ${MIN_REASON_CHARS} characters): it goes into the log`);
     const found: { id: string; text: string }[] = [];
+    // Letta narrows the scan to what holds the query's longest word; matches() then decides.
+    const search = searchable(query.split(/\s+/).reduce((a, b) => (b.length > a.length ? b : a), ""));
     let cursor: string | undefined;
     let scanned = 0;
     do {
-      const page = await client.listLearnings({ limit: 200, ...(cursor ? { cursor } : {}) });
+      const page = await client.listLearnings({ limit: 200, ...(search ? { search } : {}), ...(cursor ? { cursor } : {}) });
       for (const item of page.items) if (matches(query, item.text)) found.push({ id: item.id, text: item.text });
       scanned += page.items.length;
       cursor = page.next_cursor ?? undefined;
     } while (cursor && scanned < FORGET_SCAN);
     if (cursor && found.length > 0) {
-      return refuse(`more than ${FORGET_SCAN} memories are stored and I could not look through all of them, so I cannot tell how many match: nothing was deleted. Make the query more specific.`);
+      return refuse(`more than ${FORGET_SCAN} memories come near that query and I could not look through all of them, so I cannot tell how many match: nothing was deleted. Make the query more specific.`);
     }
-    if (found.length === 0 && cursor) return done(`Nothing matched in the newest ${scanned} memories, so nothing was deleted.`, { matched: 0, forgotten: 0 });
+    if (found.length === 0 && cursor) return done(`Nothing matched in the newest ${scanned} memories that come near it, so nothing was deleted.`, { matched: 0, forgotten: 0 });
     if (found.length === 0) return done("Nothing matched, so nothing was deleted.", { matched: 0, forgotten: 0 });
     if (found.length > MAX_FORGET) {
       return refuse(`${found.length} memories match that query, and I delete at most ${MAX_FORGET} at a time: nothing was deleted. Make the query more specific (memory_list shows what is stored).`);
     }
-    const forgotten = await client.forget(
-      found.map((f) => f.id),
-      { reason },
-    );
+    const forgotten = await client.forget(found.map((f) => f.id));
+    this.log(`teeny-letta: forgot ${forgotten} (${found.map((f) => f.id).join(", ")}): ${reason.replace(/\s+/g, " ").slice(0, 200)}`);
     const shown = found.map((f) => `- ${f.id} ${f.text.replace(/\s+/g, " ").slice(0, 120)}`).join("\n");
     return done(`Deleted ${forgotten} of ${found.length} matching ${found.length === 1 ? "memory" : "memories"}:\n${shown}`, { matched: found.length, forgotten, ids: found.map((f) => f.id) });
   }
@@ -145,7 +146,7 @@ export class MemoryTools {
 export const TOOL_SPECS: Record<ToolName, { label: string; description: string; parameters: Record<string, unknown> }> = {
   memory_recall: {
     label: "Memory recall",
-    description: "Search long-term memory (CortexDB) for what is remembered about a topic. Relevant memories are already recalled into your context each turn; use this to look something up on purpose.",
+    description: "Search long-term memory (Letta) for what is remembered about a topic. Relevant memories are already recalled into your context each turn; use this to look something up on purpose.",
     parameters: {
       type: "object",
       additionalProperties: false,
@@ -183,7 +184,7 @@ export const TOOL_SPECS: Record<ToolName, { label: string; description: string; 
   },
   memory_forget: {
     label: "Memory forget",
-    description: `Delete the stored memories whose text matches the query (every word of it must appear). Needs a reason, which is written to the audit note. Refuses, and deletes nothing, if more than ${MAX_FORGET} memories match. Use it only to retract something that is wrong or was meant to stay private.`,
+    description: `Delete the stored memories whose text matches the query (every word of it must appear). Needs a reason, which is written to the log. Refuses, and deletes nothing, if more than ${MAX_FORGET} memories match. Use it only to retract something that is wrong or was meant to stay private.`,
     parameters: {
       type: "object",
       additionalProperties: false,

@@ -64,7 +64,7 @@ export const TOOL_MAP: Record<string, string[]> = {
   camoufox: ["camoufox"],
   tool_search: ["tool_search"],
   // None here: memory-core's memory_search/memory_get belong to OpenClaw's own memory plugin, which the Gateway
-  // runs without. Teeny's memory is CortexDB, owned by teeny-cortexdb (plugins.slots.memory), which recalls into
+  // runs without. Teeny's memory is Letta, owned by teeny-letta (plugins.slots.memory), which recalls into
   // the prompt itself; its four tools exist only when that plugin is in the config, and `toolIds(names, true)`
   // adds them (MEMORY_TOOLS). Naming a tool no plugin registers made OpenClaw warn "allowlist contains unknown entries".
   memory: [],
@@ -72,7 +72,7 @@ export const TOOL_MAP: Record<string, string[]> = {
 };
 
 /**
- * What the "memory" tool of an agent definition becomes when teeny-cortexdb is in the Gateway's config.
+ * What the "memory" tool of an agent definition becomes when teeny-letta is in the Gateway's config.
  * Not OpenClaw's memory_search/memory_get, which are its core's (tool catalog, group:memory).
  */
 export const MEMORY_TOOLS = ["memory_recall", "memory_list", "memory_store", "memory_forget"];

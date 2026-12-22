@@ -439,7 +439,7 @@ describe("the per-run reply caps (the mind's inbox pass)", () => {
   });
 });
 
-describe("the memory tools of teeny-cortexdb", () => {
+describe("the memory tools of teeny-letta", () => {
   const all = ["memory_recall", "memory_list", "memory_store", "memory_forget"];
 
   it("belong to no agent while the memory plugin is not in the config", async () => {

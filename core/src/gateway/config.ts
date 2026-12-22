@@ -10,8 +10,8 @@
 //  - hooks.enabled=false, the chat-completions and responses HTTP endpoints
 //    off, the control UI off, update.checkOnStart=false, mDNS off;
 //  - plugins limited by allowlist to the browser plugin and Teeny's own local
-//    `teeny-guardrails` plugin (when its directory exists) and `teeny-cortexdb`, which owns the
-//    memory slot (when CortexDB is configured; otherwise the slot is "none" and memory-core stays off),
+//    `teeny-guardrails` plugin (when its directory exists) and `teeny-letta`, which owns the
+//    memory slot (when Letta is configured; otherwise the slot is "none" and memory-core stays off),
 //    `teeny-lanes` (brain/lanes.toml: each session's model, and a token ledger per lane and thread),
 //    `teeny-captcha` (the browser operator's step past a captcha),
 //    `teeny-camoufox` (the operator's second browser, a hardened Firefox, when Camoufox is installed),
@@ -26,7 +26,7 @@ export const GATEWAY_TOKEN_ENV = "OPENCLAW_GATEWAY_TOKEN";
 export const MODEL_KEY_ENV = "LOCAL_OPENAI_API_KEY";
 export const PROVIDER_ID = "local-openai";
 export const GUARDRAILS_PLUGIN_ID = "teeny-guardrails";
-export const CORTEX_PLUGIN_ID = "teeny-cortexdb";
+export const LETTA_PLUGIN_ID = "teeny-letta";
 export const LANES_PLUGIN_ID = "teeny-lanes";
 export const CAPTCHA_PLUGIN_ID = "teeny-captcha";
 export const CAMOUFOX_PLUGIN_ID = "teeny-camoufox";
@@ -96,11 +96,11 @@ export interface GatewayConfigInput {
   /** The policy the plugin enforces (agents/guardrails.ts buildGuardrailsPolicy). */
   guardrailsPolicy?: Record<string, unknown>;
   /**
-   * Teeny's memory plugin, which then owns `plugins.slots.memory`: core/plugins/teeny-cortexdb with its config
-   * (memory/plugin.ts buildCortexPluginConfig). Left out when CortexDB is not configured (no engine stored, no
-   * CORTEX_API_URL): the slot stays "none" and the Gateway has no memory, as in the lab.
+   * Teeny's memory plugin, which then owns `plugins.slots.memory`: core/plugins/teeny-letta with its config
+   * (memory/plugin.ts buildLettaPluginConfig). Left out when Letta is not configured (no engine stored, no
+   * LETTA_API_URL): the slot stays "none" and the Gateway has no memory, as in the lab.
    */
-  cortex?: { path: string; config: Record<string, unknown> };
+  letta?: { path: string; config: Record<string, unknown> };
   /**
    * core/plugins/teeny-lanes with brain/lanes.toml as its config (agents/lanes.ts): each session's lane picks its
    * model, and every model call's tokens are logged against the lane's daily caps. Left out when the plugin's
@@ -185,7 +185,7 @@ export function buildGatewayConfig(input: GatewayConfigInput): Record<string, un
   const modelRef = input.model ? `${PROVIDER_ID}/${input.model}` : undefined;
   const loadPaths = [
     ...(input.guardrailsPath ? [input.guardrailsPath] : []),
-    ...(input.cortex ? [input.cortex.path] : []),
+    ...(input.letta ? [input.letta.path] : []),
     ...(input.lanes ? [input.lanes.path] : []),
     ...(input.captcha ? [input.captcha.path] : []),
     ...(input.camoufox ? [input.camoufox.path] : []),
@@ -193,10 +193,10 @@ export function buildGatewayConfig(input: GatewayConfigInput): Record<string, un
   const plugins: Record<string, unknown> = {
     // schema: plugins.slots.memory "none" turns every memory plugin off (docs/tools/plugin.md). memory-core
     // would otherwise create its own agent cron job, "Memory Dreaming Promotion" (0 3 * * *), outside
-    // brain/cron.toml; Teeny's memory is CortexDB, so the slot is teeny-cortexdb's when it is configured.
-    slots: { memory: input.cortex ? CORTEX_PLUGIN_ID : "none" },
+    // brain/cron.toml; Teeny's memory is Letta, so the slot is teeny-letta's when it is configured.
+    slots: { memory: input.letta ? LETTA_PLUGIN_ID : "none" },
     // schema: plugins.allow (non-empty allowlist restricts loading), plugins.deny, plugins.load.paths
-    allow: ["browser", ...(input.guardrailsPath ? [GUARDRAILS_PLUGIN_ID] : []), ...(input.cortex ? [CORTEX_PLUGIN_ID] : []), ...(input.lanes ? [LANES_PLUGIN_ID] : []), ...(input.captcha ? [CAPTCHA_PLUGIN_ID] : []), ...(input.camoufox ? [CAMOUFOX_PLUGIN_ID] : []), ...(input.otel ? [OTEL_PLUGIN_ID] : [])],
+    allow: ["browser", ...(input.guardrailsPath ? [GUARDRAILS_PLUGIN_ID] : []), ...(input.letta ? [LETTA_PLUGIN_ID] : []), ...(input.lanes ? [LANES_PLUGIN_ID] : []), ...(input.captcha ? [CAPTCHA_PLUGIN_ID] : []), ...(input.camoufox ? [CAMOUFOX_PLUGIN_ID] : []), ...(input.otel ? [OTEL_PLUGIN_ID] : [])],
     deny: DENIED_PLUGINS,
     ...(loadPaths.length > 0 ? { load: { paths: loadPaths } } : {}),
     entries: {
@@ -217,15 +217,15 @@ export function buildGatewayConfig(input: GatewayConfigInput): Record<string, un
             },
           }
         : {}),
-      ...(input.cortex
+      ...(input.letta
         ? {
-            [CORTEX_PLUGIN_ID]: {
+            [LETTA_PLUGIN_ID]: {
               enabled: true,
               // before_prompt_build (recall) and agent_end (capture) read the conversation, which a non-bundled
               // plugin may only do with this flag (docs/plugins/hooks.md; `openclaw plugins inspect` diagnostics).
               hooks: { allowConversationAccess: true },
-              // Nothing secret: the CortexDB key stays sealed in state/memory-engine.json.
-              config: input.cortex.config,
+              // Nothing secret: the Letta key stays sealed in state/memory-engine.json.
+              config: input.letta.config,
             },
           }
         : {}),

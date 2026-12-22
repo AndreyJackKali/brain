@@ -54,7 +54,7 @@ export interface PolicyInput {
   /** Where each agent's OpenClaw workspace (its AGENTS.md) is. */
   workspaceOf: (id: string) => string;
   home?: string;
-  /** teeny-cortexdb is in the Gateway's config: the "memory" tool is its four tools. */
+  /** teeny-letta is in the Gateway's config: the "memory" tool is its four tools. */
   memoryTools?: boolean;
 }
 

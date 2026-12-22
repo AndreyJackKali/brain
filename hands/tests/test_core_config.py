@@ -299,10 +299,10 @@ class CoreConfigTest(unittest.TestCase):
         self.assertGreaterEqual(recall["budget_tokens"], 3000)
 
     def test_owning_recall_keeps_the_cores_memory_engine(self):
-        before = '[memory]\nengine = "cortexdb"\n\n[memory.engines.cortexdb]\nendpoint = "http://c"\n\n[memory.recall]\nbudget_tokens = 1\n'
+        before = '[memory]\nengine = "letta"\n\n[memory.engines.letta]\nendpoint = "http://c"\n\n[memory.recall]\nbudget_tokens = 1\n'
         doc = self.written(before)
-        self.assertEqual(doc["memory"]["engine"], "cortexdb")
-        self.assertEqual(doc["memory"]["engines"]["cortexdb"]["endpoint"], "http://c")
+        self.assertEqual(doc["memory"]["engine"], "letta")
+        self.assertEqual(doc["memory"]["engines"]["letta"]["endpoint"], "http://c")
         self.assertGreaterEqual(doc["memory"]["recall"]["budget_tokens"], 3000)
 
     def test_each_turn_waits_for_recall_on_its_own_message(self):
@@ -314,12 +314,12 @@ class CoreConfigTest(unittest.TestCase):
         self.assertEqual(self.written()["memory"]["recall_each_turn_ms"], 5000)
 
     def test_the_recall_wait_is_set_inside_the_cores_memory_table(self):
-        before = ('[memory]\nengine = "cortexdb"\nrecall_each_turn_ms = 5\n\n'
-                  '[memory.engines.cortexdb]\nendpoint = "http://c"\n')
+        before = ('[memory]\nengine = "letta"\nrecall_each_turn_ms = 5\n\n'
+                  '[memory.engines.letta]\nendpoint = "http://c"\n')
         doc = self.written(before)
         self.assertEqual(doc["memory"]["recall_each_turn_ms"], 5000)
-        self.assertEqual(doc["memory"]["engine"], "cortexdb")
-        self.assertEqual(doc["memory"]["engines"]["cortexdb"]["endpoint"], "http://c")
+        self.assertEqual(doc["memory"]["engine"], "letta")
+        self.assertEqual(doc["memory"]["engines"]["letta"]["endpoint"], "http://c")
         once = self.config.read_text()
         core_config.write(self.config, self.root)
         self.assertEqual(self.config.read_text(), once)

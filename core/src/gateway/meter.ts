@@ -76,7 +76,7 @@ export interface MeterOptions {
   captureContent?: boolean;
 }
 
-/** Where the CortexDB plugin's recalled notes begin (core/plugins/teeny-cortexdb/recall.ts HEADER): they change with each query. */
+/** Where the Letta plugin's recalled notes begin (core/plugins/teeny-letta/recall.ts HEADER): they change with each query. */
 const RECALL_MARK = "[memory.recall]";
 
 /**

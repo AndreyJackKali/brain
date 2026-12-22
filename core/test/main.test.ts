@@ -325,7 +325,7 @@ describe("the boot burst of settings calls", () => {
     ["config_update_model_settings", Object.fromEntries(["default_model", "chat_provider", "reasoning_provider", "agentic_provider", "coding_provider", "vision_provider", "memory_provider"].map((k) => [k, k === "default_model" ? "m" : "local-openai:m"]))],
     ["inference_update_model_settings", { model_registry: [{ id: "m", provider: "local-openai", context_window: 128000 }] }],
     ["auth_store_provider_credentials", { provider: "provider:typesafe", token: "fake", setActive: true }],
-    ["memory_engine_set", { engine: "cortexdb", endpoint: "http://127.0.0.1:1" }],
+    ["memory_engine_set", { engine: "letta", endpoint: "http://127.0.0.1:1" }],
   ];
 
   async function bootAt(root: string, settings: { gapMs?: number } = {}) {

@@ -35,9 +35,9 @@ LOCKDOWN = (
 )
 _MISSING = object()
 
-#: The plugin that owns the memory slot when CortexDB is configured (core/plugins/teeny-cortexdb).
-MEMORY_PLUGIN = "teeny-cortexdb"
-#: Keys that would be a secret value in a plugin's config: the CortexDB key stays sealed in state/memory-engine.json.
+#: The plugin that owns the memory slot when Letta is configured (core/plugins/teeny-letta).
+MEMORY_PLUGIN = "teeny-letta"
+#: Keys that would be a secret value in a plugin's config: the Letta key stays sealed in state/memory-engine.json.
 _SECRET_KEY_PARTS = ("apikey", "api_key", "bearer", "password", "secret", "token")
 _LOOPBACK = ("localhost", "::1")
 

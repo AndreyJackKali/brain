@@ -32,7 +32,7 @@ turn is handed (docs/architecture.md, "One mind").
 
 TEENY_COMPACTION_TRIGGER_TOKENS moves the trigger (a smaller model, a test).
 Only `[memory.recall]` is owned here: the `[memory]` table itself (the
-engine, CortexDB) is the core's, set over RPC at boot (bin/spine), and only
+engine, Letta) is the core's, set over RPC at boot (bin/spine), and only
 its `recall_each_turn_ms` key is set here.
 """
 

@@ -1,4 +1,4 @@
-// teeny-cortexdb: Teeny's memory on OpenClaw's memory slot, as one local plugin.
+// teeny-letta: Teeny's memory on OpenClaw's memory slot, as one local plugin.
 //
 // Ported from @cortexdb/openclaw 0.1.4 (Apache-2.0, CortexDB Team; see NOTICE) to the
 // plugin API of openclaw@2026.11.10, which removed what that package calls:
@@ -12,27 +12,27 @@
 //   agent_end              capture the turn, for the allowlisted agents, off the turn's path
 //   memory_recall/list/store/forget   for the agents the core gave them (the mind)
 //
-// It fails closed and quietly: a config it cannot read registers nothing, and CortexDB being
+// It fails closed and quietly: a config it cannot read registers nothing, and Letta being
 // down means a turn runs without memory, never that it fails. The core leaves the plugin out of
-// the Gateway's config altogether when CORTEX_API_URL is not set (src/memory/plugin.ts).
+// the Gateway's config altogether when LETTA_API_URL is not set (src/memory/plugin.ts).
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import { Capturer } from "./capture.js";
 import { clientSource } from "./client.js";
-import { parseConfig, type CortexPluginConfig } from "./config.js";
+import { parseConfig, type LettaPluginConfig } from "./config.js";
 import { recallContext } from "./recall.js";
 import { MemoryTools, TOOL_NAMES, TOOL_SPECS, type ToolName } from "./tools.js";
 
-export const PLUGIN_ID = "teeny-cortexdb";
+export const PLUGIN_ID = "teeny-letta";
 
 /** What tests may replace: the HTTP the client uses. */
 export const testing: { fetch: typeof fetch | undefined } = { fetch: undefined };
 
 export default definePluginEntry({
   id: PLUGIN_ID,
-  name: "Teeny CortexDB memory",
-  description: "Teeny's long-term memory on OpenClaw's memory slot: CortexDB recall into each turn, capture after a turn, and the memory tools.",
+  name: "Teeny Letta memory",
+  description: "Teeny's long-term memory on OpenClaw's memory slot: Letta recall into each turn, capture after a turn, and the memory tools.",
   register(api) {
-    let config: CortexPluginConfig;
+    let config: LettaPluginConfig;
     try {
       config = parseConfig(api.pluginConfig);
     } catch (e) {
@@ -41,7 +41,7 @@ export default definePluginEntry({
     }
     const source = clientSource(config, testing.fetch);
     const capturer = new Capturer(config, source, (m) => api.logger.warn(m));
-    const tools = new MemoryTools(config, source);
+    const tools = new MemoryTools(config, source, (m) => api.logger.info(m));
 
     api.registerMemoryCapability({
       // A line of guidance for an agent that was given the tools; none for the rest.
@@ -49,7 +49,7 @@ export default definePluginEntry({
         availableTools.has("memory_recall")
           ? [
               "## Memory",
-              "Your long-term memory is CortexDB. What bears on a turn is recalled into your context for you. memory_recall looks something up on purpose, memory_store keeps one fact, memory_forget retracts a memory that is wrong (it needs a reason and deletes at most a few).",
+              "Your long-term memory is Letta. What bears on a turn is recalled into your context for you. memory_recall looks something up on purpose, memory_store keeps one fact, memory_forget retracts a memory that is wrong (it needs a reason and deletes at most a few).",
               "",
             ]
           : [],

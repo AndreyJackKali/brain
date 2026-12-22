@@ -1,15 +1,15 @@
-// What the core hands the teeny-cortexdb plugin (plugins/teeny-cortexdb): the config of
-// plugins.entries.teeny-cortexdb, and the decision whether the plugin is in the Gateway's
+// What the core hands the teeny-letta plugin (plugins/teeny-letta): the config of
+// plugins.entries.teeny-letta, and the decision whether the plugin is in the Gateway's
 // config at all. The plugin is Teeny's memory slot owner inside the Gateway (recall, capture,
 // the memory tools); the memory_* RPCs in ./index.ts stay the Python callers' path, on the same
-// CortexDB, scope and client (./cortex.ts).
+// Letta, scope and client (./letta.ts).
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { AgentDef } from "../agents/definitions.js";
-import { assertSafeEndpoint, DEFAULT_SCOPE } from "./cortex.js";
+import { assertSafeEndpoint, DEFAULT_SCOPE } from "./letta.js";
 import { loadEngine } from "./engine.js";
 
-export const CORTEX_PLUGIN_ID = "teeny-cortexdb";
+export const LETTA_PLUGIN_ID = "teeny-letta";
 
 /** [memory.recall] budget_tokens (bin/lib/core_sections/context.py). */
 export const RECALL_BUDGET_TOKENS = 3000;
@@ -37,18 +37,18 @@ export function memoryScope(env: Env): string {
   return env.TEENY_MEMORY_SCOPE || DEFAULT_SCOPE;
 }
 
-export function cortexPluginIfPresent(path: string): string | undefined {
+export function lettaPluginIfPresent(path: string): string | undefined {
   return existsSync(join(path, "openclaw.plugin.json")) ? path : undefined;
 }
 
 /**
- * CortexDB's URL as the plugin should use it: the engine memory_engine_set stored (the spine
- * boots it from CORTEX_API_URL, which it never exports to the core), else CORTEX_API_URL in the
+ * Letta's URL as the plugin should use it: the engine memory_engine_set stored (the spine
+ * boots it from LETTA_API_URL, which it never exports to the core), else LETTA_API_URL in the
  * core's own environment. Undefined when neither is set or the URL is not https or loopback:
  * memory is then not configured, and the plugin is left out of the Gateway.
  */
-export function cortexUrl(stateDir: string, env: Env): string | undefined {
-  const url = loadEngine(stateDir)?.endpoint ?? (env.CORTEX_API_URL ?? "").trim();
+export function lettaUrl(stateDir: string, env: Env): string | undefined {
+  const url = loadEngine(stateDir)?.endpoint ?? (env.LETTA_API_URL ?? "").trim();
   if (!url) return undefined;
   try {
     assertSafeEndpoint(url);
@@ -58,7 +58,7 @@ export function cortexUrl(stateDir: string, env: Env): string | undefined {
   return url;
 }
 
-export interface CortexPluginInput {
+export interface LettaPluginInput {
   defs: readonly AgentDef[];
   stateDir: string;
   secretsDir: string;
@@ -66,8 +66,8 @@ export interface CortexPluginInput {
 }
 
 /** The plugin's config, or undefined when memory is not configured. */
-export function buildCortexPluginConfig(input: CortexPluginInput): Record<string, unknown> | undefined {
-  const url = cortexUrl(input.stateDir, input.env);
+export function buildLettaPluginConfig(input: LettaPluginInput): Record<string, unknown> | undefined {
+  const url = lettaUrl(input.stateDir, input.env);
   if (!url) return undefined;
   const ids = new Set(input.defs.map((d) => d.id));
   const recallAgents: Record<string, { budgetTokens: number }> = {};

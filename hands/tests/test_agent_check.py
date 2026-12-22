@@ -153,7 +153,7 @@ class MemoryLogPostureTest(DraftingAgentIterationsTest):
     """An agent that recalls no memory (omit_memory_context, which the core
     defaults to true) must keep its turns out of memory too
     (omit_memory_log): on the box 1,236 of the studio's and the evals'
-    helper turns sat in CortexDB, recalled by nobody and turning up in the
+    helper turns sat in Letta, recalled by nobody and turning up in the
     mind's recall. The agents that speak as Teeny log and recall both."""
 
     QUIET = ("writer", "editor", "judge", "querier", "planner", "reviewer", "operator", "worker", "evolver", "teeny-dm")

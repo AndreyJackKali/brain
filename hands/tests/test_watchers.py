@@ -107,8 +107,8 @@ ENVIRONMENT = {
     "STUDIO_EDITOR_MODEL": "which model bin/spine gives a context window for bin/studio's editor (bin/lib/model_windows.sh); it names a model, it cannot turn a watcher off",
     "STUDIO_FEED_MODEL": "which model bin/spine gives a context window for bin/studio's feed tagging (bin/lib/model_windows.sh); it names a model, it cannot turn a watcher off",
     "SPINE_NATIVE_TOOLS": "the tool protocol, from secrets/spine.env",
-    "CORTEX_API_URL": "the memory engine, from secrets/spine.env",
-    "CORTEX_API_KEY": "the memory engine's key, from secrets/spine.env",
+    "LETTA_API_URL": "the memory engine, from secrets/spine.env",
+    "LETTA_API_KEY": "the memory engine's key, from secrets/spine.env",
     "TYPESAFE_API_KEY": "the captcha solver's key, from secrets/spine.env in a subshell",
     "SURPLUS_API_KEY": "the captcha solver's Surplus key, from secrets/spine.env in a subshell",
 }

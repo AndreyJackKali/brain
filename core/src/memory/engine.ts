@@ -4,12 +4,12 @@
 import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { Sealer } from "../config/secrets.js";
-import { CortexClient, DEFAULT_SCOPE } from "./cortex.js";
+import { LettaClient, DEFAULT_SCOPE } from "./letta.js";
 
 export const ENGINE_FILE = "memory-engine.json";
 
 export interface StoredEngine {
-  engine: "cortexdb";
+  engine: "letta";
   endpoint: string;
   apiKeySealed?: string;
   scope?: string;
@@ -31,7 +31,7 @@ export function saveEngine(stateDir: string, engine: StoredEngine): void {
 export function loadEngine(stateDir: string): StoredEngine | undefined {
   try {
     const parsed = JSON.parse(readFileSync(engineFile(stateDir), "utf8")) as Partial<StoredEngine>;
-    if (parsed.engine !== "cortexdb" || typeof parsed.endpoint !== "string") return undefined;
+    if (parsed.engine !== "letta" || typeof parsed.endpoint !== "string") return undefined;
     return parsed as StoredEngine;
   } catch {
     return undefined;
@@ -39,10 +39,10 @@ export function loadEngine(stateDir: string): StoredEngine | undefined {
 }
 
 /** A client for the stored engine, or undefined when none is set. */
-export function clientFor(stored: StoredEngine | undefined, sealer: Sealer | undefined, scope?: string, fetchImpl?: typeof fetch): CortexClient | undefined {
+export function clientFor(stored: StoredEngine | undefined, sealer: Sealer | undefined, scope?: string, fetchImpl?: typeof fetch): LettaClient | undefined {
   if (!stored) return undefined;
   const apiKey = stored.apiKeySealed ? sealer?.open(stored.apiKeySealed) : undefined;
-  return new CortexClient({
+  return new LettaClient({
     endpoint: stored.endpoint,
     ...(apiKey ? { apiKey } : {}),
     scope: scope ?? stored.scope ?? DEFAULT_SCOPE,

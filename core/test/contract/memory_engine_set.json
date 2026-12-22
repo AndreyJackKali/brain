@@ -8,7 +8,7 @@
       "engine": {
         "type": "string",
         "required": true,
-        "note": "'cortexdb'"
+        "note": "'letta'"
       },
       "endpoint": {
         "type": "string",
@@ -20,8 +20,8 @@
       }
     },
     "example": {
-      "engine": "cortexdb",
-      "endpoint": "https://cortex.invalid"
+      "engine": "letta",
+      "endpoint": "https://letta.invalid"
     }
   },
   "response": {

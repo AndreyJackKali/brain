@@ -1,11 +1,11 @@
-// The plugin's config (plugins.entries.teeny-cortexdb.config), which the core writes
-// from CORTEX_API_URL and the agent definitions (src/memory/plugin.ts). Nothing in it
-// is a secret: the CortexDB key stays sealed in state/memory-engine.json, where
+// The plugin's config (plugins.entries.teeny-letta.config), which the core writes
+// from LETTA_API_URL and the agent definitions (src/memory/plugin.ts). Nothing in it
+// is a secret: the Letta key stays sealed in state/memory-engine.json, where
 // memory_engine_set put it, and is read when a call is made.
-import { assertSafeEndpoint } from "../../src/memory/cortex.js";
+import { assertSafeEndpoint } from "../../src/memory/letta.js";
 
-export interface CortexPluginConfig {
-  /** CortexDB's own URL (CORTEX_API_URL): https, or http on this machine. Never a cloud default. */
+export interface LettaPluginConfig {
+  /** Letta's own URL (LETTA_API_URL): https, or http on this machine. Never a cloud default. */
   url: string;
   scope: string;
   /** state/memory-engine.json: the sealed API key lives there. */
@@ -31,7 +31,7 @@ export interface CortexPluginConfig {
 }
 
 const fail = (why: string): never => {
-  throw new Error(`teeny-cortexdb: ${why}`);
+  throw new Error(`teeny-letta: ${why}`);
 };
 
 function obj(v: unknown, name: string): Record<string, unknown> {
@@ -61,7 +61,7 @@ function strings(v: unknown, name: string): string[] {
 }
 
 /** Reads the config; throws on anything malformed, so a half-understood config loads nothing. */
-export function parseConfig(raw: unknown): CortexPluginConfig {
+export function parseConfig(raw: unknown): LettaPluginConfig {
   const c = obj(raw, "config");
   const url = str(c.url, "url");
   try {

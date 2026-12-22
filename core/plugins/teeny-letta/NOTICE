@@ -1,4 +1,4 @@
-teeny-cortexdb
+teeny-letta
 Copyright 2026 Teeny
 
 This plugin is derived from @cortexdb/openclaw 0.1.4 ("CortexDB Memory",
@@ -14,9 +14,9 @@ What I changed, so that this is a modified work:
   - ported from the removed provider API (registerMemoryProvider, after_turn,
     appendSystem) to OpenClaw 2026.11.10 (registerMemoryCapability,
     before_prompt_build appendSystemContext, agent_end);
-  - talks to CortexDB through Teeny's own client (core/src/memory/cortex.ts),
-    self-hosted and loopback or https only, instead of the cortexdbai SDK and
-    its cloud default;
+  - stores in a self-hosted Letta (loopback or https only) through Teeny's own
+    client (core/src/memory/letta.ts), instead of CortexDB through the
+    cortexdbai SDK and its cloud default;
   - memory_forget deletes only the learnings that match its query, needs a
     reason, and refuses when more than 5 match; the original ignored the query
     and wiped the whole scope;

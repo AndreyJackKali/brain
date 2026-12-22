@@ -194,7 +194,7 @@ class MindAgentTest(unittest.TestCase):
         # spine's container, which had no limit, and the box went into swap
         # until health checks timed out.
         text = (REPO / "deploy" / "compose.yaml").read_text()
-        spine = text[text.index("\n  spine:"):text.index("\n  cortexdb:")]
+        spine = text[text.index("\n  spine:"):text.index("\n  letta:")]
         limits = dict(re.findall(r"^    (mem_limit|memswap_limit): (\S+)$", spine, re.M))
         self.assertEqual(set(limits), {"mem_limit", "memswap_limit"})
         self.assertEqual(limits["mem_limit"], limits["memswap_limit"], "no swap on top of the ceiling")
