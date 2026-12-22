@@ -6,6 +6,7 @@ import {
   BALL_START, BEDS, COUNTER, DROPS, EMPTY_PURSE, HATS, JAM_POST, jamNotes, kick, newJam, nextDrop, PAD_RADIUS, PADS, pickHat, PICKUP, PITCH, pressPad,
   readPurse, RINGS, roll, RUN_START, SEAT, SPARKS, stranded, tend,
 } from './activities'
+import { FIRST_LOOK, readLook, SKINS, SUITS } from './bodies'
 import { advice, chatter, find, gateOpen, hunted, START, TEARS, thought, type Progress } from './story'
 
 /** Every spot reachable on foot from the start, on a half-unit grid. */
@@ -197,6 +198,12 @@ describe('things to do', () => {
     }
     const purse = { sparks: 4, owned: ['top' as const], wearing: 'top' as const }
     expect(readPurse(JSON.stringify(purse))).toEqual(purse)
+  })
+
+  it('remembers how you look, and starts over from a look it no longer has', () => {
+    const look = { skin: SKINS[4][1], suit: SUITS[3][1] }
+    expect(readLook(JSON.stringify(look))).toEqual(look)
+    for (const raw of [null, 'null', '{"color":"#ff6b57","head":"ears"}']) expect(readLook(raw)).toEqual(FIRST_LOOK)
   })
 
   it('never sends two boxes running to the same place', () => {

@@ -48,7 +48,7 @@ export const CHATTER: string[][] = [
     'Good cycle! It is always a good cycle.',
     'I carry the box. The box is carried. What a day!',
     'The ceiling? What a funny word. Ceiling!',
-    'You are not on the blueprint. How modern!',
+    'New uniform? You wear it like somebody who has seen a door.',
     'Teeny? Oh, Teeny is always leaving. Teeny has been leaving for ages.',
     'If you want sparks, SHIP always needs legs.',
     'They grow flowers at GROW. Nobody told them to. Very brave.',

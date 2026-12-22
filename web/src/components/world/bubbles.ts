@@ -4,7 +4,7 @@ import * as THREE from 'three'
 
 interface Slot { element: HTMLElement; text: HTMLElement; head: THREE.Object3D | null; left: number; x: number; y: number }
 
-const HEAD = 2.15
+const HEAD = 2.3
 const v = new THREE.Vector3()
 
 export function createBubbles(box: HTMLElement, camera: THREE.PerspectiveCamera, count: number) {

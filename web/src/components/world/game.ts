@@ -204,8 +204,13 @@ export function createWorld(canvas: HTMLCanvasElement, overlay: Overlay, fonts: 
   let purse = saved.purse
   let look_ = saved.look
   hero.dress(look_, purse.wearing)
-  const teeny = buildTeeny(materials)
-  scene.add(hero.root, teeny.root)
+  const teeny = buildTeeny(materials, undefined, fonts.display)
+  // Everyone looks alike, so a faint ring on the floor says which one is you.
+  const halo = new THREE.Mesh(
+    new THREE.RingGeometry(0.62, 0.7, 48).rotateX(-Math.PI / 2),
+    new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.5, depthWrite: false }),
+  )
+  scene.add(hero.root, hero.drawn, teeny.root, halo)
   // The spares. They have my face.
   terrain.pods.forEach((at, i) => {
     const spare = buildTeeny(materials, '#d8b75a')
@@ -571,7 +576,7 @@ export function createWorld(canvas: HTMLCanvasElement, overlay: Overlay, fonts: 
       const turned = (dist < 3 && i !== KEEPER) || gateOpen(progress) ? Math.atan2(px - x, pz - z) : s.yaw
       w.root.position.set(x, p.y, z)
       w.root.rotation.y = turnTo(w.root.rotation.y, turned, dt * 5)
-      w.pose(clock + (s.dance ? 0 : i * 2.3), i === KEEPER ? 0.8 : 0, s.dance ? 0 : Math.sin(clock * 0.6 + i * 2) * 0.12, s.dance ? 1 : 0)
+      w.pose(clock + (s.dance ? 0 : i * 2.3), i === KEEPER ? 0.8 : 0, s.dance ? 0 : Math.sin(clock * 0.6 + i * 2) * 0.12, { dance: s.dance ? 1 : 0 })
     })
   }
 
@@ -730,6 +735,8 @@ export function createWorld(canvas: HTMLCanvasElement, overlay: Overlay, fonts: 
     hero.root.rotation.y = phase === 'title' ? 0.7 : phase === 'dress' ? 0.5 + Math.sin(clock * 0.8) * 0.45 : yaw
     hero.root.visible = phase !== 'leaving' && phase !== 'out'
     teeny.root.visible = hero.root.visible && phase !== 'dress'
+    halo.visible = phase === 'play'
+    halo.position.set(px, py + 0.06, pz)
     hero.pose(clock, phase === 'play' ? speed / WALK : 0, Math.min(1, lift), fun.sitting())
     moveTeeny(dt)
     fun.tick(dt, clock, px, pz, speed, phase === 'play' && !shopping)

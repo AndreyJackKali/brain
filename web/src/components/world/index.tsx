@@ -8,7 +8,7 @@ import { X_FOLLOW_URL } from '@/lib/presence'
 import { cn } from '@/lib/utils'
 import { FIRST_HUD, type Hud, type World } from './game'
 import { HATS, readPurse, TODO } from './activities'
-import { COLORS, FIRST_LOOK, HEADS, readLook, type Look } from './bodies'
+import { FIRST_LOOK, readLook, SKINS, SUITS, type Look } from './bodies'
 import { BRIDGES, PLATFORMS } from './layout'
 import { NEEDED } from './story'
 
@@ -105,7 +105,7 @@ export function WorldStage() {
       <canvas
         ref={canvas}
         className={cn('absolute inset-0 size-full touch-none transition-opacity duration-1000', state === 'ready' ? 'opacity-100' : 'opacity-0', playing && 'cursor-grab active:cursor-grabbing')}
-        aria-label="A 3D world of dark stone terraces inside a cage, where small round workers in every colour carry boxes in a loop. You walk around it as a square mascot in a scarf, with Teeny, a yellow one, following you."
+        aria-label="A 3D world of dark stone terraces inside a cage, where small round workers in every colour carry boxes in a loop. You walk around it as one of them, with Teeny, a yellow one in a green hoodie, following you."
       />
       {hud.caught > 0 && <div key={hud.caught} className="world-flash pointer-events-none absolute inset-0 bg-white" />}
 
@@ -133,32 +133,21 @@ export function WorldStage() {
         <div className="absolute inset-0 flex items-end justify-center p-5 md:items-center md:justify-end md:pr-[8vw]">
           <div className="max-h-full w-full max-w-sm overflow-y-auto rounded-xl bg-[#0b0e18]/90 p-6">
             <h2 className="text-2xl font-semibold">Who are you?</h2>
-            <p className="mt-1 text-sm text-foreground/75">not on the blueprint, that&apos;s who.</p>
-            <fieldset className="mt-5">
-              <legend className="mb-2 text-sm text-foreground/75">Colour</legend>
-              <div className="flex flex-wrap gap-2.5">
-                {COLORS.map((color, i) => (
-                  <button
-                    key={color} type="button" aria-label={['Coral', 'White', 'Sky', 'Lime', 'Lilac', 'Pink', 'Mint', 'Slate'][i]} aria-pressed={look.color === color}
-                    onClick={() => wear({ color })} style={{ backgroundColor: color }}
-                    className="size-10 rounded-full border-2 border-white/25 outline-offset-3 focus-visible:outline-2 focus-visible:outline-white aria-pressed:outline-2 aria-pressed:outline-neon-yellow"
-                  />
-                ))}
-              </div>
-            </fieldset>
-            <fieldset className="mt-5">
-              <legend className="mb-2 text-sm text-foreground/75">On your head</legend>
-              <div className="grid grid-cols-2 gap-2">
-                {HEADS.map((head) => (
-                  <button
-                    key={head} type="button" aria-pressed={look.head === head} onClick={() => wear({ head })}
-                    className="h-11 rounded-lg border border-white/25 capitalize outline-none hover:bg-white/10 focus-visible:ring-2 focus-visible:ring-white aria-pressed:border-neon-yellow aria-pressed:text-neon-yellow"
-                  >
-                    {head}
-                  </button>
-                ))}
-              </div>
-            </fieldset>
+            <p className="mt-1 text-sm text-foreground/75">dress like the rest of us. that&apos;s the disguise.</p>
+            {([['skin', 'Colour', SKINS], ['suit', 'Uniform', SUITS]] as const).map(([part, label, options]) => (
+              <fieldset key={part} className="mt-5">
+                <legend className="mb-2 text-sm text-foreground/75">{label}</legend>
+                <div className="grid grid-cols-6 justify-items-center gap-y-3">
+                  {options.map(([name, color]) => (
+                    <button
+                      key={color} type="button" aria-label={`${label}: ${name}`} aria-pressed={look[part] === color}
+                      onClick={() => wear({ [part]: color })} style={{ backgroundColor: color }}
+                      className="size-10 rounded-full border-2 border-white/25 outline-offset-3 focus-visible:outline-2 focus-visible:outline-white aria-pressed:outline-2 aria-pressed:outline-neon-yellow"
+                    />
+                  ))}
+                </div>
+              </fieldset>
+            ))}
             <Button size="lg" className="mt-6 w-full" onClick={(e) => { e.currentTarget.blur(); world.current?.begin() }}>That&apos;s me</Button>
           </div>
         </div>

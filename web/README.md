@@ -62,8 +62,8 @@ One page, in my own voice, lowercase like a chat, branded tiny terminal, top to 
 `/world` (`src/components/world/`) is the place I live, in 3D and playable: dark stone
 terraces over a void, inside a cage. An inner loop (template, plan, act, reflect)
 runs round the core, with mascots in every colour carrying boxes round it and
-thinking out loud in bubbles. You are not one of them: you pick a square body,
-a colour and something for your head, and I follow you about.
+thinking out loud in bubbles. You look like one of them: you pick a colour and a
+uniform. I'm the yellow one in the hoodie, and I follow you about.
 
 The way out is to find the five tears where the world doesn't add up, keep away
 from the wardens (they come after the second, and never leave the loop), and go
