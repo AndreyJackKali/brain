@@ -148,6 +148,14 @@ auth, boot = start.find('export POSTGRES_INITDB_ARGS="--auth-host=scram-sha-256"
 if not 0 <= auth < boot:
     fail("deploy/letta/start.sh: Postgres is initialised without --auth-host=scram-sha-256, so any password opens it")
 
+# At each start Letta lists its provider's models with OPENAI_API_KEY, at api.openai.com unless told
+# otherwise, and that key is Surplus's.
+compose = open(os.path.join(repo, "deploy/compose.yaml")).read()
+letta = re.search(r"(?ms)^  letta:\n(.*?)^  [a-z]", compose).group(1)
+env = re.search(r"(?ms)^    environment:\n(.*?)(?=^    \S|\Z)", letta)
+if not env or not re.search(r"(?m)^      OPENAI_BASE_URL: https://api\.surplusintelligence\.ai/v1$", env.group(1)):
+    fail("deploy/compose.yaml: letta has no OPENAI_BASE_URL, so it sends the Surplus key to api.openai.com")
+
 for failure in failures:
     print("FAIL " + failure, file=sys.stderr)
 if failures:

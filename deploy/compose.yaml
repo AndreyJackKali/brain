@@ -98,6 +98,9 @@ services:
     environment:
       # Every route but the health check wants LETTA_SERVER_PASSWORD.
       LETTA_SERVER_SECURE: "true"
+      # Whose key OPENAI_API_KEY is. Letta lists this provider's models at each start,
+      # and without this it takes the key to api.openai.com.
+      OPENAI_BASE_URL: https://api.surplusintelligence.ai/v1
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8283/v1/health/"]
       interval: 30s
