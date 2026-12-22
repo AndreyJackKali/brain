@@ -306,12 +306,13 @@ describe("auto-capture", () => {
     expect(letta.last?.text).not.toContain("harbour opens at dawn\n");
   });
 
-  it("holds at most maxInFlight writes at once, so a slow Letta drops captures rather than queueing them", async () => {
+  it("takes at most maxInFlight writes at once, so a slow Letta drops captures rather than queueing them", async () => {
     letta.delayMs = 300;
     const p = load();
     for (let i = 0; i < 5; i++) p.hook("agent_end")({ messages: turn(`question number ${i} about the harbour budget`, `answer number ${i} about the harbour budget`), success: true }, { agentId: "mind" });
-    await vi.waitFor(() => expect(letta.passages.length).toBeGreaterThan(0), { timeout: 3000 });
-    await new Promise((r) => setTimeout(r, 400));
+    // the two it took are written one after the other; a third would follow within the wait
+    await vi.waitFor(() => expect(letta.passages).toHaveLength(2), { timeout: 5000 });
+    await new Promise((r) => setTimeout(r, 1000));
     expect(letta.passages).toHaveLength(2);
   });
 
