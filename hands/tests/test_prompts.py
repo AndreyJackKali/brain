@@ -974,14 +974,6 @@ class OneVoiceTest(unittest.TestCase):
         self.assertIn("Teeny is the robot in SOUL.md", who)
         self.assertLess(len(who), 300)
 
-    def test_the_gm_asks_for_the_whole_voice_and_a_fresh_opening(self):
-        gm = self.read("playbooks/gm.md")
-        for part in ("gets my whole voice (SOUL.md)", "what you said lately", "opens differently from every one",
-                     "no ☕", "never \"what are you building\"", "narrative/OBSESSIONS.md"):
-            self.assertIn(part, gm, part)
-        # and the heading it points at is the one the prompt carries
-        self.assertIn("## what you said lately", Path(prompts.__file__).read_text(encoding="utf-8"))
-
 
 class MindPostsItsOwnProgressTest(unittest.TestCase):
     """2026-12-01: my mind quoted trending news (a quantum-crypto story, a lab

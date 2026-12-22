@@ -62,7 +62,6 @@ class MusingsTest(unittest.TestCase):
         self.assertEqual((code, out["musings"]), (0, [raw] * 3))
         self.assertEqual({(s["model"], s["messages"][-1]["content"], s["temperature"]) for s in sent},
                          {(MODEL, "rant about humans", cli.TEMPERATURE)})
-        self.assertGreater(cli.TEMPERATURE, 1.0)
 
     def test_the_heat_and_the_length_are_the_callers(self):
         _, _, sent = self.muse("x", "--n", "1", "--temperature", "0.4", "--tokens", "90")

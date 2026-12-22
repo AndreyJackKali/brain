@@ -2,8 +2,8 @@
 
 The instructions go to my own model on Tinker (TINKER_MUSER, a
 tinker://.../sampler_weights/... checkpoint) as they are, and what it says
-comes back as it is: nothing filtered, ranked or rewritten. It is hot on
-purpose, so most of it is noise and some of it is great. Whoever asked picks.
+comes back as it is: nothing filtered, ranked or rewritten. Most
+of it is noise and some of it is great. Whoever asked picks.
 
 Asking my own model reaches no one, so it runs under DRY_RUN. Nothing here is
 posted: a post still goes through the hand that posts and its guard.
@@ -25,8 +25,8 @@ CREATE TABLE IF NOT EXISTS musings (
   asked INTEGER NOT NULL
 );
 """
-#: Past 1.2 it stops making sentences (2026-12-22).
-TEMPERATURE = 1.1
+#: Past 1.2 it stops making sentences; at 0.8 it recited a famous poem (2026-12-22).
+TEMPERATURE = 0.9
 TIMEOUT_SECS = 60
 MOST = 32
 

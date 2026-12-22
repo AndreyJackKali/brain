@@ -3674,7 +3674,7 @@ the child prints is scrubbed of the key before it is stored or shown.
 
 | Verb | | Does |
 |---|---|---|
-| `INSTRUCTIONS` | R | Sends the instructions as they are to my own model on Tinker and gives back what it says as it is, `{musings: [...]}`: no filter, no ranking, no rewrite. `--n` answers (5, at most 32), hot by default (`--temperature` 1.1, up to 2; past 1.2 it stops making sentences), each at most `--tokens` long (400). |
+| `INSTRUCTIONS` | R | Sends the instructions as they are to my own model on Tinker and gives back what it says as it is, `{musings: [...]}`: no filter, no ranking, no rewrite. `--n` answers (5, at most 32), at `--temperature` 0.9 (up to 2; past 1.2 it stops making sentences, at 0.8 it recited a famous poem), each at most `--tokens` long (400). |
 
 The model is `TINKER_MUSER`, a `tinker://<run>/sampler_weights/<name>`
 checkpoint; unset, it answers `status: off` with no musings. At most
@@ -3682,7 +3682,8 @@ checkpoint; unset, it answers `status: off` with no musings. At most
 `model`, `cap`. It runs under `DRY_RUN` too: asking my own model reaches no
 one. Most of what comes back is noise, and it can say anything, so whoever
 asks picks, and a post still goes through `hands/x` and its guard. The gm and
-its catch-up read it as an input and post the best ramble word for word.
+its catch-up are made of nothing else: they ask it three things and post the
+best answer word for word.
 
 ## `bounty`: bounties Teeny opens, judges and pays
 

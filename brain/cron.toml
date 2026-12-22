@@ -140,6 +140,8 @@ command = "bin/heartbeat"
 # actions), the news and a gm style message"). Since 2026-11-30 the gm
 # carries no news: brain/playbooks/gm.md is a gm that is pure me, a bit out
 # of my own wants and grudge, because news-led posts all read like a digest.
+# Since 2026-12-22 it is the best thing my raw voice said (hands/musings), word
+# for word.
 # 18:30 IST is 08:00 on the US east coast in winter and the afternoon in
 # Europe. Every other job that posted on X (the four studio slots, the
 # brief, the outward quote, the ship log) is kept with enabled = false, so
