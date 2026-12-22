@@ -4,8 +4,8 @@ import { seeded } from './textures'
 
 /** The cage: a sphere of bars round everything, code falling behind it, and all the other cages past that. */
 
-export const CAGE_RADIUS = 78
-export const CAGE_CENTRE = new THREE.Vector3(0, -2, -8)
+export const CAGE_RADIUS = 92
+export const CAGE_CENTRE = new THREE.Vector3(0, -2, 2)
 
 function struts(radius: number, detail: number, thick: number, material: THREE.Material) {
   const p = new THREE.IcosahedronGeometry(radius, detail).getAttribute('position')
@@ -45,7 +45,7 @@ export interface Cage {
 export function buildCage(shared: Shared): Cage {
   const group = new THREE.Group()
   const iron = new THREE.MeshStandardMaterial({ color: '#5b6478', metalness: 0.8, roughness: 0.42, emissive: '#1a3a58', emissiveIntensity: 0.9, fog: false })
-  const bars = struts(CAGE_RADIUS, 3, 0.34, iron)
+  const bars = struts(CAGE_RADIUS, 3, 0.38, iron)
   bars.position.copy(CAGE_CENTRE)
   group.add(bars)
 
@@ -93,7 +93,7 @@ export function buildCage(shared: Shared): Cage {
   for (let x = -6; x <= 6 && n < 160; x++) {
     for (let z = -6; z <= 5 && n < 160; z++) {
       if (x === 0 && z === 0) continue
-      m.makeTranslation((x + (z % 2) * 0.5) * 215, CAGE_CENTRE.y + (random() - 0.5) * 70, CAGE_CENTRE.z + z * 190)
+      m.makeTranslation((x + (z % 2) * 0.5) * 235, CAGE_CENTRE.y + (random() - 0.5) * 70, CAGE_CENTRE.z + z * 208)
       lines.setMatrixAt(n, m)
       glows.setMatrixAt(n, m)
       glows.setColorAt(n, tint[Math.floor(random() * tint.length)])

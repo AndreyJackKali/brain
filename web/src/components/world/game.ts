@@ -3,15 +3,19 @@ import {
 } from 'postprocessing'
 import { N8AOPostPass } from 'n8ao'
 import * as THREE from 'three'
-import { buildTeeny, Crowd, type Carry, type Livery } from './bodies'
+import { EMPTY_PURSE, PITCH, pickHat, type HatId, type Purse, type TodoId } from './activities'
+import { buildHero, buildTeeny, Crowd, type Carry, type Livery, type Look } from './bodies'
+import { createBubbles } from './bubbles'
 import { buildCage, CAGE_CENTRE } from './cage'
-import { byId, groundAt, haulLoop, platformAt, route, slide, type PlatformId } from './layout'
+import { createFun, keeperAt, lightShaft } from './fun'
+import { byId, groundAt, haulLoop, PATROLLED, platformAt, PLATFORMS, route, slide, strollLoop, type PlatformId } from './layout'
 import { buildMaterials, sharedUniforms, WAVES } from './materials'
-import { awake, chatter, find, gateOpen, hunted, LINES, START, TEARS, type Progress } from './story'
+import { createSound } from './sound'
+import { advice, awake, chatter, find, gateOpen, hunted, LINES, NAMES, START, TEARS, TEENY_THOUGHTS, thought, type Progress } from './story'
 import { buildTerrain } from './terrain'
 import type { Fonts } from './textures'
 
-export type Phase = 'title' | 'play' | 'leaving' | 'out'
+export type Phase = 'title' | 'dress' | 'play' | 'leaving' | 'out'
 
 /** What the page shows over the canvas. */
 export interface Hud {
@@ -23,11 +27,20 @@ export interface Hud {
   place: string
   /** Bumps each time the wardens put me back, to flash the screen. */
   caught: number
+  purse: Purse
+  done: TodoId[]
+  /** Whether the hat stall is open. */
+  shop: boolean
 }
 
-export const FIRST_HUD: Hud = { phase: 'title', found: 0, prompt: null, line: null, place: '', caught: 0 }
+export const FIRST_HUD: Hud = { phase: 'title', found: 0, prompt: null, line: null, place: '', caught: 0, purse: EMPTY_PURSE, done: [], shop: false }
+
+/** Page elements the frame loop writes to directly, so walking about doesn't re-render the page. */
+export interface Overlay { bubbles: HTMLElement; job: HTMLElement; you: SVGElement; teeny: SVGElement; target: SVGElement }
 
 export interface World {
+  /** From the title to the mirror, to pick a body. */
+  mirror(): void
   begin(): void
   again(): void
   act(): void
@@ -35,6 +48,11 @@ export interface World {
   hop(): void
   /** The touch stick, each axis -1 to 1. */
   stick(x: number, y: number): void
+  dress(look: Look): void
+  /** Buys, wears or takes off. */
+  hat(id: HatId): void
+  leaveShop(): void
+  mute(on: boolean): void
   dispose(): void
 }
 
@@ -45,33 +63,62 @@ const SPAWN: [number, number] = [0, 6.2]
 
 interface Hauler { loop: [number, number][]; leg: number; x: number; z: number; yaw: number; speed: number; stare: number; phase: number }
 
-const HAULERS: { livery: Livery; carry: Carry }[] = Array.from({ length: 16 }, (_, i) => ({
-  livery: (['amber', 'blue', 'amber', 'green', 'amber', 'purple', 'blue', 'amber'] as const)[i % 8],
-  carry: i % 4 === 3 ? 'tablet' : 'crate',
-}))
+type Outfit = { livery: Livery; carry: Carry }
 
-/** The ones with a desk: where they stand and which way they face. */
-const POSTED: { livery: Livery; carry: Carry; on: PlatformId; x: number; z: number; yaw: number }[] = [
-  { livery: 'blue', carry: null, on: 'template', x: 4.6, z: -4.2, yaw: Math.PI },
-  { livery: 'blue', carry: 'tablet', on: 'template', x: -5.1, z: -4.6, yaw: 2.6 },
-  { livery: 'purple', carry: 'tablet', on: 'plan', x: 4.6, z: -3.3, yaw: Math.PI },
-  { livery: 'purple', carry: null, on: 'plan', x: -5.2, z: -4, yaw: Math.PI },
-  { livery: 'purple', carry: 'tablet', on: 'memory', x: 3.8, z: -4.3, yaw: Math.PI },
-  { livery: 'amber', carry: null, on: 'act', x: 5, z: -4, yaw: Math.PI },
-  { livery: 'amber', carry: 'crate', on: 'act', x: -5.6, z: -4.1, yaw: 0.6 },
-  { livery: 'green', carry: 'tablet', on: 'reflect', x: 5, z: -3.8, yaw: Math.PI },
-  { livery: 'green', carry: null, on: 'reflect', x: -3.8, z: 5.2, yaw: -1.2 },
-  { livery: 'green', carry: 'tablet', on: 'core', x: 5.6, z: -5.2, yaw: -0.8 },
-  { livery: 'blue', carry: null, on: 'core', x: -6, z: 4.6, yaw: 2.2 },
-  { livery: 'amber', carry: null, on: 'dock', x: -4, z: -3.6, yaw: Math.PI },
+const HAULERS: Outfit[] = (['amber', 'blue', 'pink', 'green', 'teal', 'purple', 'orange', 'sky', 'red', 'lime', 'amber', 'white', 'lilac', 'blue', 'green', 'pink'] as const)
+  .map((livery, i) => ({ livery, carry: i % 4 === 3 ? 'tablet' : 'crate' }))
+
+/** The ones past the loop, who go nowhere much and like it. */
+const STROLLS: (Outfit & { between: [PlatformId, PlatformId] })[] = [
+  { livery: 'lilac', carry: null, between: ['nap', 'jam'] },
+  { livery: 'orange', carry: null, between: ['nap', 'jam'] },
+  { livery: 'teal', carry: 'crate', between: ['jam', 'ship'] },
+  { livery: 'amber', carry: 'crate', between: ['jam', 'ship'] },
+  { livery: 'pink', carry: null, between: ['swap', 'play'] },
+  { livery: 'white', carry: 'tablet', between: ['swap', 'play'] },
+  { livery: 'lime', carry: null, between: ['run', 'grow'] },
+  { livery: 'sky', carry: null, between: ['run', 'grow'] },
 ]
+
+/** The ones with a spot of their own: where they stand and which way they face. */
+const POSTED: (Outfit & { on: PlatformId; x: number; z: number; yaw: number; dance?: boolean })[] = [
+  { livery: 'blue', carry: null, on: 'template', x: 4.6, z: -4.2, yaw: Math.PI },
+  { livery: 'sky', carry: 'tablet', on: 'template', x: -5.1, z: -4.6, yaw: 2.6 },
+  { livery: 'purple', carry: 'tablet', on: 'plan', x: 4.6, z: -3.3, yaw: Math.PI },
+  { livery: 'lilac', carry: null, on: 'plan', x: -5.2, z: -4, yaw: Math.PI },
+  { livery: 'pink', carry: 'tablet', on: 'memory', x: 3.8, z: -4.3, yaw: Math.PI },
+  { livery: 'amber', carry: null, on: 'act', x: 5, z: -4, yaw: Math.PI },
+  { livery: 'red', carry: 'crate', on: 'act', x: -5.6, z: -4.1, yaw: 0.6 },
+  { livery: 'green', carry: 'tablet', on: 'reflect', x: 5, z: -3.8, yaw: Math.PI },
+  { livery: 'lime', carry: null, on: 'reflect', x: -3.8, z: 5.2, yaw: -1.2 },
+  { livery: 'teal', carry: 'tablet', on: 'core', x: 5.6, z: -5.2, yaw: -0.8 },
+  { livery: 'orange', carry: null, on: 'core', x: -6, z: 4.6, yaw: 2.2 },
+  { livery: 'amber', carry: null, on: 'dock', x: -4, z: -3.6, yaw: Math.PI },
+  { livery: 'teal', carry: null, on: 'swap', x: 3.5, z: -4.9, yaw: 0 },
+  { livery: 'red', carry: null, on: 'swap', x: -3.6, z: 3.4, yaw: 1 },
+  { livery: 'green', carry: null, on: 'grow', x: -2.5, z: -5.2, yaw: -1.2 },
+  { livery: 'pink', carry: null, on: 'grow', x: 2.5, z: 6.3, yaw: -1.6 },
+  { livery: 'white', carry: null, on: 'run', x: -4, z: -3.6, yaw: 0.4 },
+  { livery: 'pink', carry: null, on: 'jam', x: -2, z: -6.5, yaw: 0.3, dance: true },
+  { livery: 'lime', carry: null, on: 'jam', x: 3.6, z: -6.7, yaw: -0.4, dance: true },
+  { livery: 'sky', carry: null, on: 'jam', x: -7, z: 3.4, yaw: 1.3, dance: true },
+  { livery: 'orange', carry: null, on: 'jam', x: 6.9, z: 3.6, yaw: -1.3, dance: true },
+  { livery: 'red', carry: null, on: 'jam', x: -6.9, z: -3.3, yaw: 1, dance: true },
+  { livery: 'amber', carry: 'tablet', on: 'ship', x: -4, z: 3.5, yaw: 0 },
+  { livery: 'blue', carry: null, on: 'nap', x: -2.8, z: 4.6, yaw: Math.PI },
+  { livery: 'lilac', carry: null, on: 'nap', x: -4.6, z: 2.8, yaw: Math.PI / 2 },
+  { livery: 'white', carry: null, on: 'nap', x: -2.6, z: 0.9, yaw: 0 },
+  { livery: 'purple', carry: null, on: 'play', x: -5.6, z: 5.9, yaw: 2.4 },
+  { livery: 'red', carry: null, on: 'play', x: 7.1, z: 0, yaw: -Math.PI / 2 },
+]
+const KEEPER = POSTED.length - 1
 
 const turnTo = (from: number, to: number, most: number) => {
   const d = Math.atan2(Math.sin(to - from), Math.cos(to - from))
   return from + Math.max(-most, Math.min(most, d))
 }
 
-export function createWorld(canvas: HTMLCanvasElement, fonts: Fonts, still: boolean, onHud: (change: Partial<Hud>) => void): World {
+export function createWorld(canvas: HTMLCanvasElement, overlay: Overlay, fonts: Fonts, still: boolean, saved: { look: Look; purse: Purse }, onHud: (change: Partial<Hud>) => void): World {
   const coarse = window.matchMedia('(pointer: coarse)').matches
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance', stencil: false })
   renderer.shadowMap.enabled = true
@@ -116,7 +163,7 @@ export function createWorld(canvas: HTMLCanvasElement, fonts: Fonts, still: bool
   moon.shadow.camera.left = moon.shadow.camera.bottom = -26
   moon.shadow.camera.right = moon.shadow.camera.top = 26
   moon.shadow.camera.near = 10
-  moon.shadow.camera.far = 110
+  moon.shadow.camera.far = 150
   moon.shadow.bias = -0.0004
   moon.shadow.normalBias = 0.035
   moon.shadow.radius = 3
@@ -129,18 +176,36 @@ export function createWorld(canvas: HTMLCanvasElement, fonts: Fonts, still: bool
     return l
   }
   const heartLight = lamp('#2f9dff', 95, 22, 0, 2.8, 0)
-  for (const id of ['template', 'memory', 'plan', 'dock', 'act', 'pods', 'reflect', 'warden'] as const) {
-    const p = byId[id]
-    lamp(p.color, 60, 17, p.x - p.w * 0.14, p.y + 3, p.z - p.d * 0.22)
+  // Every terrace has a lamp in its colour, but only the nearest few are lit: lights are what cost.
+  const lamps = [
+    ...PLATFORMS.filter((p) => p.walls && p.id !== 'gate').map((p) => ({ color: p.color, power: 60, reach: 17, x: p.x - p.w * 0.14, y: p.y + 3, z: p.z - p.d * 0.22 })),
+    { color: '#ffb45a', power: 26, reach: 11, x: -18.8, y: 2.4, z: 3 },
+    { color: '#ffb45a', power: 26, reach: 11, x: 7.2, y: 0.4, z: 29 },
+    { color: '#ff7a2a', power: 55, reach: 14, x: byId.nap.x - 2.8, y: byId.nap.y + 1.5, z: byId.nap.z + 2.8 },
+    { color: '#ffe0a0', power: 30, reach: 11, x: byId.swap.x + 3.4, y: byId.swap.y + 3, z: byId.swap.z - 1.5 },
+  ]
+  const lit = Array.from({ length: coarse ? 5 : 8 }, () => lamp('#fff', 0, 17, 0, -50, 0))
+  const lightNear = (x: number, z: number, all: boolean) => {
+    const order = lamps.map((l) => ({ l, d: Math.hypot(l.x - x, l.z - z) })).sort((a, b) => a.d - b.d)
+    lit.forEach((light, i) => {
+      const { l, d } = order[i]
+      light.position.set(l.x, l.y, l.z)
+      light.color.set(l.color)
+      light.distance = l.reach
+      // Gone before it can be swapped for another, so nothing pops.
+      light.intensity = l.power * (all ? 1 : THREE.MathUtils.clamp((order[lit.length].d - d) / 7, 0, 1))
+    })
   }
-  lamp('#ffb45a', 26, 11, -18.8, 2.4, 3)
-  lamp('#ffb45a', 26, 11, 7.2, 0.4, 29)
   const gateLight = lamp('#eaf4ff', 0, 40, 0, 6.5, byId.gate.z - 3)
   // Follows me about, so I always read against the stone.
   const mine = lamp('#ffe2a8', 13, 7.5, 0, 3, 0)
 
+  const hero = buildHero(materials)
+  let purse = saved.purse
+  let look_ = saved.look
+  hero.dress(look_, purse.wearing)
   const teeny = buildTeeny(materials)
-  scene.add(teeny.root)
+  scene.add(hero.root, teeny.root)
   // The spares. They have my face.
   terrain.pods.forEach((at, i) => {
     const spare = buildTeeny(materials, '#d8b75a')
@@ -151,10 +216,10 @@ export function createWorld(canvas: HTMLCanvasElement, fonts: Fonts, still: bool
     scene.add(spare.root)
   })
 
-  const crowd = new Crowd([...HAULERS, ...POSTED, { livery: 'warden', carry: null }, { livery: 'warden', carry: null }], materials)
+  const crowd = new Crowd([...HAULERS, ...STROLLS, ...POSTED, { livery: 'warden', carry: null }, { livery: 'warden', carry: null }], materials)
   scene.add(crowd.group)
-  const haulers: Hauler[] = HAULERS.map((_, i) => {
-    const loop = haulLoop(i % 2 === 1)
+  const loops = [...HAULERS.map((_, i) => haulLoop(i % 2 === 1)), ...STROLLS.map((w) => strollLoop(...w.between))]
+  const haulers: Hauler[] = loops.map((loop, i) => {
     const leg = i % loop.length
     const [ax, az] = loop[leg]
     const [bx, bz] = loop[(leg + 1) % loop.length]
@@ -172,23 +237,15 @@ export function createWorld(canvas: HTMLCanvasElement, fonts: Fonts, still: bool
     const hot = new THREE.Mesh(splinter, new THREE.MeshBasicMaterial({ color: new THREE.Color(0.35, 2.6, 1) }))
     const wire = new THREE.Mesh(splinter, new THREE.MeshBasicMaterial({ color: new THREE.Color(0.3, 1.8, 0.8), wireframe: true }))
     wire.scale.setScalar(1.7)
-    const shaft = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.2, 0.42, 12, 16, 1, true).translate(0, 6, 0),
-      new THREE.ShaderMaterial({
-        transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
-        vertexShader: 'varying vec2 vUv; varying vec3 vN; varying vec3 vV; void main(){ vUv=uv; vN=normalMatrix*normal; vec4 mv=modelViewMatrix*vec4(position,1.0); vV=-mv.xyz; gl_Position=projectionMatrix*mv; }',
-        // Bright through the middle and gone at the edges, so it reads as light and not a tube.
-        fragmentShader: 'varying vec2 vUv; varying vec3 vN; varying vec3 vV; void main(){ float f=1.0-vUv.y; float c=clamp(abs(dot(normalize(vN),normalize(vV))),0.0,1.0); gl_FragColor=vec4(vec3(0.05,0.5,0.2)*f*f*c*c*c*smoothstep(0.0,0.06,vUv.y)*0.32,1.0); }',
-      }),
-    )
+    const shaft = lightShaft([0.05, 0.5, 0.2])
     group.add(hot, wire, shaft)
     scene.add(group)
     return { ...t, group, hot, wire, at: new THREE.Vector3(p.x + t.x, p.y, p.z + t.z) }
   })
 
   // Motes: dust in the lamplight, and a little code coming off the void.
-  const motes = new Float32Array(900 * 3)
-  for (let i = 0; i < 900; i++) motes.set([(Math.random() - 0.5) * 90, Math.random() * 22 - 8, (Math.random() - 0.5) * 100 - 6], i * 3)
+  const motes = new Float32Array(1500 * 3)
+  for (let i = 0; i < 1500; i++) motes.set([(Math.random() - 0.5) * 140, Math.random() * 22 - 8, (Math.random() - 0.5) * 120 + 4], i * 3)
   const dustGeometry = new THREE.BufferGeometry()
   dustGeometry.setAttribute('position', new THREE.BufferAttribute(motes, 3))
   const dust = new THREE.Points(dustGeometry, new THREE.ShaderMaterial({
@@ -250,6 +307,13 @@ export function createWorld(canvas: HTMLCanvasElement, fonts: Fonts, still: bool
   let clock = 0
   let prompt: string | null = null
   let place = ''
+  // Teeny waits by the spawn until spoken to, then walks where I walked.
+  const TEENY_HOME = [2.7, 6.4] as const
+  const mate = { x: TEENY_HOME[0] as number, z: TEENY_HOME[1] as number, yaw: -1.5, speed: 0, met: false, trail: [] as [number, number][] }
+  let talks = 0
+  let thinkAt = 2
+  let done: TodoId[] = []
+  let shopping = false
   let view = { yaw: 0.72, pitch: 0.62, far: 17 }
   const want = { ...view }
   const stick = { x: 0, y: 0 }
@@ -265,32 +329,68 @@ export function createWorld(canvas: HTMLCanvasElement, fonts: Fonts, still: bool
     waveNext = (waveNext + 1) % WAVES
   }
 
+  const sound = createSound()
+  const bubbles = createBubbles(overlay.bubbles, camera, coarse ? 3 : 5)
+  const finish = (id: TodoId) => {
+    if (done.includes(id)) return
+    done = [...done, id]
+    onHud({ done })
+  }
+  const award = (n: number) => {
+    purse = { ...purse, sparks: purse.sparks + n }
+    onHud({ purse })
+  }
+  const join = () => {
+    if (mate.met) return
+    mate.met = true
+    finish('meet')
+  }
+  const fun = createFun({
+    scene, materials, hero, sound, say, award, done: finish,
+    withTeeny: () => mate.met && Math.hypot(mate.x - px, mate.z - pz) < 12,
+    shop() { shopping = true; keys.clear(); onHud({ shop: true }) },
+  })
+
   const near = () => {
     const tear = tears.find((t) => !progress.found.includes(t.id) && Math.hypot(t.at.x - px, t.at.z - pz) < 2.3)
     if (tear) return { kind: 'tear' as const, tear, prompt: tear.name }
     if (!gateOpen(progress) && Math.hypot(px - byId.gate.x, pz - (byId.gate.z - 4)) < 3.4) return { kind: 'gate' as const, prompt: 'try the door' }
+    const spot = fun.spots().filter((s) => Math.hypot(s.x - px, s.z - pz) < s.reach).sort((a, b) => Math.hypot(a.x - px, a.z - pz) - Math.hypot(b.x - px, b.z - pz))[0]
+    if (spot) return { kind: 'spot' as const, spot, prompt: spot.prompt }
+    if (!mate.met && Math.hypot(mate.x - px, mate.z - pz) < 2.6) return { kind: 'teeny' as const, prompt: 'talk to teeny' }
     let best = -1
-    let dist = 2
+    let dist = 1.9
     crowd.workers.forEach((w, i) => {
       if (w.livery === 'warden') return
       const d = Math.hypot(w.root.position.x - px, w.root.position.z - pz)
       if (d < dist) { dist = d; best = i }
     })
-    return best >= 0 ? { kind: 'worker' as const, index: best, prompt: 'talk' } : null
+    if (best >= 0) return { kind: 'worker' as const, index: best, prompt: `talk to ${NAMES[best % NAMES.length]}` }
+    return Math.hypot(mate.x - px, mate.z - pz) < 2.4 ? { kind: 'teeny' as const, prompt: 'talk to teeny' } : null
   }
 
   const act = () => {
-    if (phase !== 'play') return
+    if (phase !== 'play' || shopping) return
     const n = near()
     if (!n) return
     if (n.kind === 'gate') return say('teeny', LINES.gateShut)
+    if (n.kind === 'spot') return n.spot.act()
+    if (n.kind === 'teeny') {
+      if (mate.met) return say('teeny', advice(progress.found, talks++))
+      join()
+      return say('teeny', LINES.meet)
+    }
     if (n.kind === 'worker') {
       if (n.index < haulers.length) haulers[n.index].stare = 3.4
-      return say(`worker ${String(n.index + 11).padStart(3, '0')}`, chatter(progress.found.length, n.index * 3 + clock))
+      return say(NAMES[n.index % NAMES.length], chatter(progress.found.length, n.index * 3 + clock))
     }
     const before = progress
     progress = find(progress, n.tear.id)
     if (progress === before) return
+    // Found one alone? Teeny heard it go.
+    join()
+    sound.tear()
+    if (gateOpen(progress)) finish('tears')
     wave(n.tear.at.x, n.tear.at.y + 1, n.tear.at.z, 1)
     shock = 1.5
     haulers.forEach((h) => { h.stare = Math.max(h.stare, 2 + Math.random()) })
@@ -305,20 +405,29 @@ export function createWorld(canvas: HTMLCanvasElement, fonts: Fonts, still: bool
   }
 
   const wake = () => {
-    if (phase !== 'play' || clock < waveReady) return
+    if (phase !== 'play' || shopping || clock < waveReady) return
     waveReady = clock + 2.4
     wave(px, py + 0.8, pz, 1)
   }
-  const hop = () => { if (phase === 'play' && lift === 0) rise = 6.4 }
+  const hop = () => { if (phase === 'play' && !shopping && !fun.sitting() && lift === 0) rise = 6.4 }
 
   const reset = () => {
     ;[px, pz] = SPAWN
     py = lift = rise = speed = 0
     yaw = 0
+    fun.dropEverything()
+    Object.assign(mate, { x: TEENY_HOME[0], z: TEENY_HOME[1], speed: 0, trail: [] })
     guards.forEach((g) => { [g.x, g.z] = g.home })
   }
 
+  const mirror = () => {
+    phase = 'dress'
+    sound.start()
+    onHud({ phase })
+  }
   const begin = () => {
+    sound.start()
+    onHud({ purse })
     phase = 'play'
     Object.assign(want, { yaw: 0.72, pitch: 0.62, far: 17 })
     onHud({ phase })
@@ -327,20 +436,24 @@ export function createWorld(canvas: HTMLCanvasElement, fonts: Fonts, still: bool
   const again = () => {
     progress = START
     leaving = 0
+    mate.met = false
+    talks = 0
+    done = []
+    fun.reset()
     cage.outside(false)
     if (scene.fog) (scene.fog as THREE.FogExp2).density = 0.0125
     terrain.say([['What worked?', '#8dffb0'], ['What failed?', '#ffb45a'], ['Improve strategy', '#e8fff0']])
     reset()
     focus.set(px, 1, pz)
     view = { ...want }
-    onHud({ found: 0 })
+    onHud({ found: 0, done })
     begin()
   }
 
   // --- hands
   const typing = (e: KeyboardEvent) => e.metaKey || e.ctrlKey || e.altKey
   const down = (e: KeyboardEvent) => {
-    if (typing(e) || phase !== 'play') return
+    if (typing(e) || phase !== 'play' || shopping) return
     // A focused button keeps its own space and enter.
     if (e.target instanceof HTMLElement && e.target.closest('a,button') && (e.code === 'Space' || e.code === 'Enter')) return
     if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) e.preventDefault()
@@ -388,7 +501,9 @@ export function createWorld(canvas: HTMLCanvasElement, fonts: Fonts, still: bool
     if (keys.has('KeyS') || keys.has('ArrowDown')) iz += 1
     if (keys.has('KeyA') || keys.has('ArrowLeft')) ix -= 1
     if (keys.has('KeyD') || keys.has('ArrowRight')) ix += 1
+    if (shopping) ix = iz = 0
     const push = Math.min(1, Math.hypot(ix, iz))
+    if (push > 0.05) fun.stand()
     const run = keys.has('ShiftLeft') || keys.has('ShiftRight') || Math.hypot(stick.x, stick.y) > 0.92
     speed += ((push > 0.05 ? push * (run ? RUN : WALK) : 0) - speed) * Math.min(1, dt * 11)
     if (push > 0.05) {
@@ -412,6 +527,9 @@ export function createWorld(canvas: HTMLCanvasElement, fonts: Fonts, still: bool
     if (gateOpen(progress) && pz < byId.gate.z - byId.gate.d / 2 + 1.1) {
       phase = 'leaving'
       leaving = 0
+      finish('door')
+      sound.win()
+      bubbles.tick(0, false)
       keys.clear()
       cage.outside(true)
       onHud({ phase, prompt: null, line: null })
@@ -448,17 +566,59 @@ export function createWorld(canvas: HTMLCanvasElement, fonts: Fonts, still: bool
     POSTED.forEach((s, i) => {
       const w = crowd.workers[haulers.length + i]
       const p = byId[s.on]
-      const [x, z] = [p.x + s.x, p.z + s.z]
+      const [x, z] = i === KEEPER ? [PITCH.line - 1, keeperAt(clock)] : [p.x + s.x, p.z + s.z]
       const dist = Math.hypot(px - x, pz - z)
-      const turned = dist < 3 || gateOpen(progress) ? Math.atan2(px - x, pz - z) : s.yaw
+      const turned = (dist < 3 && i !== KEEPER) || gateOpen(progress) ? Math.atan2(px - x, pz - z) : s.yaw
       w.root.position.set(x, p.y, z)
       w.root.rotation.y = turnTo(w.root.rotation.y, turned, dt * 5)
-      w.pose(clock + i * 2.3, 0, Math.sin(clock * 0.6 + i * 2) * 0.12)
+      w.pose(clock + (s.dance ? 0 : i * 2.3), i === KEEPER ? 0.8 : 0, s.dance ? 0 : Math.sin(clock * 0.6 + i * 2) * 0.12, s.dance ? 1 : 0)
     })
   }
 
+  const moveTeeny = (dt: number) => {
+    let go = 0
+    let to = mate.yaw
+    if (mate.met && phase === 'play') {
+      const tail = mate.trail[mate.trail.length - 1]
+      if (!tail || Math.hypot(tail[0] - px, tail[1] - pz) > 0.35) mate.trail.push([px, pz])
+      if (mate.trail.length > 90) mate.trail.splice(0, mate.trail.length - 90)
+      const gap = Math.hypot(px - mate.x, pz - mate.z)
+      // Lost me somehow: catch up out of sight.
+      if (gap > 30) [mate.x, mate.z] = mate.trail[0]
+      // Footsteps already closer to me than Teeny is are the only ones worth taking.
+      while (mate.trail.length > 1 && Math.hypot(mate.trail[0][0] - mate.x, mate.trail[0][1] - mate.z) < 0.3) mate.trail.shift()
+      const [tx, tz] = mate.trail[0]
+      const d = Math.hypot(tx - mate.x, tz - mate.z)
+      if (gap > 1.9 && d > 0.02) {
+        go = Math.min(RUN * 1.15, 2 + (gap - 1.9) * 3.2)
+        mate.speed += (go - mate.speed) * Math.min(1, dt * 8)
+        const step = Math.min(d, mate.speed * dt)
+        mate.x += ((tx - mate.x) / d) * step
+        mate.z += ((tz - mate.z) / d) * step
+        to = Math.atan2(tx - mate.x, tz - mate.z)
+      } else to = Math.atan2(px - mate.x, pz - mate.z)
+    } else if (Math.hypot(px - mate.x, pz - mate.z) < 9) to = Math.atan2(px - mate.x, pz - mate.z)
+    if (go === 0) mate.speed *= Math.exp(-dt * 9)
+    mate.yaw = turnTo(mate.yaw, phase === 'title' ? 0.7 : to, dt * 9)
+    teeny.root.position.set(mate.x, groundAt(mate.x, mate.z) ?? py, mate.z)
+    teeny.root.rotation.y = mate.yaw
+    teeny.pose(clock + 1, mate.speed / WALK, 0, shock > 0 ? 'shock' : hunted(progress) ? 'cross' : 'happy')
+  }
+
+  /** Now and then somebody close by has a thought. */
+  const think = () => {
+    if (clock < thinkAt) return
+    thinkAt = clock + 0.55 + Math.random() * 0.8
+    const pick = Math.random() * 1000
+    if (Math.random() < 0.16 && bubbles.think(teeny.root, TEENY_THOUGHTS[Math.floor(pick) % TEENY_THOUGHTS.length], 'teeny')) return
+    const close = crowd.workers.filter((w) => w.livery !== 'warden' && Math.hypot(w.root.position.x - px, w.root.position.z - pz) < 17)
+    const w = close[Math.floor(Math.random() * close.length)]
+    if (w) bubbles.think(w.root, thought(platformAt(w.root.position.x, w.root.position.z)?.id ?? null, progress.found.length, pick), 'worker')
+  }
+
   const moveGuards = (dt: number) => {
-    const chasing = phase === 'play' && hunted(progress)
+    const mineNow = platformAt(px, pz)?.id
+    const chasing = phase === 'play' && !shopping && hunted(progress) && (!mineNow || PATROLLED.includes(mineNow)) && Math.abs(px) < 36 && pz < 36
     guards.forEach((g, i) => {
       let tx: number = g.home[0]
       let tz: number = g.home[1]
@@ -495,6 +655,7 @@ export function createWorld(canvas: HTMLCanvasElement, fonts: Fonts, still: bool
         reset()
         focus.set(px, 1, pz)
         onHud({ caught: ++caught })
+        sound.wrong()
         say('teeny', LINES.caught)
       }
     })
@@ -505,9 +666,19 @@ export function createWorld(canvas: HTMLCanvasElement, fonts: Fonts, still: bool
   const aim = (dt: number) => {
     if (phase === 'title') {
       const a = still ? 0.75 : 0.75 + Math.sin(clock * 0.07) * 0.35
-      from.set(Math.sin(a) * 47, 27 + Math.sin(clock * 0.1) * (still ? 0 : 2), Math.cos(a) * 47)
+      from.set(Math.sin(a) * 50, 29 + Math.sin(clock * 0.1) * (still ? 0 : 2), Math.cos(a) * 50)
       camera.position.copy(from)
       camera.lookAt(look.set(-4, -7, -4))
+      return
+    }
+    if (phase === 'dress') {
+      const k = still ? 1 : 1 - Math.exp(-dt * 3.2)
+      const tall = camera.aspect < 1
+      // Beside the panel on a wide screen, above it on a tall one.
+      look.set(px + (tall ? 0 : 1.15), py + (tall ? -0.35 : 0.85), pz - (tall ? 0 : 0.63))
+      from.set(px + Math.sin(0.5) * 6.6, py + 2.1, pz + Math.cos(0.5) * 6.6)
+      camera.position.lerp(from, k)
+      camera.lookAt(focus.lerp(look, k))
       return
     }
     if (phase === 'leaving' || phase === 'out') {
@@ -515,7 +686,7 @@ export function createWorld(canvas: HTMLCanvasElement, fonts: Fonts, still: bool
       // Out through the door, then back and back until the whole cage is one of many.
       const t = still ? 12 : leaving
       const k = ease(t / 11)
-      const far = 16 + Math.pow(k, 2.2) * 640
+      const far = 16 + Math.pow(k, 2.2) * 720
       const a = 0.72 + k * 0.5
       const pitch = 0.5 - k * 0.06
       look.copy(focus).lerp(CAGE_CENTRE, ease(t / 5))
@@ -531,14 +702,20 @@ export function createWorld(canvas: HTMLCanvasElement, fonts: Fonts, still: bool
       return
     }
     const s = Math.min(1, dt * 9)
-    view.yaw += (want.yaw - view.yaw) * s
-    view.pitch += (want.pitch - view.pitch) * s
-    view.far += (want.far - view.far) * Math.min(1, dt * 4)
+    // By the fire the camera gets down too, and looks up at the bars.
+    const goal = fun.sitting() ? { yaw: 0.9, pitch: -0.02, far: 9 } : want
+    const ease_ = fun.sitting() ? Math.min(1, dt * 1.6) : s
+    view.yaw += (goal.yaw - view.yaw) * ease_
+    view.pitch += (goal.pitch - view.pitch) * ease_
+    view.far += (goal.far - view.far) * Math.min(1, dt * 4)
     focus.lerp(look.set(px, py + 1.1, pz), Math.min(1, dt * 7))
     from.set(Math.sin(view.yaw) * Math.cos(view.pitch), Math.sin(view.pitch), Math.cos(view.yaw) * Math.cos(view.pitch)).multiplyScalar(view.far)
     camera.position.copy(focus).add(from)
     if (shock > 0 && !still) camera.position.x += Math.sin(clock * 60) * 0.05 * shock
-    camera.lookAt(focus)
+    camera.position.y = Math.max(camera.position.y, py + 0.5)
+    look.copy(focus)
+    if (fun.sitting()) look.y += 1.6
+    camera.lookAt(look)
   }
 
   const tick = (dt: number) => {
@@ -548,10 +725,14 @@ export function createWorld(canvas: HTMLCanvasElement, fonts: Fonts, still: bool
     moveGuards(dt)
     shock = Math.max(0, shock - dt)
 
-    teeny.root.position.set(px, py + lift, pz)
-    teeny.root.rotation.y = phase === 'title' ? 0.7 : yaw
-    teeny.root.visible = phase === 'title' || phase === 'play'
-    teeny.pose(clock, phase === 'play' ? speed / WALK : 0, Math.min(1, lift), shock > 0 ? 'shock' : hunted(progress) ? 'cross' : 'happy')
+    hero.root.position.set(px, py + lift, pz)
+    if (fun.sitting()) yaw = turnTo(yaw, Math.atan2(byId.nap.x - 2.8 - px, byId.nap.z + 2.8 - pz), dt * 6)
+    hero.root.rotation.y = phase === 'title' ? 0.7 : phase === 'dress' ? 0.5 + Math.sin(clock * 0.8) * 0.45 : yaw
+    hero.root.visible = phase !== 'leaving' && phase !== 'out'
+    teeny.root.visible = hero.root.visible && phase !== 'dress'
+    hero.pose(clock, phase === 'play' ? speed / WALK : 0, Math.min(1, lift), fun.sitting())
+    moveTeeny(dt)
+    fun.tick(dt, clock, px, pz, speed, phase === 'play' && !shopping)
     mine.position.set(px + Math.sin(view.yaw) * 1.8, py + 3, pz + Math.cos(view.yaw) * 1.8)
 
     wakeful += (awake(progress) - wakeful) * Math.min(1, dt * 0.9)
@@ -587,7 +768,7 @@ export function createWorld(canvas: HTMLCanvasElement, fonts: Fonts, still: bool
     const centre = phase === 'title' ? look : focus
     // Snapped to the shadow map's own pixels, so edges don't crawl as it follows me.
     const texel = 52 / mapSize
-    const reach = phase === 'title' || phase === 'leaving' || phase === 'out' ? 62 : 26
+    const reach = phase === 'title' || phase === 'leaving' || phase === 'out' ? 76 : 26
     if (moon.shadow.camera.right !== reach) {
       moon.shadow.camera.left = moon.shadow.camera.bottom = -reach
       moon.shadow.camera.right = moon.shadow.camera.top = reach
@@ -596,7 +777,18 @@ export function createWorld(canvas: HTMLCanvasElement, fonts: Fonts, still: bool
     moon.target.position.set(Math.round(centre.x / texel) * texel, 0, Math.round(centre.z / texel) * texel)
     moon.position.copy(moon.target.position).add(from.set(26, 48, 17))
 
+    lightNear(centre.x, centre.z, phase !== 'play')
+    if (phase === 'play') think()
+    bubbles.tick(dt, phase === 'play' && !shopping)
+
     if (phase === 'play') {
+      const job = fun.job()
+      if (overlay.job.textContent !== job) overlay.job.textContent = job
+      overlay.you.setAttribute('transform', `translate(${px.toFixed(1)} ${pz.toFixed(1)}) rotate(${((-yaw * 180) / Math.PI).toFixed(0)})`)
+      overlay.teeny.setAttribute('transform', `translate(${mate.x.toFixed(1)} ${mate.z.toFixed(1)})`)
+      const target = fun.target()
+      overlay.target.style.display = target ? '' : 'none'
+      if (target) overlay.target.setAttribute('transform', `translate(${target[0]} ${target[1]})`)
       const p = near()?.prompt ?? null
       if (p !== prompt) onHud({ prompt: (prompt = p) })
       const on = platformAt(px, pz)
@@ -631,10 +823,24 @@ export function createWorld(canvas: HTMLCanvasElement, fonts: Fonts, still: bool
   frame = requestAnimationFrame(loop)
 
   const world: World = {
-    begin, again, act, wake, hop,
+    mirror, begin, again, act, wake, hop,
     stick(x, y) { stick.x = x; stick.y = y },
+    dress(next) { look_ = next; hero.dress(look_, purse.wearing) },
+    hat(id) {
+      const next = pickHat(purse, id)
+      if (next === purse) return sound.wrong()
+      purse = next
+      hero.dress(look_, purse.wearing)
+      if (purse.owned.length) finish('hat')
+      sound.spark()
+      onHud({ purse })
+    },
+    leaveShop() { shopping = false; onHud({ shop: false }) },
+    mute: sound.mute,
     dispose() {
       disposed = true
+      bubbles.dispose()
+      sound.close()
       cancelAnimationFrame(frame)
       watcher.disconnect()
       window.removeEventListener('keydown', down)
@@ -674,8 +880,10 @@ export function createWorld(canvas: HTMLCanvasElement, fonts: Fonts, still: bool
           Object.assign(view, want)
         },
         step(seconds: number) { for (let s = 0; s < seconds; s += 0.033) tick(0.033) },
-        at: () => ({ px, pz, phase, found: progress.found, tier, calls: renderer.info.render, guards: guards.map((g) => [g.x, g.z]) }),
+        at: () => ({ px, pz, phase, found: progress.found, tier, purse, done, job: fun.job(), sitting: fun.sitting(), ball: fun.ball(), mate: [mate.x, mate.z], calls: renderer.info.render, guards: guards.map((g) => [g.x, g.z]) }),
         hold() { tier = 9 },
+        far() { return Math.hypot(px - mate.x, pz - mate.z) },
+        face(a: number) { yaw = a },
       },
     })
   }

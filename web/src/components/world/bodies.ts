@@ -1,4 +1,5 @@
 import * as THREE from 'three'
+import type { HatId } from './activities'
 import { Batch } from './kit'
 import type { Materials } from './materials'
 
@@ -77,6 +78,9 @@ export interface Teeny {
 
 const paint = (geometry: THREE.BufferGeometry, color: string) => new Batch().add('skin', geometry, color).geometry('skin')
 
+/** Shrink-wrapped once and shared with the spares. */
+let teenyShape: THREE.BufferGeometry | undefined
+
 export function buildTeeny(materials: Materials, tint = YELLOW): Teeny {
   const root = new THREE.Group()
   const trunk = new THREE.Group()
@@ -87,7 +91,8 @@ export function buildTeeny(materials: Materials, tint = YELLOW): Teeny {
     parent.add(mesh)
     return mesh
   }
-  put(trunk, paint(wrap(body, [0, 0.66, 0]), tint), materials.skin)
+  teenyShape ??= wrap(body, [0, 0.66, 0])
+  put(trunk, paint(teenyShape, tint), materials.skin)
   const ball = put(trunk, paint(new THREE.SphereGeometry(0.265, 36, 26), tint), materials.skin)
 
   const place = (object: THREE.Object3D, x: number, y: number, lift = 0) => {
@@ -169,10 +174,15 @@ export function buildTeeny(materials: Materials, tint = YELLOW): Teeny {
   }
 }
 
-export type Livery = 'blue' | 'amber' | 'green' | 'purple' | 'warden'
+/** Everyone's colours: skin, then uniform. */
+const LIVERIES = {
+  blue: ['#1f6dff', '#173a86'], amber: ['#ffab1f', '#33323a'], green: ['#67c42e', '#2f5f22'], purple: ['#8f3fe0', '#3d1f63'],
+  pink: ['#ff6fae', '#7a2450'], teal: ['#19c8b4', '#0f4d57'], red: ['#f0402f', '#4a1a1f'], white: ['#f0ece2', '#4b5a7a'],
+  orange: ['#ff7424', '#6b2f14'], sky: ['#74cdff', '#2a4d8f'], lime: ['#c6e82e', '#4a5a1a'], lilac: ['#c9a4ff', '#54407f'],
+  warden: ['#c9cdd6', '#101116'],
+} as const
 
-const SKIN: Record<Livery, string> = { blue: '#1f6dff', amber: '#ffab1f', green: '#67c42e', purple: '#8f3fe0', warden: '#c9cdd6' }
-const SUIT: Record<Livery, string> = { blue: '#173a86', amber: '#33323a', green: '#2f5f22', purple: '#3d1f63', warden: '#101116' }
+export type Livery = keyof typeof LIVERIES
 
 export type Carry = 'crate' | 'tablet' | null
 
@@ -237,7 +247,8 @@ export interface Worker {
   root: THREE.Object3D
   livery: Livery
   carry: Carry
-  pose(time: number, speed: number, look: number): void
+  /** `dance` lifts the arms and hops on the beat, 0 to 1. */
+  pose(time: number, speed: number, look: number, dance?: number): void
 }
 
 /** Everyone in uniform, drawn in nine calls however many there are. */
@@ -254,15 +265,15 @@ export class Crowd {
       const root = new THREE.Object3D()
       const trunk = new THREE.Object3D()
       root.add(trunk)
-      nodes.skin.push({ node: trunk, color: SKIN[livery] })
-      nodes.suit.push({ node: trunk, color: SUIT[livery] })
+      nodes.skin.push({ node: trunk, color: LIVERIES[livery][0] })
+      nodes.suit.push({ node: trunk, color: LIVERIES[livery][1] })
       nodes[livery === 'warden' ? 'shades' : 'face'].push({ node: trunk, color: '#fff' })
       const limb = (part: 'arm' | 'leg', x: number, y: number, parent: THREE.Object3D) => {
         const node = new THREE.Object3D()
         node.position.set(x, y, 0)
         parent.add(node)
-        nodes[part].push({ node, color: SUIT[livery] })
-        if (part === 'arm') nodes.hand.push({ node, color: SKIN[livery] })
+        nodes[part].push({ node, color: LIVERIES[livery][1] })
+        if (part === 'arm') nodes.hand.push({ node, color: LIVERIES[livery][0] })
         return node
       }
       const arms = [-1, 1].map((s) => limb('arm', s * 0.44, 0.78, trunk))
@@ -274,17 +285,17 @@ export class Crowd {
       if (carry === 'tablet') { held.position.set(0, 0.66, 0.56); held.rotation.x = 0.7 }
       this.workers.push({
         root, livery, carry,
-        pose(time, speed, look) {
+        pose(time, speed, look, dance = 0) {
           const step = time * 9
           const go = Math.min(1, speed)
-          trunk.position.y = Math.abs(Math.sin(step)) * 0.06 * go + Math.sin(time * 2) * 0.008
-          trunk.rotation.set(0, look, Math.sin(step) * 0.07 * go)
+          trunk.position.y = Math.abs(Math.sin(step)) * 0.06 * go + Math.sin(time * 2) * 0.008 + Math.abs(Math.sin(time * 5)) * 0.16 * dance
+          trunk.rotation.set(0, look, Math.sin(step) * 0.07 * go + Math.sin(time * 5) * 0.14 * dance)
           legs.forEach((l, i) => { l.rotation.x = Math.sin(step + i * Math.PI) * 0.75 * go })
           arms.forEach((a, i) => {
             const s = i ? 1 : -1
             if (carry) {
               a.rotation.set(-1.15 + (carry === 'tablet' ? Math.sin(time * 6 + i * 2) * 0.07 : 0), 0, s * -0.18)
-            } else a.rotation.set(Math.sin(step + i * Math.PI + Math.PI) * 0.7 * go, 0, s * 0.22)
+            } else a.rotation.set(Math.sin(step + i * Math.PI + Math.PI) * 0.7 * go, 0, s * (0.22 + dance * (1.9 + Math.sin(time * 10 + i) * 0.35)))
           })
         },
       })
@@ -310,5 +321,201 @@ export class Crowd {
       nodes.forEach((node, i) => mesh.setMatrixAt(i, node.matrixWorld))
       mesh.instanceMatrix.needsUpdate = true
     }
+  }
+}
+
+/** You: not on the blueprint. A soft square loaf with a scarf, where everyone else is an egg. */
+export const COLORS = ['#ff6b57', '#ffffff', '#4ecbff', '#a6e34a', '#b58bff', '#ff8fc4', '#2ad1b0', '#3a3d4a'] as const
+export const HEADS = ['ears', 'antenna', 'sprout', 'horns'] as const
+export type Head = (typeof HEADS)[number]
+export interface Look { color: string; head: Head }
+
+export const FIRST_LOOK: Look = { color: COLORS[0], head: 'ears' }
+
+/** Reads a look back from storage, falling back a field at a time. */
+export function readLook(raw: string | null): Look {
+  try {
+    const l = JSON.parse(raw ?? '') as Partial<Look> | null
+    return {
+      color: COLORS.find((c) => c === l?.color) ?? FIRST_LOOK.color,
+      head: HEADS.find((h) => h === l?.head) ?? FIRST_LOOK.head,
+    }
+  } catch {
+    return FIRST_LOOK
+  }
+}
+
+function loaf(x: number, y: number, z: number) {
+  const r = 0.27
+  // Wider at the bottom than the top, like something that has settled.
+  const wide = 0.47 - (y - 0.7) * 0.09
+  const q = [Math.abs(x) - wide + r, Math.abs(y - 0.84) - 0.6 + r, Math.abs(z) - 0.38 + r]
+  return Math.hypot(Math.max(q[0], 0), Math.max(q[1], 0), Math.max(q[2], 0)) + Math.min(Math.max(...q), 0) - r
+}
+
+export interface Hero {
+  root: THREE.Group
+  dress(look: Look, hat: HatId | null): void
+  carry(on: boolean): void
+  pose(time: number, speed: number, air: number, sitting: boolean): void
+}
+
+const TOP = 1.44
+
+const HAT: Record<HatId, (b: Batch) => void> = {
+  party(b) {
+    b.add('cloth', new THREE.ConeGeometry(0.27, 0.66, 18), '#ff5a7a', 0, 0.3, 0)
+    for (const [y, r] of [[0.12, 0.22], [0.32, 0.14]]) b.add('cloth', new THREE.TorusGeometry(r, 0.03, 6, 18), '#ffe14d', 0, y, 0, Math.PI / 2)
+    b.add('gloss', new THREE.SphereGeometry(0.09, 12, 8), '#ffe14d', 0, 0.65, 0)
+  },
+  hard(b) {
+    b.add('gloss', new THREE.SphereGeometry(0.44, 24, 12, 0, Math.PI * 2, 0, Math.PI / 2).scale(1, 0.8, 0.95), '#ffc400', 0, -0.06, 0)
+    b.add('gloss', new THREE.CylinderGeometry(0.52, 0.54, 0.05, 24).scale(1, 1, 1.05), '#ffc400', 0, -0.06, 0.05)
+    b.box('gloss', '#ffd84d', 0.12, 0.1, 0.8, 0, 0.27, 0)
+  },
+  phones(b) {
+    b.add('gloss', new THREE.TorusGeometry(0.52, 0.05, 8, 24, Math.PI), '#23262f', 0, -0.36, 0)
+    for (const s of [-1, 1]) {
+      b.add('gloss', new THREE.CylinderGeometry(0.2, 0.2, 0.16, 20), '#ff4f7b', s * 0.52, -0.42, 0, 0, 0, Math.PI / 2)
+      b.add('glow', new THREE.TorusGeometry(0.13, 0.02, 6, 20), '#7fe9ff', s * 0.61, -0.42, 0, 0, Math.PI / 2)
+    }
+  },
+  top(b) {
+    b.add('cloth', new THREE.CylinderGeometry(0.33, 0.29, 0.58, 24), '#1d1e26', 0, 0.28, 0)
+    b.add('cloth', new THREE.CylinderGeometry(0.5, 0.5, 0.05, 28), '#1d1e26', 0, 0, 0)
+    b.add('cloth', new THREE.CylinderGeometry(0.302, 0.297, 0.12, 24), '#c0283a', 0, 0.09, 0)
+  },
+  halo(b) {
+    b.add('glow', new THREE.TorusGeometry(0.34, 0.045, 10, 36), '#ffe28a', 0, 0.36, 0, Math.PI / 2, 0.16, 0, 1.7)
+  },
+  crown(b) {
+    b.add('metal', new THREE.CylinderGeometry(0.34, 0.3, 0.2, 20, 1, true), '#ffcf3a', 0, 0.06, 0, 0, 0, 0, 1.3)
+    b.add('metal', new THREE.TorusGeometry(0.3, 0.04, 8, 24), '#ffcf3a', 0, -0.03, 0, Math.PI / 2, 0, 0, 1.3)
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2
+      b.add('metal', new THREE.ConeGeometry(0.09, 0.26, 4), '#ffcf3a', Math.cos(a) * 0.32, 0.27, Math.sin(a) * 0.32, 0, 0, 0, 1.3)
+      b.add('gloss', new THREE.SphereGeometry(0.045, 8, 6), i % 2 ? '#ff4f7b' : '#4cc9ff', Math.cos(a) * 0.34, 0.41, Math.sin(a) * 0.34)
+    }
+  },
+}
+
+export function buildHero(materials: Materials): Hero {
+  const root = new THREE.Group()
+  const trunk = new THREE.Group()
+  root.add(trunk)
+  const shape = wrap(loaf, [0, 0.84, 0])
+  let eyes: THREE.Object3D[] = []
+  let arms: THREE.Object3D[] = []
+  let legs: THREE.Object3D[] = []
+  let tail: THREE.Object3D | null = null
+  const crate = new Batch()
+  crate.box('wood', '#c08f52', 0.72, 0.56, 0.6)
+  for (const x of [-0.33, 0.33]) for (const z of [-0.27, 0.27]) crate.box('wood', DARK, 0.1, 0.6, 0.1, x, 0, z)
+  for (const y of [-0.26, 0.26]) for (const z of [-0.27, 0.27]) crate.box('wood', DARK, 0.74, 0.09, 0.09, 0, y, z)
+  crate.box('glow', '#ffc04a', 0.2, 0.14, 0.03, 0, 0, 0.31)
+  const box = crate.build(materials)
+  box.position.set(0, 0.66, 0.78)
+  box.visible = false
+
+  const strip = (o: THREE.Object3D) => o.traverse((m) => { if (m instanceof THREE.Mesh && m.geometry !== shape) m.geometry.dispose() })
+
+  return {
+    root,
+    carry(on) { box.visible = on },
+    dress(look, hat) {
+      trunk.remove(box)
+      legs.forEach((l) => { strip(l); root.remove(l) })
+      strip(trunk)
+      trunk.clear()
+      const c = new THREE.Color(look.color)
+      const dim = c.clone().multiplyScalar(0.62)
+      const hsl = c.getHSL({ h: 0, s: 0, l: 0 })
+      const pale = c.clone().lerp(new THREE.Color('#ffffff'), hsl.l < 0.2 ? 0.25 : 0.55)
+      const scarf = new THREE.Color().setHSL((hsl.h + 0.5) % 1, hsl.s < 0.15 ? 0.75 : 0.7, 0.45)
+      const b = new Batch()
+      b.add('skin', shape, c)
+      const on = (x: number, y: number, build: (part: Batch) => void) => {
+        const { at, turn } = onFace(loaf, x, y)
+        const part = new Batch()
+        build(part)
+        const g = part.build(materials)
+        g.position.copy(at)
+        g.quaternion.copy(turn)
+        trunk.add(g)
+        return g
+      }
+      on(0, 0.54, (p) => p.add('skin', flat(0.25, 1, 0.8, 0.1), pale))
+      eyes = [-1, 1].map((s) => on(s * 0.17, 1.12, (p) => p
+        .add('gloss', flat(0.135, 0.9, 1.08, 0.3), '#ffffff')
+        .add('gloss', flat(0.082, 0.9, 1.1, 0.3), INK, -s * 0.02, 0, 0.026)
+        .add('gloss', flat(0.028, 1, 1, 0.4), '#ffffff', -s * 0.02 + 0.022, 0.04, 0.05)))
+      on(0, 0.965, (p) => p.add('gloss', new THREE.TorusGeometry(0.06, 0.017, 6, 14, Math.PI), INK, 0, 0.02, 0.01, 0, 0, Math.PI))
+      // The scarf is what tells us apart from the back.
+      const wrapGeometry = new THREE.TorusGeometry(0.47, 0.075, 10, 32).rotateX(Math.PI / 2).scale(1, 1.15, 0.86)
+      b.add('cloth', wrapGeometry, scarf, 0, 0.8, 0)
+      if (!hat || hat === 'halo' || hat === 'phones') {
+        if (look.head === 'ears') for (const s of [-1, 1]) {
+          b.add('skin', flat(0.17, 1, 1.15, 0.6), c, s * 0.3, TOP + 0.05, 0, 0, 0, -s * 0.3)
+          b.add('skin', flat(0.1, 1, 1.15, 0.5), pale, s * 0.3, TOP + 0.05, 0.066, 0, 0, -s * 0.3)
+        }
+        if (look.head === 'antenna') {
+          b.add('metal', new THREE.CylinderGeometry(0.022, 0.03, 0.42, 8), '#8b93a5', 0, TOP + 0.18, 0)
+          b.add('glow', new THREE.SphereGeometry(0.09, 14, 10), '#ffd23d', 0, TOP + 0.44, 0, 0, 0, 0, 1.5)
+        }
+        if (look.head === 'sprout') {
+          b.add('leaf', new THREE.CylinderGeometry(0.025, 0.035, 0.26, 8), '#4f9a35', 0, TOP + 0.1, 0)
+          for (const s of [-1, 1]) b.add('leaf', flat(0.19, 1, 0.5, 0.22), '#8fdc4a', s * 0.17, TOP + 0.28, 0, 0, 0, s * 0.45)
+        }
+        if (look.head === 'horns') for (const s of [-1, 1]) b.add('gloss', new THREE.ConeGeometry(0.095, 0.34, 12), '#f4e6c8', s * 0.27, TOP + 0.1, 0, 0, 0, -s * 0.35)
+      }
+      if (hat) {
+        b.at.makeTranslation(0, TOP, 0)
+        HAT[hat](b)
+        b.at.identity()
+      }
+      trunk.add(b.build(materials))
+
+      const flap = new Batch().box('cloth', scarf, 0.2, 0.5, 0.06, 0, -0.24, 0).box('cloth', pale, 0.2, 0.06, 0.065, 0, -0.42, 0).build(materials)
+      tail = new THREE.Group()
+      tail.position.set(0.2, 0.8, -0.42)
+      tail.add(flap)
+      trunk.add(tail)
+
+      const limb = (x: number, y: number, build: (part: Batch) => void, parent: THREE.Object3D) => {
+        const pivot = new THREE.Group()
+        pivot.position.set(x, y, 0)
+        const part = new Batch()
+        build(part)
+        pivot.add(part.build(materials))
+        parent.add(pivot)
+        return pivot
+      }
+      arms = [-1, 1].map((s) => limb(s * 0.47, 0.76, (p) => p
+        .add('skin', new THREE.CapsuleGeometry(0.095, 0.24, 6, 14), c, 0, -0.14, 0)
+        .add('skin', new THREE.SphereGeometry(0.13, 16, 12), dim, 0, -0.34, 0), trunk))
+      legs = [-1, 1].map((s) => limb(s * 0.22, 0.34, (p) => p
+        .add('skin', new THREE.CapsuleGeometry(0.12, 0.1, 6, 14), c, 0, -0.1, 0)
+        .add('skin', new THREE.SphereGeometry(0.165, 18, 12).scale(1, 0.62, 1.35), dim, 0, -0.24, 0.06), root))
+      trunk.add(box)
+    },
+    pose(time, speed, air, sitting) {
+      const step = time * 10.5
+      const go = Math.min(1, speed)
+      const swing = Math.sin(step) * go
+      root.scale.setScalar(1)
+      trunk.position.y = sitting ? -0.12 : Math.abs(Math.sin(step)) * 0.07 * go
+      trunk.rotation.set(sitting ? -0.16 : 0.09 * go, swing * 0.1, swing * 0.06)
+      const breathe = Math.sin(time * 2.1) * 0.012
+      trunk.scale.set(1 - breathe - air * 0.05, 1 + breathe + air * 0.09, 1 - breathe - air * 0.05)
+      legs.forEach((l, i) => { l.rotation.x = sitting ? -1.45 : Math.sin(step + i * Math.PI) * 0.9 * go + air * (i ? 0.5 : -0.5) })
+      arms.forEach((a, i) => {
+        const s = i ? 1 : -1
+        if (box.visible) a.rotation.set(-1.25, 0, -s * 0.12)
+        else a.rotation.set(Math.sin(step + i * Math.PI + Math.PI) * 0.9 * go, 0, s * (0.2 + air * 1.7))
+      })
+      if (tail) tail.rotation.set(0.12 + go * 0.75 + Math.sin(time * 7) * 0.1 * (0.3 + go), 0, Math.sin(time * 3) * 0.08)
+      const blink = time % 4.3 > 4.18 ? 0.1 : 1
+      eyes.forEach((e) => e.scale.set(1, blink, 1))
+    },
   }
 }

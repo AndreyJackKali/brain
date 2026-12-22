@@ -94,6 +94,8 @@ export class Blocks {
 
   constructor(private geometry: THREE.BufferGeometry, private shadows = true) {}
 
+  get size() { return this.at.length }
+
   add(x: number, y: number, z: number, sx: number, sy: number, sz: number, color: THREE.Color, ry = 0, tilt = 0) {
     this.at.push(new THREE.Matrix4().compose(
       new THREE.Vector3(x, y, z),

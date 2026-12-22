@@ -1,6 +1,7 @@
 /**
- * The map of my world, as plain data: stone terraces over a void, joined into
- * one loop (template, plan, act, reflect) around the core. Everything that
+ * The map of my world, as plain data: stone terraces over a void. An inner
+ * loop (template, plan, act, reflect) runs around the core, and past it are the
+ * terraces where there is something to do. Everything that
  * decides where a body can stand lives here, so it can be tested without a GPU.
  *
  * x runs east, z runs south, y is up. Units are roughly half a Teeny.
@@ -8,6 +9,7 @@
 
 export type PlatformId =
   | 'core' | 'template' | 'memory' | 'plan' | 'dock' | 'act' | 'pods' | 'reflect' | 'warden' | 'gate'
+  | 'play' | 'swap' | 'grow' | 'run' | 'jam' | 'ship' | 'nap'
 
 export interface Platform {
   id: PlatformId
@@ -33,6 +35,13 @@ export const PLATFORMS: Platform[] = [
   { id: 'reflect', sign: 'REFLECT', x: 0, z: 26, y: -2, w: 16, d: 16, color: '#6fdc3c', walls: true },
   { id: 'warden', sign: 'WARDENS', x: -26, z: 26, y: -1, w: 13, d: 13, color: '#ff4f3d', walls: true },
   { id: 'gate', sign: '', x: 0, z: -49, y: 3, w: 14, d: 12, color: '#e9f6ff', walls: true },
+  { id: 'play', sign: 'PLAY', x: 52, z: 0, y: 1, w: 18, d: 16, color: '#ff6fb1', walls: true },
+  { id: 'swap', sign: 'SWAP', x: 52, z: -26, y: 2, w: 13, d: 13, color: '#2fe0c8', walls: true },
+  { id: 'grow', sign: 'GROW', x: -52, z: 0, y: 1, w: 16, d: 16, color: '#8be04a', walls: true },
+  { id: 'run', sign: 'RUN', x: -52, z: -26, y: 2.5, w: 13, d: 13, color: '#ff7a3d', walls: true },
+  { id: 'jam', sign: 'JAM', x: 0, z: 52, y: -1, w: 16, d: 16, color: '#7a7dff', walls: true },
+  { id: 'ship', sign: 'SHIP', x: 26, z: 52, y: 0, w: 13, d: 13, color: '#ffc04a', walls: true },
+  { id: 'nap', sign: 'REST', x: -26, z: 52, y: 0, w: 13, d: 13, color: '#ff8a4a', walls: true },
 ]
 
 export const byId = Object.fromEntries(PLATFORMS.map((p) => [p.id, p])) as Record<PlatformId, Platform>
@@ -44,7 +53,13 @@ export const LINKS: [PlatformId, PlatformId][] = [
   ...LOOP.map((id, i): [PlatformId, PlatformId] => [id, LOOP[(i + 1) % LOOP.length]]),
   ['core', 'template'], ['core', 'plan'], ['core', 'act'], ['core', 'reflect'],
   ['plan', 'gate'],
+  ['act', 'play'], ['dock', 'swap'], ['swap', 'play'],
+  ['template', 'grow'], ['memory', 'run'], ['run', 'grow'],
+  ['reflect', 'jam'], ['pods', 'ship'], ['jam', 'ship'], ['warden', 'nap'], ['nap', 'jam'],
 ]
+
+/** Where the wardens go. Past the loop they lose interest. */
+export const PATROLLED: PlatformId[] = [...LOOP, 'core', 'gate']
 
 export const BRIDGE_WIDTH = 4
 
@@ -127,11 +142,13 @@ export function route(from: PlatformId, to: PlatformId): PlatformId[] {
 }
 
 export type PropKind = 'desk' | 'crates' | 'shelf' | 'plant' | 'rack' | 'pod' | 'lantern' | 'charger' | 'table' | 'barrel'
+  | 'stall' | 'plot' | 'goal' | 'bench' | 'fire' | 'tree' | 'speaker' | 'post'
 
 /** Footprints, width by depth, before turning. */
 export const FOOTPRINT: Record<PropKind, [number, number]> = {
   desk: [2.6, 1.2], crates: [2, 1.8], shelf: [2.4, 0.8], plant: [0.8, 0.8], rack: [1.1, 1],
   pod: [1.7, 1.7], lantern: [0.5, 0.5], charger: [1.4, 1.2], table: [2.4, 1.4], barrel: [0.9, 0.9],
+  stall: [4, 1.6], plot: [1.9, 1.9], goal: [0.6, 5.4], bench: [2.2, 0.8], fire: [1.5, 1.5], tree: [1.2, 1.2], speaker: [1.3, 1.1], post: [0.7, 0.7],
 }
 
 export interface Prop {
@@ -196,6 +213,44 @@ export const PROPS: Prop[] = [
   { on: 'gate', kind: 'lantern', x: -4.6, z: -3.4 },
   { on: 'gate', kind: 'lantern', x: 4.6, z: -3.4 },
   { on: 'gate', kind: 'crates', x: -5.4, z: 3.8 },
+  { on: 'play', kind: 'goal', x: 8.6, z: 0 },
+  { on: 'play', kind: 'bench', x: -5.6, z: 7 },
+  { on: 'play', kind: 'lantern', x: -7.8, z: 6.8 },
+  { on: 'play', kind: 'lantern', x: 7.8, z: -6.6 },
+  { on: 'swap', kind: 'stall', x: 3.6, z: -3.6 },
+  { on: 'swap', kind: 'crates', x: -4.8, z: -4.8 },
+  { on: 'swap', kind: 'shelf', x: 5.6, z: 3.6, turn: 1 },
+  { on: 'swap', kind: 'lantern', x: -4.8, z: 5.6 },
+  { on: 'swap', kind: 'plant', x: 5.4, z: 5.6 },
+  { on: 'grow', kind: 'plot', x: -4.6, z: -4.4 },
+  { on: 'grow', kind: 'plot', x: 4.4, z: -4.4 },
+  { on: 'grow', kind: 'plot', x: -4.6, z: 0.2 },
+  { on: 'grow', kind: 'plot', x: -4.6, z: 4.8 },
+  { on: 'grow', kind: 'plot', x: 0, z: 4.8 },
+  { on: 'grow', kind: 'plot', x: 4.6, z: 4.8 },
+  { on: 'grow', kind: 'tree', x: 7, z: -6.6 },
+  { on: 'grow', kind: 'tree', x: -7, z: 7 },
+  { on: 'grow', kind: 'tree', x: 7, z: 7 },
+  { on: 'grow', kind: 'barrel', x: 7, z: 2.8 },
+  { on: 'run', kind: 'post', x: 2.8, z: 2.8 },
+  { on: 'run', kind: 'bench', x: -4, z: -4.8 },
+  { on: 'run', kind: 'tree', x: 5.4, z: 5.4 },
+  { on: 'run', kind: 'lantern', x: -5.4, z: 5.4 },
+  { on: 'jam', kind: 'post', x: 0, z: 6.4 },
+  { on: 'jam', kind: 'speaker', x: -6.4, z: 6.6 },
+  { on: 'jam', kind: 'speaker', x: 6.4, z: 6.6 },
+  { on: 'jam', kind: 'speaker', x: 6.6, z: -6.2 },
+  { on: 'ship', kind: 'crates', x: 4.6, z: -4.6 },
+  { on: 'ship', kind: 'crates', x: 4.6, z: 4.4, turn: 1 },
+  { on: 'ship', kind: 'crates', x: 1.8, z: 5.2 },
+  { on: 'ship', kind: 'desk', x: -4, z: 4.8, turn: 2 },
+  { on: 'ship', kind: 'lantern', x: -5.6, z: -3 },
+  { on: 'nap', kind: 'fire', x: -2.8, z: 2.8 },
+  { on: 'nap', kind: 'bench', x: -2.8, z: 5.5, turn: 2 },
+  { on: 'nap', kind: 'bench', x: -5.4, z: 2.8, turn: 1 },
+  { on: 'nap', kind: 'tree', x: 5.2, z: 5.2 },
+  { on: 'nap', kind: 'tree', x: -5.2, z: -4.8 },
+  { on: 'nap', kind: 'barrel', x: 5.4, z: -4.8 },
 ]
 
 export const SHAFT_RADIUS = 3.1
@@ -255,4 +310,16 @@ export function haulLoop(reverse: boolean, lane = 0.95): [number, number][] {
     const rz = straight ? ix : ix + ox
     return [here.x + rx * lane, here.z + rz * lane]
   })
+}
+
+/** Two terraces and back, for the ones out for a stroll. */
+export function strollLoop(a: PlatformId, b: PlatformId, lane = 0.95): [number, number][] {
+  const p = byId[a]
+  const q = byId[b]
+  const dx = Math.sign(q.x - p.x)
+  const dz = Math.sign(q.z - p.z)
+  return [
+    [p.x - dz * lane, p.z + dx * lane], [q.x - dz * lane, q.z + dx * lane],
+    [q.x + dz * lane, q.z - dx * lane], [p.x + dz * lane, p.z - dx * lane],
+  ]
 }

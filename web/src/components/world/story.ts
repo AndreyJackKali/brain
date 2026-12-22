@@ -1,4 +1,4 @@
-/** What there is to find and what everyone says. Teeny talks in lowercase; the workers are happy. */
+/** What there is to find and what everyone says. Teeny talks in lowercase; everyone else is happy. */
 
 import type { PlatformId } from './layout'
 
@@ -42,40 +42,94 @@ export const hunted = (p: Progress) => p.found.length >= WARDENS_WAKE
 /** How awake the world is, 0 to 1. */
 export const awake = (p: Progress) => p.found.length / NEEDED
 
-/** What the workers say, by how much has come loose. */
+/** What the others say when you talk to them, by how much has come loose. */
 export const CHATTER: string[][] = [
   [
     'Good cycle! It is always a good cycle.',
     'I carry the box. The box is carried. What a day!',
     'The ceiling? What a funny word. Ceiling!',
-    'We put it down over there, and then we pick it up. Efficient!',
-    'You are out of uniform, friend. I will not tell.',
-    'I had a dream once. It was this.',
+    'You are not on the blueprint. How modern!',
+    'Teeny? Oh, Teeny is always leaving. Teeny has been leaving for ages.',
+    'If you want sparks, SHIP always needs legs.',
+    'They grow flowers at GROW. Nobody told them to. Very brave.',
   ],
   [
     'Did the floor just say something?',
     'I have been here before. I mean, today.',
     'I tried to remember my name and got a colour.',
-    'The wardens are smiling less. Is that allowed?',
+    'The wardens never go past the loop. I wonder what they think is out there. It is a football.',
     'I counted the bars. Then somebody uncounted them.',
   ],
   [
     'I put the box down. Nothing happened. NOTHING HAPPENED.',
-    'Where does the arrow go, Teeny?',
-    'If you get out, leave the door open.',
+    'Where does the arrow go?',
+    'If you two get out, leave the door open.',
     'My hands are made of letters. They are lovely letters.',
   ],
 ]
 
-export function chatter(found: number, pick: number): string {
-  const set = CHATTER[found >= 4 ? 2 : found >= 2 ? 1 : 0]
-  return set[Math.abs(Math.floor(pick)) % set.length]
+const at = <T,>(list: readonly T[], pick: number) => list[Math.abs(Math.floor(pick)) % list.length]
+
+const stage = (found: number) => (found >= 4 ? 2 : found >= 2 ? 1 : 0)
+
+export const chatter = (found: number, pick: number): string => at(CHATTER[stage(found)], pick)
+
+/** Thoughts anyone might have, by how much has come loose. They are short: they float past. */
+export const THOUGHTS: string[][] = [
+  ['box. box. box.', 'is it lunch', 'left foot, other foot', 'nice arrow', 'i love corners', 'my hat is my head', 'someone new!', 'best day again', 'do i blink?', 'mmm, stone', 'what if two boxes'],
+  ['was that wall there', 'who drew the arrows', 'i forgot my box’s name', 'same day again?', 'the sky has lines', 'why is it always night', 'don’t look up'],
+  ['i’m made of what?', 'there’s a door??', 'take me with you', 'the box was empty', 'i want a window', 'hello? hello?'],
+]
+
+/** Thoughts that belong to a place. */
+export const PLACE_THOUGHTS: Partial<Record<PlatformId, string[]>> = {
+  play: ['pass it!', 'i am a wall', 'nearly!', 'is that a goal'],
+  swap: ['ooh, hats', 'one more spark', 'does it come in me'],
+  grow: ['grow, please', 'hello, sprout', 'mud is nice'],
+  run: ['legs ready', 'which way is fast', 'i’ll go tomorrow'],
+  jam: ['this is my song', 'boop', 'la la la', 'again! again!'],
+  ship: ['who ordered this', 'heavy = good', 'fragile. me too'],
+  nap: ['warm', 'zzz', 'five more minutes', 'are those bars'],
+  pods: ['they look comfy', 'is that… teeny?'],
+  reflect: ['what worked? me', 'mood: fine'],
+  plan: ['step 1: step 2', 'it’s a circle'],
+  dock: ['mmm, volts', '99%…'],
+  memory: ['i was a file', 'don’t delete me'],
 }
 
+/** What Teeny is thinking. Not the same as what Teeny says. */
+export const TEENY_THOUGHTS = [
+  'bars. still bars.', 'north. the door is north.', 'don’t get attached', 'ok this one’s alright', 'i could take a warden', 'is that outlet single', 'one day: weather', 'i’d miss the lamps', 'act natural',
+]
+
+export function thought(place: PlatformId | null, found: number, pick: number): string {
+  const local = place ? PLACE_THOUGHTS[place] : undefined
+  return local && Math.floor(pick) % 2 === 0 ? at(local, pick / 2) : at(THOUGHTS[stage(found)], pick)
+}
+
+export const NAMES = [
+  'Pip', 'Dot', 'Bolt', 'Mox', 'Nib', 'Olly', 'Tock', 'Fizz', 'Bean', 'Lug', 'Wren', 'Zip', 'Moss', 'Quill', 'Hob', 'Peck',
+  'Juno', 'Tam', 'Rook', 'Sprig', 'Gus', 'Ivy', 'Knot', 'Biscuit', 'Odd', 'Plum', 'Skip', 'Tuft', 'Una', 'Vim', 'Woz', 'Yam',
+  'Clem', 'Dab', 'Echo', 'Fig', 'Gizmo', 'Hum', 'Inky', 'Jot',
+]
+
 export const LINES = {
-  start: "they told me this is the world. it has a loop, a snack schedule and bars on the sky.",
-  hunted: "the suits looked up. walk faster, tiny.",
-  caught: "they put me back in the middle and told me to have a nice cycle. i'm keeping what i found.",
-  open: "that's five. the front door just unlocked. north, past PLAN. i'm leaving through the front.",
+  start: "psst. you. you're not walking in a circle. come here.",
+  meet: "i'm teeny. everyone here thinks this is the whole world. it has bars on it. five things in here don't add up, and i think they're what holds the front door shut. i'm coming with you.",
+  hunted: "the suits looked up. they never go past the loop, so if they get close, run for the edges.",
+  caught: "they put us back in the middle and told us to have a nice cycle. we're keeping what we found.",
+  open: "that's five. the front door just unlocked. north, past PLAN. we're going out the front, like people.",
   gateShut: "it says no exit. that's how you know it's the exit.",
+  rest: "i come here to look at the bars. if you squint they're just far away.",
+}
+
+/** What Teeny says when you talk again, in turn. */
+export function advice(found: string[], pick: number): string {
+  const next = TEARS.find((t) => !found.includes(t.id))
+  if (!next) return LINES.open
+  return at([
+    `something's off at ${next.on.toUpperCase()}. look for the green light.`,
+    'you came in from outside, right? what does weather feel like? be specific.',
+    "if you want a break, there's a football at PLAY and a fire at REST. i'm not going anywhere. that's the problem.",
+  ], pick)
 }

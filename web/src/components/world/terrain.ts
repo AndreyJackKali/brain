@@ -1,7 +1,7 @@
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { Batch, Blocks, chamfer } from './kit'
-import { BRIDGES, BRIDGE_WIDTH, byId, PLATFORMS, PROPS, SHAFT_RADIUS, type Platform, type PropKind } from './layout'
+import { BRIDGES, BRIDGE_WIDTH, byId, PLATFORMS, PROPS, SHAFT_RADIUS, type Platform, type PlatformId, type PropKind } from './layout'
 import { flowMaterial, type Materials, type Shared } from './materials'
 import {
   blueprintBoard, planBoard, ringBoard, seeded, signBoard, textBoard, writing, type Board, type Fonts,
@@ -22,9 +22,19 @@ function masonry(materials: Materials, conduits: [number, number, number][][]) {
     return c.multiplyScalar(0.82 + random() * 0.36)
   }
   const jitter = (n: number) => (random() - 0.5) * n
-  const slabs = new Blocks(chamfer(1, 1, 1, 0.07))
-  const bricks = new Blocks(chamfer(1, 1, 1, 0.1))
-  const hidden = new Blocks(chamfer(1, 1, 1, 0.1), false)
+  // Laid in lots, one per terrace or span, so what is off screen isn't drawn.
+  const slabShape = chamfer(1, 1, 1, 0.07)
+  const brickShape = chamfer(1, 1, 1, 0.1)
+  const lots: Blocks[] = []
+  let slabs!: Blocks
+  let bricks!: Blocks
+  let hidden!: Blocks
+  const lot = () => {
+    slabs = new Blocks(slabShape)
+    bricks = new Blocks(brickShape)
+    hidden = new Blocks(brickShape, false)
+    lots.push(slabs, bricks, hidden)
+  }
 
   /** A row of blocks from one length to another, broken at random. */
   const course = (from: number, to: number, min: number, max: number, put: (mid: number, len: number) => void) => {
@@ -50,6 +60,7 @@ function masonry(materials: Materials, conduits: [number, number, number][][]) {
   }
 
   for (const p of PLATFORMS) {
+    lot()
     const [x0, x1, z0, z1] = [p.x - p.w / 2, p.x + p.w / 2, p.z - p.d / 2, p.z + p.d / 2]
     floor(x0 + 0.5, x1 - 0.5, z0 + 0.5, z1 - 0.5, () => p.y, p.id === 'core' ? (x, z) => Math.hypot(x, z) < SHAFT_RADIUS - 0.5 : undefined)
     // The lip, in lighter stone, then the cliff under it stepping in as it drops.
@@ -106,6 +117,7 @@ function masonry(materials: Materials, conduits: [number, number, number][][]) {
   }
 
   // The well around the core.
+  lot()
   for (let row = 0; row < 14; row++) {
     const around = 22
     for (let i = 0; i < around; i++) {
@@ -117,6 +129,7 @@ function masonry(materials: Materials, conduits: [number, number, number][][]) {
   }
 
   for (const b of BRIDGES) {
+    lot()
     const length = b.to - b.from
     const height = (s: number) => b.y0 + (b.y1 - b.y0) * Math.min(1, Math.max(0, (s - b.from) / length))
     const steps = Math.round(length / PAVER)
@@ -137,6 +150,7 @@ function masonry(materials: Materials, conduits: [number, number, number][][]) {
 
   // Kerbs along the conduits.
   for (const path of conduits) {
+    lot()
     for (let i = 0; i < path.length - 1; i++) {
       const [ax, ay, az] = path[i]
       const [bx, by, bz] = path[i + 1]
@@ -151,7 +165,7 @@ function masonry(materials: Materials, conduits: [number, number, number][][]) {
   }
 
   const group = new THREE.Group()
-  group.add(slabs.build(materials.block), bricks.build(materials.block), hidden.build(materials.block))
+  for (const l of lots) if (l.size) group.add(l.build(materials.block))
   return group
 }
 
@@ -344,6 +358,82 @@ const MAKE: Record<PropKind, (b: Batch, random: () => number, color: string) => 
     b.add('gloss', new THREE.TubeGeometry(curve, 24, 0.055, 6), '#16181f')
     b.box('metal', '#8b93a5', 0.18, 0.12, 0.28, -0.55, 0.08, 1.08, -0.7)
   },
+  stall(b, random, color) {
+    b.box('wood', WOOD, 4, 0.16, 1.3, 0, 1.05, 0.1)
+    b.box('wood', DARK_WOOD, 3.9, 0.98, 1.1, 0, 0.5, 0.1)
+    for (let i = 0; i < 9; i++) b.box('wood', i % 2 ? WOOD : '#a5683a', 0.4, 0.86, 0.06, -1.72 + i * 0.43, 0.5, 0.67)
+    for (const x of [-1.85, 1.85]) b.box('wood', DARK_WOOD, 0.16, 3.1, 0.16, x, 1.55, -0.6).box('wood', DARK_WOOD, 0.14, 2.6, 0.14, x, 1.3, 0.72)
+    // A striped awning, sagging towards the customer.
+    for (let i = 0; i < 9; i++) {
+      const c = i % 2 ? '#f3ead6' : color
+      b.box('cloth', c, 0.47, 0.06, 1.75, -1.88 + i * 0.47, 2.86, 0.12, 0, 0.32)
+      b.add('cloth', new THREE.CylinderGeometry(0.235, 0.235, 0.05, 12, 1, false, 0, Math.PI), c, -1.88 + i * 0.47, 2.58, 0.96, Math.PI / 2, 0, Math.PI / 2)
+    }
+    // The stock.
+    b.add('cloth', new THREE.ConeGeometry(0.2, 0.5, 14), '#ff5a7a', -1.45, 1.38, 0.2)
+    b.add('gloss', new THREE.SphereGeometry(0.06, 8, 6), '#ffe14d', -1.45, 1.65, 0.2)
+    b.add('gloss', new THREE.SphereGeometry(0.25, 16, 8, 0, Math.PI * 2, 0, Math.PI / 2), '#ffc400', -0.75, 1.14, 0.2)
+    b.add('cloth', cylinder(0.2, 0.2, 0.36, 16), '#17181d', 0.1, 1.32, 0.15).add('cloth', cylinder(0.33, 0.33, 0.04, 18), '#17181d', 0.1, 1.15, 0.15)
+    b.add('metal', new THREE.TorusGeometry(0.2, 0.04, 6, 18), '#ffd23d', 0.85, 1.18, 0.2, Math.PI / 2)
+    b.add('glow', new THREE.TorusGeometry(0.2, 0.03, 6, 20), '#ffe9a0', 1.45, 1.5, 0.2, 1.2)
+    b.box('metal', '#5a5f6b', 0.05, 0.3, 0.05, 1.45, 1.28, 0.2)
+  },
+  plot(b, random) {
+    for (const s of [-1, 1]) b.box('wood', '#a5683a', 1.9, 0.5, 0.2, 0, 0.25, s * 0.85).box('wood', '#96602f', 0.2, 0.5, 1.6, s * 0.85, 0.25, 0)
+    b.box('stone', '#38241a', 1.6, 0.36, 1.6, 0, 0.2, 0)
+    for (let i = 0; i < 9; i++) b.add('stone', new THREE.IcosahedronGeometry(0.1 + random() * 0.09, 0), '#4a3022', (random() - 0.5) * 1.3, 0.38, (random() - 0.5) * 1.3, random(), random())
+  },
+  goal(b) {
+    for (const z of [-2.5, 2.5]) b.add('gloss', cylinder(0.12, 0.12, 2.5, 12), '#fff2f7', -0.2, 1.25, z)
+    b.add('gloss', cylinder(0.12, 0.12, 5.2, 12), '#fff2f7', -0.2, 2.5, 0, Math.PI / 2)
+    for (let i = 0; i <= 12; i++) b.box('cloth', '#cfd3e6', 0.025, 2.5, 0.025, 0.28, 1.25, -2.5 + i * 0.417)
+    for (let i = 0; i <= 6; i++) b.box('cloth', '#cfd3e6', 0.025, 0.025, 5, 0.28, 0.05 + i * 0.41, 0)
+  },
+  bench(b) {
+    for (const x of [-0.85, 0.85]) b.box('stone', '#8a7462', 0.3, 0.42, 0.6, x, 0.21, 0)
+    for (const z of [-0.2, 0.2]) b.box('wood', WOOD, 2.2, 0.12, 0.34, 0, 0.48, z)
+    b.box('wood', WOOD, 2.2, 0.32, 0.1, 0, 0.86, -0.36, 0, -0.15)
+    for (const x of [-0.85, 0.85]) b.box('wood', DARK_WOOD, 0.1, 0.6, 0.1, x, 0.72, -0.36, 0, -0.15)
+  },
+  fire(b, random) {
+    for (let i = 0; i < 11; i++) {
+      const a = (i / 11) * Math.PI * 2
+      b.box('stone', i % 2 ? '#7d6a5b' : '#94806c', 0.36, 0.28, 0.32, Math.cos(a) * 0.62, 0.13, Math.sin(a) * 0.62, -a + random() * 0.3)
+    }
+    for (let i = 0; i < 4; i++) b.add('wood', cylinder(0.08, 0.1, 0.95, 8), DARK_WOOD, 0, 0.26, 0, 1.15, i * 1.57 + 0.4)
+    b.add('glow', new THREE.IcosahedronGeometry(0.26, 0), '#ff5a1a', 0, 0.16, 0, 0, 0, 0, 1.5)
+  },
+  tree(b, random) {
+    b.box('stone', '#8a7462', 1.2, 0.36, 1.2, 0, 0.18, 0)
+    b.add('wood', cylinder(0.13, 0.24, 1.9, 7), DARK_WOOD, 0, 1.2, 0, 0.05, 0, 0.06)
+    b.add('wood', cylinder(0.06, 0.1, 0.9, 6), DARK_WOOD, 0.3, 1.8, 0.05, 0, 0, -0.9)
+    const puff = (x: number, y: number, z: number, r: number) => {
+      const g = new THREE.IcosahedronGeometry(r, 1)
+      const p = g.getAttribute('position')
+      for (let i = 0; i < p.count; i++) {
+        // The same corner moves the same way in every face that shares it.
+        const k = 1 + Math.sin(p.getX(i) * 9 + p.getY(i) * 7 + p.getZ(i) * 5 + x * 10) * 0.09
+        p.setXYZ(i, p.getX(i) * k, p.getY(i) * k * 0.86, p.getZ(i) * k)
+      }
+      g.computeVertexNormals()
+      b.add('leaf', g, new THREE.Color('#2f7f4a').lerp(new THREE.Color('#9be05a'), 0.15 + random() * 0.6), x, y, z)
+    }
+    puff(0, 2.75, 0, 0.85); puff(0.62, 2.35, 0.2, 0.55); puff(-0.6, 2.4, 0.15, 0.58); puff(0.05, 2.35, -0.6, 0.52); puff(-0.1, 3.35, 0.05, 0.5)
+  },
+  speaker(b, _, color) {
+    b.box('wood', '#23232c', 1.3, 2.2, 1.1, 0, 1.1, 0)
+    for (const [y, r] of [[0.75, 0.46], [1.68, 0.3]]) {
+      b.add('metal', new THREE.TorusGeometry(r, 0.06, 8, 24), '#8b93a5', 0, y, 0.56)
+      b.add('gloss', new THREE.SphereGeometry(r * 0.95, 18, 8, 0, Math.PI * 2, 0, 0.9), '#14141a', 0, y, 0.55 - r * 0.62, Math.PI / 2)
+      b.add('glow', new THREE.TorusGeometry(r + 0.09, 0.02, 6, 28), color, 0, y, 0.57, 0, 0, 0, 1.4)
+    }
+  },
+  post(b, _, color) {
+    b.box('stone', '#8a7462', 0.7, 0.3, 0.7, 0, 0.15, 0)
+    b.box('metal', '#3b404d', 0.4, 1, 0.34, 0, 0.75, 0)
+    b.box('metal', '#5a5f6b', 0.66, 0.12, 0.5, 0, 1.28, 0.04, 0, 0.4)
+    b.add('glow', cylinder(0.17, 0.17, 0.12, 18), color, 0, 1.38, 0.06, 0.4, 0, 0, 1.3)
+  },
   barrel(b) {
     b.add('metal', cylinder(0.4, 0.4, 1.1, 14), '#3f6fae', 0, 0.55, 0)
     for (const y of [0.08, 0.4, 0.75, 1.06]) b.add('metal', new THREE.TorusGeometry(0.4, 0.035, 6, 18), '#2b2f3a', 0, y, 0, Math.PI / 2)
@@ -369,18 +459,20 @@ export function buildTerrain(materials: Materials, shared: Shared, fonts: Fonts)
   group.add(masonry(materials, paths))
   group.add(new THREE.Mesh(mergeGeometries(paths.map(ribbon)), flowMaterial(shared)))
 
-  const batch = new Batch()
+  const batches = Object.fromEntries(PLATFORMS.map((p) => [p.id, new Batch()])) as Record<PlatformId, Batch>
   const pods: THREE.Vector3[] = []
   for (const p of PROPS) {
     const on = byId[p.on]
+    const batch = batches[p.on]
     batch.at.makeRotationY(((p.turn ?? 0) * Math.PI) / 2).setPosition(on.x + p.x, on.y, on.z + p.z)
     MAKE[p.kind](batch, random, on.color)
     if (p.kind === 'pod') pods.push(new THREE.Vector3(on.x + p.x, on.y + 0.62, on.z + p.z))
   }
-  batch.at.identity()
+  for (const b of Object.values(batches)) b.at.identity()
 
   /** A lit board in a stone frame, hung on a north or west wall. */
   const hang = (p: Platform, wall: 'n' | 'w', side: -1 | 1, board: Board, w: number, h: number, y: number, gain: number, frame = '#8a7462') => {
+    const batch = batches[p.id]
     const span = wall === 'n' ? p.w : p.d
     const along = side * (2.5 + (span - 5) / 4 + 0.2)
     const m = new THREE.Matrix4()
@@ -411,6 +503,13 @@ export function buildTerrain(materials: Materials, shared: Shared, fonts: Fonts)
     pods: [textBoard([['in case', '#ffb3c8'], ['of teeny', '#ff4f7b']], fonts, '#2a0713')],
     warden: [textBoard([['seen: 1', '#ffb3a8'], ['loose: 0', '#ff4f3d']], fonts, '#240806')],
     dock: [textBoard([['be full', '#ffe690'], ['be calm', '#ffd23d']], fonts, '#231a02')],
+    play: [textBoard([['score', '#ffc4de'], ['then smile', '#ff6fb1']], fonts, '#2a0a1a')],
+    swap: [textBoard([['sparks in', '#9ff5e8'], ['hats out', '#ffd23d']], fonts, '#03211d')],
+    grow: [textBoard([['1. plant', '#d4ffb0'], ['2. water', '#7fd8ff'], ['3. wait', '#8be04a']], fonts, '#0d2005')],
+    run: [textBoard([['go round', '#ffc9ae'], ['come back', '#ff7a3d']], fonts, '#2a0f03')],
+    jam: [textBoard([['listen', '#c9caff'], ['then walk it', '#ffd23d']], fonts, '#0c0d2c')],
+    ship: [textBoard([['box in', '#ffe690'], ['box out', '#ffc04a'], ['box in', '#ffe690']], fonts, '#231a02')],
+    nap: [textBoard([['nothing', '#ffd9c0'], ['to do here', '#ff8a4a']], fonts, '#280e02')],
   }
   for (const p of PLATFORMS) {
     if (!p.walls || p.id === 'gate') continue
@@ -423,6 +522,7 @@ export function buildTerrain(materials: Materials, shared: Shared, fonts: Fonts)
 
   // The gate: a round-shouldered arch, two slabs, and what is behind them.
   const g = byId.gate
+  const batch = batches.gate
   const doorZ = g.z - g.d / 2 + 0.5
   for (let i = 0; i <= 14; i++) {
     const a = Math.PI * (i / 14)
@@ -488,7 +588,7 @@ export function buildTerrain(materials: Materials, shared: Shared, fonts: Fonts)
   ring.rotation.z = 0.05
   group.add(heart, halo, ring)
 
-  group.add(batch.build(materials))
+  for (const b of Object.values(batches)) group.add(b.build(materials))
 
   let shown = -1
   return {
