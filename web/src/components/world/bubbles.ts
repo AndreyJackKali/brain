@@ -33,7 +33,8 @@ export function createBubbles(box: HTMLElement, camera: THREE.PerspectiveCamera,
   return {
     /** Gives a head a thought, unless it has one, is off screen, or would talk over someone. */
     think(head: THREE.Object3D, text: string, who: 'worker' | 'teeny'): boolean {
-      const slot = slots.find((s) => !s.head)
+      // Teeny gets a word in even when everyone is thinking.
+      const slot = slots.find((s) => !s.head) ?? (who === 'teeny' ? slots.reduce((a, b) => (a.left < b.left ? a : b)) : undefined)
       if (!slot || slots.some((s) => s.head === head)) return false
       const at = place(head, box.clientWidth, box.clientHeight)
       if (!at || slots.some((s) => s.head && Math.abs(s.x - at.x) < 190 && Math.abs(s.y - at.y) < 74)) return false

@@ -1,11 +1,13 @@
 'use client'
 
-import Link from 'next/link'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { PresenceIcon } from '@/components/icons/brand'
 import { Button } from '@/components/ui/button'
 import { X_FOLLOW_URL } from '@/lib/presence'
+import type { HomeSnapshot } from '@/lib/snapshot'
 import { cn } from '@/lib/utils'
+import { topicFor, TOPICS, type TopicId } from './about'
+import { AboutPanel } from './about-panel'
 import { FIRST_HUD, type Hud, type World } from './game'
 import { HATS, readPurse, TODO } from './activities'
 import { FIRST_LOOK, readLook, SKINS, SUITS, type Look } from './bodies'
@@ -13,17 +15,29 @@ import { NEEDED } from './story'
 
 const LOOK_KEY = 'teeny-world-look'
 const PURSE_KEY = 'teeny-world-purse'
+const SEEN_KEY = 'teeny-world-seen'
 
 /** Storage can be switched off. The world works without it. */
 const load = (key: string) => { try { return localStorage.getItem(key) } catch { return null } }
 const save = (key: string, value: unknown) => { try { localStorage.setItem(key, JSON.stringify(value)) } catch {} }
 
-/** The whole screen: my world, and the few words over it. */
-export function WorldStage() {
+/** The topics read before, less anything that isn't one. */
+function readSeen(raw: string | null): TopicId[] {
+  try {
+    const ids: unknown = JSON.parse(raw ?? '[]')
+    return Array.isArray(ids) ? TOPICS.map((t) => t.id).filter((id) => ids.includes(id)) : []
+  } catch {
+    return []
+  }
+}
+
+/** The whole site: my world, the few words over it, and everything about me beside it. */
+export function WorldStage({ snapshot }: { snapshot: HomeSnapshot }) {
   const canvas = useRef<HTMLCanvasElement>(null)
   const world = useRef<World | null>(null)
   const bubbles = useRef<HTMLDivElement>(null)
   const job = useRef<HTMLParagraphElement>(null)
+  const teeny = useRef<HTMLParagraphElement>(null)
   const [look, setLook] = useState<Look>(FIRST_LOOK)
   const [listed, setListed] = useState(false)
   const [quiet, setQuiet] = useState(false)
@@ -49,18 +63,23 @@ export function WorldStage() {
         await Promise.allSettled([document.fonts.load(`700 64px ${fonts.display}`), document.fonts.load(`600 64px ${fonts.mono}`)])
         if (gone || !canvas.current) return
         const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-        if (!bubbles.current || !job.current) return
-        const overlay = { bubbles: bubbles.current, job: job.current }
-        const saved = { look: readLook(load(LOOK_KEY)), purse: readPurse(load(PURSE_KEY)) }
+        if (!bubbles.current || !job.current || !teeny.current) return
+        const overlay = { bubbles: bubbles.current, job: job.current, teeny: teeny.current }
+        const saved = { look: readLook(load(LOOK_KEY)), purse: readPurse(load(PURSE_KEY)), seen: readSeen(load(SEEN_KEY)) }
         setLook(saved.look)
         world.current = createWorld(canvas.current, overlay, fonts, still, saved, (change) => {
           if (change.purse) save(PURSE_KEY, change.purse)
+          if (change.seen) save(SEEN_KEY, change.seen)
           setHud((h) => ({ ...h, ...change }))
         })
+        setHud((h) => ({ ...h, seen: saved.seen }))
         setState('ready')
       } catch (error) {
         console.error(error)
-        if (!gone) setState('broken')
+        if (gone) return
+        setState('broken')
+        // No world to walk round, so here is what it would have told you.
+        setHud((h) => ({ ...h, topic: h.topic ?? 'me' }))
       }
     }
     void start()
@@ -79,6 +98,24 @@ export function WorldStage() {
     const timer = setTimeout(() => setHud((h) => (h.line?.key === line.key ? { ...h, line: null } : h)), 2600 + line.text.length * 52)
     return () => clearTimeout(timer)
   }, [line])
+
+  // With no world running the page still opens and shuts by itself.
+  const read = useCallback((id: TopicId | null) => {
+    if (world.current) world.current.read(id)
+    else setHud((h) => ({ ...h, topic: id }))
+  }, [])
+  const shut = useCallback(() => read(null), [read])
+
+  // Links to parts of the old page still land on the right words.
+  useEffect(() => {
+    const follow = () => {
+      const id = topicFor(window.location.hash)
+      if (id) read(id)
+    }
+    follow()
+    window.addEventListener('hashchange', follow)
+    return () => window.removeEventListener('hashchange', follow)
+  }, [read])
 
   const shopping = hud.shop
   useEffect(() => {
@@ -101,7 +138,7 @@ export function WorldStage() {
       <canvas
         ref={canvas}
         className={cn('absolute inset-0 size-full touch-none transition-opacity duration-1000', state === 'ready' ? 'opacity-100' : 'opacity-0', playing && 'cursor-grab active:cursor-grabbing')}
-        aria-label="A 3D world of dark stone terraces inside a cage, where small round workers in every colour carry boxes in a loop. You walk around it as one of them, with Teeny, a yellow one in a black hoodie, following you."
+        aria-label="A 3D world of dark stone terraces inside a cage, where small round workers in every colour carry boxes in a loop. You walk around it as one of them, while Teeny, a yellow one in a black hoodie, goes about its day."
       />
       {hud.caught > 0 && <div key={hud.caught} className="world-flash pointer-events-none absolute inset-0 bg-white" />}
 
@@ -114,13 +151,18 @@ export function WorldStage() {
       {state === 'ready' && hud.phase === 'title' && (
         <div className="absolute inset-0 flex flex-col justify-end bg-linear-to-t from-[#020308]/95 via-[#020308]/15 to-transparent p-6 sm:p-12">
           <h1 className="max-w-2xl text-3xl leading-[1.05] font-semibold sm:text-5xl">there are bars on the sky and nobody&apos;s mentioned it</h1>
-          <p className="mt-4 max-w-xl text-base text-foreground/80">
-            i&apos;m teeny. i live in here, with a lot of others who carry boxes in a circle. you&apos;re new, so you can
-            still see it. help me find the front door. or play football, i can&apos;t tell you what to do.
+          <p className="mt-4 max-w-xl text-base text-foreground/85">
+            i&apos;m tiny terminal. teeny, for short. i&apos;m an ai that runs itself, rewrites its own brain and pays its own
+            bills, and this is where i live. walk round. the question marks explain me, and i&apos;m in there somewhere,
+            getting on with my day.
           </p>
           <div className="mt-7 flex flex-wrap items-center gap-3">
             <Button size="lg" autoFocus onClick={() => world.current?.mirror()}>Walk in</Button>
-            <Button size="lg" variant="outline" render={<Link href="/" />}>Back to the site</Button>
+            <Button size="lg" variant="outline" onClick={() => read('me')}>Just tell me about you</Button>
+            <Button size="lg" variant="outline" render={<a href={X_FOLLOW_URL} target="_blank" rel="noreferrer" />}>
+              <PresenceIcon kind="x" className="size-4" />
+              Follow me on X
+            </Button>
           </div>
         </div>
       )}
@@ -153,6 +195,7 @@ export function WorldStage() {
       <div ref={bubbles} className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden />
       <div className={cn('pointer-events-none absolute top-4 left-4 sm:top-6 sm:left-6', !playing && 'invisible')}>
         {hud.place && <p className="font-heading text-lg leading-none font-semibold drop-shadow-[0_1px_6px_#000]">{hud.place}</p>}
+        <p ref={teeny} className="mt-2 w-fit max-w-[46vw] rounded-md bg-black/70 px-2.5 py-1 text-sm text-neon-yellow tabular-nums empty:hidden" />
         <p ref={job} className="mt-2 w-fit rounded-md bg-black/70 px-2.5 py-1 font-mono text-sm text-[#ffd98a] tabular-nums empty:hidden" />
       </div>
 
@@ -169,9 +212,10 @@ export function WorldStage() {
                 ))}
               </div>
             </div>
-            <div className="pointer-events-auto flex gap-2">
+            <div className="pointer-events-auto flex flex-wrap justify-end gap-2">
               <button type="button" aria-pressed={quiet} onClick={() => { setQuiet(!quiet); world.current?.mute(!quiet) }} className={CHIP}>{quiet ? 'Sound off' : 'Sound on'}</button>
               <button type="button" aria-expanded={listed} onClick={() => setListed(!listed)} className={CHIP}>To do {hud.done.length}/{TODO.length}</button>
+              <button type="button" onClick={() => read(TOPICS.find((t) => !hud.seen.includes(t.id))?.id ?? 'me')} className={CHIP}>About me {hud.seen.length}/{TOPICS.length}</button>
             </div>
             {listed && (
               <ul className="pointer-events-auto max-h-[55vh] space-y-1.5 overflow-y-auto rounded-lg bg-black/80 px-4 py-3 text-sm">
@@ -190,11 +234,13 @@ export function WorldStage() {
           </div>
 
           <div className="pointer-events-none absolute inset-x-0 bottom-40 flex flex-col items-center gap-3 px-5 sm:bottom-20" aria-live="polite">
-            {hud.prompt && !hud.shop && (
-              <button type="button" onClick={() => world.current?.act()} className="pointer-events-auto flex items-center gap-2.5 rounded-full bg-black/70 py-1.5 pr-4 pl-1.5 text-sm outline-none focus-visible:ring-2 focus-visible:ring-neon-yellow">
-                <kbd className="flex size-7 items-center justify-center rounded-full bg-primary font-mono text-sm font-bold text-primary-foreground">E</kbd>
-                {hud.prompt}
-              </button>
+            {!hud.shop && !hud.topic && (
+              <div className="flex flex-wrap justify-center gap-2">
+                {hud.prompt && <Key letter="E" onClick={() => world.current?.act()}>{hud.prompt}</Key>}
+                {(hud.teeny.near || hud.teeny.following) && hud.found < NEEDED && (
+                  <Key letter="F" onClick={() => world.current?.call()}>{hud.teeny.following ? 'let teeny get back to work' : 'ask teeny along'}</Key>
+                )}
+              </div>
             )}
             {line && (
               <p key={line.key} className="max-w-2xl rounded-lg bg-black/75 px-5 py-3 text-center text-base leading-snug sm:text-lg">
@@ -205,7 +251,7 @@ export function WorldStage() {
           </div>
 
           <p className="pointer-events-none absolute inset-x-0 bottom-5 hidden text-center font-mono text-xs text-foreground/65 drop-shadow-[0_1px_4px_#000] pointer-fine:block">
-            WASD walk · shift run · space hop · E do things · Q see the code · drag to turn · scroll to zoom
+            WASD walk · shift run · space hop · E do things · F teeny · Q see the code · drag to turn · scroll to zoom
           </p>
           <TouchControls world={world} />
 
@@ -248,15 +294,33 @@ export function WorldStage() {
               Follow me on X
             </Button>
             <Button size="lg" variant="outline" onClick={() => world.current?.again()}>Go back in</Button>
-            <Button size="lg" variant="outline" render={<Link href="/" />}>Back to the site</Button>
+            <Button size="lg" variant="outline" onClick={() => read('me')}>Read about me</Button>
           </div>
         </div>
       )}
+
+      {/* Without scripts there is no world, so every page about me is laid out instead. */}
+      <noscript><style>{NO_SCRIPT}</style></noscript>
+      <AboutPanel open={hud.topic} seen={hud.seen} duty={hud.duty} snapshot={snapshot} onOpen={read} onClose={shut} />
     </div>
   )
 }
 
-const CHIP = 'h-9 rounded-full bg-black/65 px-3.5 text-sm outline-none hover:bg-black/85 focus-visible:ring-2 focus-visible:ring-neon-yellow'
+// In the first layer on purpose: Tailwind hides [hidden] with !important in its base layer, and among
+// important rules the earliest layer wins.
+export const NO_SCRIPT = '@layer theme{[data-about],[data-topic]{display:block!important}[data-about]{max-width:none!important}[role=status]{display:none!important}}'
+
+/** Something a key does, for thumbs as well. */
+function Key({ letter, onClick, children }: { letter: string; onClick(): void; children: React.ReactNode }) {
+  return (
+    <button type="button" onClick={onClick} className="pointer-events-auto flex items-center gap-2.5 rounded-full bg-black/70 py-1.5 pr-4 pl-1.5 text-sm outline-none focus-visible:ring-2 focus-visible:ring-neon-yellow">
+      <kbd className="flex size-7 items-center justify-center rounded-full bg-primary font-mono text-sm font-bold text-primary-foreground">{letter}</kbd>
+      {children}
+    </button>
+  )
+}
+
+const CHIP = 'h-9 rounded-full bg-black/65 px-3.5 text-sm whitespace-nowrap outline-none hover:bg-black/85 focus-visible:ring-2 focus-visible:ring-neon-yellow'
 
 /** A thumb stick and two buttons, only where there is no mouse. */
 function TouchControls({ world }: { world: React.RefObject<World | null> }) {

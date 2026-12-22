@@ -7,9 +7,11 @@
  * x runs east, z runs south, y is up. Units are roughly half a Teeny.
  */
 
+import { TOPICS } from './about'
+
 export type PlatformId =
   | 'core' | 'template' | 'memory' | 'plan' | 'dock' | 'act' | 'pods' | 'reflect' | 'warden' | 'gate'
-  | 'play' | 'swap' | 'grow' | 'run' | 'jam' | 'ship' | 'nap' | 'home' | 'studio' | 'omen'
+  | 'play' | 'swap' | 'grow' | 'run' | 'jam' | 'ship' | 'nap' | 'home' | 'studio' | 'omen' | 'shout'
 
 export interface Platform {
   id: PlatformId
@@ -45,6 +47,7 @@ export const PLATFORMS: Platform[] = [
   { id: 'home', sign: "TEENY'S HOUSE", x: -52, z: 26, y: 0, w: 22, d: 22, color: '#ffb45a', walls: true },
   { id: 'studio', sign: 'STUDIO', x: 52, z: 26, y: 0, w: 14, d: 14, color: '#5ad1c0', walls: true },
   { id: 'omen', sign: 'OMENS', x: 52, z: 52, y: 1, w: 13, d: 13, color: '#c07aff', walls: true },
+  { id: 'shout', sign: 'SHOUT', x: -52, z: 52, y: 1, w: 14, d: 14, color: '#3fb6ff', walls: true },
 ]
 
 export const byId = Object.fromEntries(PLATFORMS.map((p) => [p.id, p])) as Record<PlatformId, Platform>
@@ -61,6 +64,7 @@ export const LINKS: [PlatformId, PlatformId][] = [
   ['reflect', 'jam'], ['pods', 'ship'], ['jam', 'ship'], ['warden', 'nap'], ['nap', 'jam'],
   ['grow', 'home'], ['warden', 'home'],
   ['pods', 'studio'], ['play', 'studio'], ['studio', 'omen'], ['ship', 'omen'],
+  ['home', 'shout'], ['nap', 'shout'],
 ]
 
 /** Where the wardens go. Past the loop they lose interest. */
@@ -148,7 +152,7 @@ export function route(from: PlatformId, to: PlatformId): PlatformId[] {
 
 export type PropKind = 'desk' | 'crates' | 'shelf' | 'plant' | 'rack' | 'pod' | 'lantern' | 'charger' | 'table' | 'barrel'
   | 'bed' | 'nightstand' | 'rail' | 'basket' | 'bowl' | 'sofa' | 'tub' | 'toilet' | 'sink' | 'workdesk' | 'drafting' | 'model' | 'basin' | 'cushion'
-  | 'stall' | 'plot' | 'goal' | 'bench' | 'fire' | 'tree' | 'speaker' | 'post'
+  | 'stall' | 'plot' | 'goal' | 'bench' | 'fire' | 'tree' | 'speaker' | 'post' | 'stand' | 'mast' | 'kiosk'
 
 /** Footprints, width by depth, before turning. */
 export const FOOTPRINT: Record<PropKind, [number, number]> = {
@@ -157,6 +161,7 @@ export const FOOTPRINT: Record<PropKind, [number, number]> = {
   bed: [2.8, 3.7], nightstand: [0.9, 0.9], rail: [2.8, 0.9], basket: [1.7, 1.5], bowl: [0.6, 0.6], sofa: [3.6, 1.3],
   tub: [3.4, 1.7], toilet: [1, 1.3], sink: [1.4, 0.8], workdesk: [3.8, 1.4], drafting: [2.6, 1.6], model: [3, 3], basin: [2.2, 2.2], cushion: [1.1, 1.1],
   stall: [4, 1.6], plot: [1.9, 1.9], goal: [0.6, 5.4], bench: [2.2, 0.8], fire: [1.5, 1.5], tree: [1.2, 1.2], speaker: [1.3, 1.1], post: [0.7, 0.7],
+  stand: [0.7, 0.7], mast: [1.8, 1.8], kiosk: [1.7, 0.9],
 }
 
 export interface Prop {
@@ -255,7 +260,7 @@ export const PROPS: Prop[] = [
   { on: 'ship', kind: 'lantern', x: -5.6, z: -3 },
   { on: 'nap', kind: 'fire', x: -2.8, z: 2.8 },
   { on: 'nap', kind: 'bench', x: -2.8, z: 5.5, turn: 2 },
-  { on: 'nap', kind: 'bench', x: -5.4, z: 2.8, turn: 1 },
+  { on: 'nap', kind: 'bench', x: -5.4, z: 2.9, turn: 1 },
   { on: 'nap', kind: 'tree', x: 5.2, z: 5.2 },
   { on: 'nap', kind: 'tree', x: -5.2, z: -4.8 },
   { on: 'nap', kind: 'barrel', x: 5.4, z: -4.8 },
@@ -268,8 +273,8 @@ export const PROPS: Prop[] = [
   { on: 'home', kind: 'tub', x: -9.2, z: 4.2, turn: 1 },
   { on: 'home', kind: 'toilet', x: -9.3, z: 8, turn: 1 },
   { on: 'home', kind: 'sink', x: -5.8, z: 1.6 },
-  { on: 'home', kind: 'sofa', x: -2.1, z: 8.6, turn: 1 },
-  { on: 'home', kind: 'table', x: 1.2, z: 8.6, turn: 1 },
+  { on: 'home', kind: 'sofa', x: -2.4, z: 8.6, turn: 1 },
+  { on: 'home', kind: 'table', x: 2.5, z: 8.6, turn: 1 },
   { on: 'home', kind: 'basket', x: 7.4, z: 8.4 },
   { on: 'home', kind: 'bowl', x: 9.6, z: 6.4 },
   { on: 'home', kind: 'plant', x: 10.3, z: 3.4 },
@@ -282,9 +287,17 @@ export const PROPS: Prop[] = [
   { on: 'omen', kind: 'basin', x: 2.9, z: 2.9 },
   { on: 'omen', kind: 'cushion', x: 0.4, z: 4.4 },
   { on: 'omen', kind: 'cushion', x: 4.8, z: 0.4 },
-  { on: 'omen', kind: 'tree', x: 5.3, z: 5.3 },
   { on: 'omen', kind: 'tree', x: 5.2, z: -4.8 },
   { on: 'omen', kind: 'lantern', x: -5.4, z: -3.4 },
+  { on: 'shout', kind: 'kiosk', x: -3.9, z: -4.7 },
+  { on: 'shout', kind: 'kiosk', x: 3.4, z: -4.7 },
+  { on: 'shout', kind: 'kiosk', x: -5.7, z: 3.2, turn: 1 },
+  { on: 'shout', kind: 'kiosk', x: 3.9, z: 3 },
+  { on: 'shout', kind: 'mast', x: -5.8, z: -0.9 },
+  { on: 'shout', kind: 'speaker', x: -4, z: 6 },
+  { on: 'shout', kind: 'lantern', x: 6.4, z: -5.8 },
+  // Under every question mark.
+  ...TOPICS.map((t) => ({ on: t.on, kind: 'stand' as const, x: t.x, z: t.z })),
 ]
 
 /** Walls inside a house: a tall one shuts a way through, a low one lets you see into the next room. */

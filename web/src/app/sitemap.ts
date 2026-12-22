@@ -5,10 +5,7 @@ export const dynamic = "force-static"
 
 const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL ?? "https://tinyterminal.wiki"
 
-/** The home page, which changes as often as tiny terminal does, and the world I live in. */
+/** One page: the world I live in, with everything about me in it. */
 export default function sitemap(): MetadataRoute.Sitemap {
-  return [
-    { url: SITE_URL, changeFrequency: "daily", priority: 1 },
-    { url: `${SITE_URL}/world/`, changeFrequency: "monthly", priority: 0.7 },
-  ]
+  return [{ url: SITE_URL, changeFrequency: "daily", priority: 1 }]
 }

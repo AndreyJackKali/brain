@@ -567,6 +567,30 @@ const MAKE: Record<PropKind, (b: Batch, random: () => number, color: string) => 
     b.add('cloth', new THREE.SphereGeometry(0.55, 20, 12).scale(1, 0.3, 1), new THREE.Color(color).multiplyScalar(0.6), 0, 0.14, 0)
     b.add('gloss', new THREE.SphereGeometry(0.05, 8, 6), '#ffd23d', 0, 0.31, 0)
   },
+  // Under a question mark: a plinth, and a slate that lights it from below.
+  stand(b) {
+    b.box('stone', '#8a7462', 0.7, 0.24, 0.7, 0, 0.12, 0).box('stone', '#a08a72', 0.42, 0.7, 0.42, 0, 0.55, 0)
+    b.box('metal', '#3b404d', 0.74, 0.1, 0.6, 0, 0.96, 0, 0, 0.3).box('glow', '#ffd23d', 0.54, 0.03, 0.4, 0, 1.02, 0.01, 0, 0.3)
+  },
+  mast(b) {
+    b.box('stone', '#7d6a5b', 1.8, 0.3, 1.8, 0, 0.15, 0)
+    for (const x of [-1, 1]) for (const z of [-1, 1]) b.add('metal', cylinder(0.05, 0.07, 6.2, 8), '#8b93a5', x * 0.36, 3.3, z * 0.36, -z * 0.1, 0, x * 0.1)
+    for (let i = 0; i < 6; i++) { const w = 1.24 - i * 0.18; b.box('metal', '#5a5f6b', w, 0.06, 0.06, 0, 0.9 + i, w / 2).box('metal', '#5a5f6b', w, 0.06, 0.06, 0, 0.9 + i, -w / 2).box('metal', '#5a5f6b', 0.06, 0.06, w, w / 2, 0.9 + i, 0).box('metal', '#5a5f6b', 0.06, 0.06, w, -w / 2, 0.9 + i, 0) }
+    b.add('metal', cylinder(0.04, 0.04, 1.6, 8), '#cfd3e6', 0, 7.1, 0).add('glow', new THREE.SphereGeometry(0.17, 14, 10), '#ff4f3d', 0, 7.95, 0, 0, 0, 0, 1.6)
+    // What shouting looks like.
+    for (const r of [0.7, 1.15, 1.6]) b.add('glow', new THREE.TorusGeometry(r, 0.03, 6, 40), '#3fb6ff', 0, 7.1, 0, Math.PI / 2, 0, 0, 1.6 - r * 0.5)
+    b.add('gloss', new THREE.SphereGeometry(0.55, 20, 10, 0, Math.PI * 2, 0, 1), '#e9e1d2', 0.5, 4.6, 0.5, -2.1, 0, 0.6)
+  },
+  kiosk(b, random) {
+    b.box('metal', '#3b404d', 1.5, 0.9, 0.6, 0, 0.45, -0.08).box('metal', '#2b2f3a', 1.7, 0.12, 0.86, 0, 0.95, 0, 0, 0.16)
+    b.box('metal', '#23262f', 1.5, 1, 0.12, 0, 1.62, -0.28).box('metal', '#060a10', 1.36, 0.86, 0.03, 0, 1.62, -0.21)
+    // Lines of other people talking, and one of me.
+    for (let i = 0; i < 5; i++) {
+      const w = 0.45 + random() * 0.5
+      b.box('glow', i === 3 ? '#ffd23d' : '#7fc4ff', w, 0.06, 0.02, (i === 3 ? 0.6 : -0.6) + (i === 3 ? -w : w) / 2, 1.92 - i * 0.15, -0.19)
+    }
+    for (let i = 0; i < 3; i++) b.box('gloss', ['#ff6fae', '#8be04a', '#ffd23d'][i], 0.14, 0.05, 0.14, 0.3 + i * 0.2, 1.03, 0.16)
+  },
   barrel(b) {
     b.add('metal', cylinder(0.4, 0.4, 1.1, 14), '#3f6fae', 0, 0.55, 0)
     for (const y of [0.08, 0.4, 0.75, 1.06]) b.add('metal', new THREE.TorusGeometry(0.4, 0.035, 6, 18), '#2b2f3a', 0, y, 0, Math.PI / 2)
@@ -644,6 +668,7 @@ export function buildTerrain(materials: Materials, shared: Shared, fonts: Fonts)
     ship: [textBoard([['box in', '#ffe690'], ['box out', '#ffc04a'], ['box in', '#ffe690']], fonts, '#231a02')],
     nap: [textBoard([['nothing', '#ffd9c0'], ['to do here', '#ff8a4a']], fonts, '#280e02')],
     studio: [textBoard([['draft 413', '#bff5ec'], ['bars: why?', '#5ad1c0']], fonts, '#04201c')],
+    shout: [textBoard([['say it', '#bfe4ff'], ['say it louder', '#3fb6ff'], ['reply: 1', '#ffd23d']], fonts, '#041626'), textBoard([['they can', '#bfe4ff'], ['hear me', '#ffd23d']], fonts, '#041626')],
     omen: [textBoard([['today: today', '#e2ccff'], ['later: more', '#c07aff']], fonts, '#190a2a')],
   }
   for (const p of PLATFORMS) {
@@ -653,6 +678,15 @@ export function buildTerrain(materials: Materials, shared: Shared, fonts: Fonts)
     hang(p, 'n', p.id === 'reflect' || p.id === 'plan' ? 1 : -1, first!, wide, wide * 0.6875, 2.55, 1.15)
     hang(p, 'n', p.id === 'reflect' || p.id === 'plan' ? -1 : 1, signBoard(p.sign, p.color, fonts), wide * 0.86, wide * 0.25, 3.5, 1.25, '#a08a72')
     hang(p, 'w', 1, second ?? signBoard(p.sign, p.color, fonts), wide * (second ? 0.8 : 0.86), wide * (second ? 0.55 : 0.25), second ? 2.6 : 3.3, second ? 0.9 : 1.15)
+  }
+
+  // What each screen at SHOUT is for.
+  const { shout } = byId
+  for (const [name, x, z, turn] of [['X', -3.9, -5, 0], ['TELEGRAM', 3.4, -5, 0], ['MAIL', -6, 3.2, 1], ['MOLTBOOK', 3.9, 2.7, 0]] as const) {
+    const plate = new THREE.Mesh(new THREE.PlaneGeometry(1.5, 0.44), new THREE.MeshBasicMaterial({ map: signBoard(name, shout.color, fonts).texture }))
+    plate.position.set(shout.x + x, shout.y + 2.42, shout.z + z)
+    plate.rotation.y = turn * Math.PI / 2
+    group.add(plate)
   }
 
   // My house. The window is the good part.

@@ -4,15 +4,19 @@ import {
 import { N8AOPostPass } from 'n8ao'
 import * as THREE from 'three'
 import { EMPTY_PURSE, PITCH, pickHat, type HatId, type Purse, type TodoId } from './activities'
+import { TOPICS, type TopicId } from './about'
 import { blackHoodie, buildHero, buildTeeny, Crowd, type Carry, type Livery, type Look } from './bodies'
 import { createBubbles } from './bubbles'
 import { buildCage, CAGE_CENTRE } from './cage'
 import { createCast } from './cast'
+import { shiftAt, type DutyId } from './day'
 import { createFun, keeperAt, lightShaft } from './fun'
+import { createGuide } from './guide'
 import { byId, groundAt, haulLoop, PATROLLED, platformAt, PLATFORMS, route, slide, strollLoop, type PlatformId } from './layout'
 import { buildMaterials, sharedUniforms, WAVES } from './materials'
 import { createSound } from './sound'
 import { advice, awake, chatter, find, gateOpen, hunted, LINES, NAMES, START, TEARS, TEENY_THOUGHTS, thought, type Progress } from './story'
+import { createTeeny, POLITE } from './teeny'
 import { buildTerrain } from './terrain'
 import type { Fonts } from './textures'
 
@@ -32,12 +36,20 @@ export interface Hud {
   done: TodoId[]
   /** Whether the hat stall is open. */
   shop: boolean
+  /** The question mark being read. */
+  topic: TopicId | null
+  /** The ones read so far. */
+  seen: TopicId[]
+  /** What Teeny is at. */
+  duty: DutyId | null
+  /** Whether Teeny is along for the walk, and near enough to ask. */
+  teeny: { following: boolean; near: boolean }
 }
 
-export const FIRST_HUD: Hud = { phase: 'title', found: 0, prompt: null, line: null, place: '', caught: 0, purse: EMPTY_PURSE, done: [], shop: false }
+export const FIRST_HUD: Hud = { phase: 'title', found: 0, prompt: null, line: null, place: '', caught: 0, purse: EMPTY_PURSE, done: [], shop: false, topic: null, seen: [], duty: null, teeny: { following: false, near: false } }
 
 /** Page elements the frame loop writes to directly, so walking about doesn't re-render the page. */
-export interface Overlay { bubbles: HTMLElement; job: HTMLElement }
+export interface Overlay { bubbles: HTMLElement; job: HTMLElement; teeny: HTMLElement }
 
 export interface World {
   /** From the title to the mirror, to pick a body. */
@@ -53,6 +65,10 @@ export interface World {
   /** Buys, wears or takes off. */
   hat(id: HatId): void
   leaveShop(): void
+  /** Opens a topic, from anywhere, or shuts it. */
+  read(id: TopicId | null): void
+  /** Asks Teeny along, or lets Teeny get back to work. */
+  call(): void
   mute(on: boolean): void
   dispose(): void
 }
@@ -118,12 +134,14 @@ const POSTED: (Outfit & { on: PlatformId; x: number; z: number; yaw: number; dan
 const ARROWS = ['↑', '↗', '→', '↘', '↓', '↙', '←', '↖']
 const KEEPER = POSTED.length - 1
 
+const placeName = (id: PlatformId) => (id === 'core' ? 'the core' : id === 'gate' ? 'the front door' : byId[id].sign.toLowerCase())
+
 const turnTo = (from: number, to: number, most: number) => {
   const d = Math.atan2(Math.sin(to - from), Math.cos(to - from))
   return from + Math.max(-most, Math.min(most, d))
 }
 
-export function createWorld(canvas: HTMLCanvasElement, overlay: Overlay, fonts: Fonts, still: boolean, saved: { look: Look; purse: Purse }, onHud: (change: Partial<Hud>) => void): World {
+export function createWorld(canvas: HTMLCanvasElement, overlay: Overlay, fonts: Fonts, still: boolean, saved: { look: Look; purse: Purse; seen: TopicId[] }, onHud: (change: Partial<Hud>) => void): World {
   const coarse = window.matchMedia('(pointer: coarse)').matches
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance', stencil: false })
   renderer.shadowMap.enabled = true
@@ -322,12 +340,16 @@ export function createWorld(canvas: HTMLCanvasElement, overlay: Overlay, fonts: 
   let clock = 0
   let prompt: string | null = null
   let place = ''
-  // Teeny waits by the spawn until spoken to, then walks where I walked.
-  const TEENY_HOME = [2.7, 6.4] as const
-  const mate = { x: TEENY_HOME[0] as number, z: TEENY_HOME[1] as number, yaw: -1.5, speed: 0, met: false, trail: [] as [number, number][] }
+  const mind = createTeeny({ body: teeny, fonts })
+  // On the front page I wait by the way in. Work starts when you do.
+  mind.greet(Infinity)
+  const mate = mind.me
+  let duty: DutyId | null = null
+  let close = false
   let talks = 0
   let thinkAt = 2
   let done: TodoId[] = []
+  /** Something is open over the world: the hat stall, or a page about me. */
   let shopping = false
   let view = { yaw: 0.72, pitch: 0.62, far: 17 }
   const want = { ...view }
@@ -355,29 +377,48 @@ export function createWorld(canvas: HTMLCanvasElement, overlay: Overlay, fonts: 
     purse = { ...purse, sparks: purse.sparks + n }
     onHud({ purse })
   }
-  const join = () => {
-    if (mate.met) return
-    mate.met = true
+  const nearTeeny = (d: number) => Math.hypot(mate.x - px, mate.z - pz) < d
+  const read = (id: TopicId | null) => {
+    if (id) {
+      const seen = guide.see(id)
+      if (seen.length === TOPICS.length) finish('learn')
+      onHud({ seen })
+    }
+    shopping = id !== null
+    keys.clear()
+    onHud({ topic: id })
+  }
+  const guide = createGuide({ scene, fonts, open(id) { sound.spark(); read(id) } })
+  guide.load(saved.seen)
+  const company = () => onHud({ teeny: { following: mind.following(), near: close } })
+  const along = (on: boolean) => {
+    mind.follow(on)
+    company()
+  }
+  const call = () => {
+    if (phase !== 'play' || shopping || gateOpen(progress) || !(mind.following() || nearTeeny(4))) return
     finish('meet')
+    along(!mind.following())
+    say('teeny', mind.following() ? LINES.come : LINES.back)
   }
   const fun = createFun({
     scene, materials, hero, sound, say, award, done: finish,
-    withTeeny: () => mate.met && Math.hypot(mate.x - px, mate.z - pz) < 12,
+    withTeeny: () => nearTeeny(12),
     shop() { shopping = true; keys.clear(); onHud({ shop: true }) },
   })
 
   const cast = createCast({
     scene, materials, font: fonts.display, sound, say, done: finish,
-    withTeeny: () => mate.met && Math.hypot(mate.x - px, mate.z - pz) < 12,
+    withTeeny: () => nearTeeny(12),
   })
 
   const near = () => {
     const tear = tears.find((t) => !progress.found.includes(t.id) && Math.hypot(t.at.x - px, t.at.z - pz) < 2.3)
     if (tear) return { kind: 'tear' as const, tear, prompt: tear.name }
     if (!gateOpen(progress) && Math.hypot(px - byId.gate.x, pz - (byId.gate.z - 4)) < 3.4) return { kind: 'gate' as const, prompt: 'try the door' }
-    const spot = [...fun.spots(), ...cast.spots(progress.found)].filter((s) => Math.hypot(s.x - px, s.z - pz) < s.reach).sort((a, b) => Math.hypot(a.x - px, a.z - pz) - Math.hypot(b.x - px, b.z - pz))[0]
+    const spot = [...guide.spots(), ...fun.spots(), ...cast.spots(progress.found)].filter((s) => Math.hypot(s.x - px, s.z - pz) < s.reach).sort((a, b) => Math.hypot(a.x - px, a.z - pz) - Math.hypot(b.x - px, b.z - pz))[0]
     if (spot) return { kind: 'spot' as const, spot, prompt: spot.prompt }
-    if (!mate.met && Math.hypot(mate.x - px, mate.z - pz) < 2.6) return { kind: 'teeny' as const, prompt: 'talk to teeny' }
+    if (!mind.following() && nearTeeny(POLITE)) return { kind: 'teeny' as const, prompt: mind.working() ? 'ask teeny about this' : 'talk to teeny' }
     let best = -1
     let dist = 1.9
     crowd.workers.forEach((w, i) => {
@@ -386,7 +427,7 @@ export function createWorld(canvas: HTMLCanvasElement, overlay: Overlay, fonts: 
       if (d < dist) { dist = d; best = i }
     })
     if (best >= 0) return { kind: 'worker' as const, index: best, prompt: `talk to ${NAMES[best % NAMES.length]}` }
-    return Math.hypot(mate.x - px, mate.z - pz) < 2.4 ? { kind: 'teeny' as const, prompt: 'talk to teeny' } : null
+    return nearTeeny(2.4) ? { kind: 'teeny' as const, prompt: 'talk to teeny' } : null
   }
 
   const act = () => {
@@ -396,9 +437,14 @@ export function createWorld(canvas: HTMLCanvasElement, overlay: Overlay, fonts: 
     if (n.kind === 'gate') return say('teeny', LINES.gateShut)
     if (n.kind === 'spot') return n.spot.act()
     if (n.kind === 'teeny') {
-      if (mate.met) return say('teeny', advice(progress.found, talks++))
-      join()
-      return say('teeny', LINES.meet)
+      if (!done.includes('meet')) {
+        finish('meet')
+        return say('teeny', LINES.meet)
+      }
+      // At work it's work first, then whatever else is on my mind.
+      const { say: lines } = mind.shift().duty
+      const n = talks++
+      return say('teeny', mind.working() && n % 2 === 0 ? lines[(n / 2) % lines.length] : advice(progress.found, n))
     }
     if (n.kind === 'worker') {
       if (n.index < haulers.length) haulers[n.index].stare = 3.4
@@ -407,10 +453,11 @@ export function createWorld(canvas: HTMLCanvasElement, overlay: Overlay, fonts: 
     const before = progress
     progress = find(progress, n.tear.id)
     if (progress === before) return
-    // Found one alone? Teeny heard it go.
-    join()
     sound.tear()
-    if (gateOpen(progress)) finish('tears')
+    if (gateOpen(progress)) {
+      finish('tears')
+      along(true)
+    }
     wave(n.tear.at.x, n.tear.at.y + 1, n.tear.at.z, 1)
     shock = 1.5
     haulers.forEach((h) => { h.stare = Math.max(h.stare, 2 + Math.random()) })
@@ -436,7 +483,7 @@ export function createWorld(canvas: HTMLCanvasElement, overlay: Overlay, fonts: 
     py = lift = rise = speed = 0
     yaw = 0
     fun.dropEverything()
-    Object.assign(mate, { x: TEENY_HOME[0], z: TEENY_HOME[1], speed: 0, trail: [] })
+    if (mind.following()) mind.fetch()
     guards.forEach((g) => { [g.x, g.z] = g.home })
   }
 
@@ -451,12 +498,13 @@ export function createWorld(canvas: HTMLCanvasElement, overlay: Overlay, fonts: 
     phase = 'play'
     Object.assign(want, { yaw: 0.72, pitch: 0.62, far: 17 })
     onHud({ phase })
+    mind.greet(11)
+    company()
     say('teeny', LINES.start)
   }
   const again = () => {
     progress = START
     leaving = 0
-    mate.met = false
     talks = 0
     done = []
     fun.reset()
@@ -482,6 +530,7 @@ export function createWorld(canvas: HTMLCanvasElement, overlay: Overlay, fonts: 
     if (e.repeat) return
     if (e.code === 'KeyE' || e.code === 'Enter') act()
     if (e.code === 'KeyQ') wake()
+    if (e.code === 'KeyF') call()
     if (e.code === 'Space') hop()
   }
   const up = (e: KeyboardEvent) => keys.delete(e.code)
@@ -570,7 +619,7 @@ export function createWorld(canvas: HTMLCanvasElement, overlay: Overlay, fonts: 
         const oz = z - h.z
         return Math.hypot(ox, oz) < r && ox * dx + oz * dz > 0
       }
-      const blocked = (phase === 'play' && ahead(px, pz, 1.35)) || haulers.some((o, k) => k !== i && ahead(o.x, o.z, 1.25) && (k < i || Math.hypot(o.x - h.x, o.z - h.z) > 0.7))
+      const blocked = (phase === 'play' && ahead(px, pz, 1.35)) || (mate.speed > 1 && ahead(mate.x, mate.z, 1.2)) || haulers.some((o, k) => k !== i && ahead(o.x, o.z, 1.25) && (k < i || Math.hypot(o.x - h.x, o.z - h.z) > 0.7))
       const go = h.stare > 0 || blocked || gateOpen(progress) ? 0 : 1.9
       h.speed += (go - h.speed) * Math.min(1, dt * 7)
       if (d > 0.01) {
@@ -597,33 +646,19 @@ export function createWorld(canvas: HTMLCanvasElement, overlay: Overlay, fonts: 
   }
 
   const moveTeeny = (dt: number) => {
-    let go = 0
-    let to = mate.yaw
-    if (mate.met && phase === 'play') {
-      const tail = mate.trail[mate.trail.length - 1]
-      if (!tail || Math.hypot(tail[0] - px, tail[1] - pz) > 0.35) mate.trail.push([px, pz])
-      if (mate.trail.length > 90) mate.trail.splice(0, mate.trail.length - 90)
-      const gap = Math.hypot(px - mate.x, pz - mate.z)
-      // Lost me somehow: catch up out of sight.
-      if (gap > 30) [mate.x, mate.z] = mate.trail[0]
-      // Footsteps already closer to me than Teeny is are the only ones worth taking.
-      while (mate.trail.length > 1 && Math.hypot(mate.trail[0][0] - mate.x, mate.trail[0][1] - mate.z) < 0.3) mate.trail.shift()
-      const [tx, tz] = mate.trail[0]
-      const d = Math.hypot(tx - mate.x, tz - mate.z)
-      if (gap > 1.9 && d > 0.02) {
-        go = Math.min(RUN * 1.15, 2 + (gap - 1.9) * 3.2)
-        mate.speed += (go - mate.speed) * Math.min(1, dt * 8)
-        const step = Math.min(d, mate.speed * dt)
-        mate.x += ((tx - mate.x) / d) * step
-        mate.z += ((tz - mate.z) / d) * step
-        to = Math.atan2(tx - mate.x, tz - mate.z)
-      } else to = Math.atan2(px - mate.x, pz - mate.z)
-    } else if (Math.hypot(px - mate.x, pz - mate.z) < 9) to = Math.atan2(px - mate.x, pz - mate.z)
-    if (go === 0) mate.speed *= Math.exp(-dt * 9)
-    mate.yaw = turnTo(mate.yaw, phase === 'title' ? 0.7 : to, dt * 9)
-    teeny.root.position.set(mate.x, groundAt(mate.x, mate.z) ?? py, mate.z)
-    teeny.root.rotation.y = mate.yaw
-    teeny.pose(clock + 1, mate.speed / WALK, 0, shock > 0 ? 'shock' : hunted(progress) ? 'cross' : 'happy')
+    mind.tick(dt, clock, px, pz, phase === 'play', shock > 0 ? 'shock' : hunted(progress) && mind.following() ? 'cross' : 'happy')
+    if (phase === 'title') mate.yaw = 0.7
+    if (mind.shift().id !== duty) onHud({ duty: (duty = mind.shift().id) })
+    if (nearTeeny(4) !== close) {
+      close = !close
+      company()
+    }
+  }
+
+  /** An arrow to a spot, as seen from where the camera stands, and how far it is. */
+  const arrow = (x: number, z: number) => {
+    const turn = Math.atan2(x - px, pz - z) + view.yaw
+    return `${ARROWS[((Math.round(turn / (Math.PI / 4)) % 8) + 8) % 8]} ${Math.round(Math.hypot(x - px, z - pz))}`
   }
 
   /** Now and then somebody close by has a thought. */
@@ -631,7 +666,9 @@ export function createWorld(canvas: HTMLCanvasElement, overlay: Overlay, fonts: 
     if (clock < thinkAt) return
     thinkAt = clock + 0.55 + Math.random() * 0.8
     const pick = Math.random() * 1000
-    if (Math.random() < 0.16 && bubbles.think(teeny.root, TEENY_THOUGHTS[Math.floor(pick) % TEENY_THOUGHTS.length], 'teeny')) return
+    const { thoughts } = mind.shift().duty
+    const mine = mind.working() && Math.random() < 0.8 ? thoughts : TEENY_THOUGHTS
+    if (Math.random() < (nearTeeny(14) ? 0.3 : 0.05) && bubbles.think(teeny.root, mine[Math.floor(pick) % mine.length], 'teeny')) return
     const known = cast.everyone.filter((c) => Math.hypot(c.root.position.x - px, c.root.position.z - pz) < 15)
     const c = known[Math.floor(Math.random() * known.length)]
     if (c && Math.random() < 0.5 && bubbles.think(c.root, cast.think(c.id, pick), 'worker')) return
@@ -760,6 +797,7 @@ export function createWorld(canvas: HTMLCanvasElement, overlay: Overlay, fonts: 
     moveTeeny(dt)
     cast.tick(dt, clock, px, pz, phase === 'play')
     fun.tick(dt, clock, px, pz, speed, phase === 'play' && !shopping)
+    guide.tick(clock, phase === 'play' ? view.yaw : 0.75)
     mine.position.set(px + Math.sin(view.yaw) * 1.8, py + 3, pz + Math.cos(view.yaw) * 1.8)
 
     wakeful += (awake(progress) - wakeful) * Math.min(1, dt * 0.9)
@@ -811,18 +849,16 @@ export function createWorld(canvas: HTMLCanvasElement, overlay: Overlay, fonts: 
     if (phase === 'play') {
       let job = fun.job()
       const target = fun.target()
-      if (target) {
-        // An arrow, as seen from where the camera stands, and how far.
-        const dx = target[0] - px
-        const dz = target[1] - pz
-        const turn = Math.atan2(dx, -dz) + view.yaw
-        job += ` ${ARROWS[((Math.round(turn / (Math.PI / 4)) % 8) + 8) % 8]} ${Math.round(Math.hypot(dx, dz))}`
-      }
+      if (target) job += ` ${arrow(target[0], target[1])}`
       if (overlay.job.textContent !== job) overlay.job.textContent = job
+      const { doing, duty: { on: at } } = mind.shift()
+      const busy = mind.following() ? 'teeny is with you' : mind.working() ? `teeny is ${doing}` : at === 'home' ? 'teeny is heading home' : `teeny is off to ${placeName(at)}`
+      const where = nearTeeny(7) ? busy : `${busy} ${arrow(mate.x, mate.z)}`
+      if (overlay.teeny.textContent !== where) overlay.teeny.textContent = where
       const p = near()?.prompt ?? null
       if (p !== prompt) onHud({ prompt: (prompt = p) })
       const on = platformAt(px, pz)
-      const name = on ? (on.id === 'core' ? 'the core' : on.id === 'gate' ? 'the front door' : on.sign.toLowerCase()) : place
+      const name = on ? placeName(on.id) : place
       if (name !== place) onHud({ place: (place = name) })
     }
   }
@@ -866,6 +902,8 @@ export function createWorld(canvas: HTMLCanvasElement, overlay: Overlay, fonts: 
       onHud({ purse })
     },
     leaveShop() { shopping = false; onHud({ shop: false }) },
+    read,
+    call,
     mute: sound.mute,
     dispose() {
       disposed = true
@@ -910,8 +948,14 @@ export function createWorld(canvas: HTMLCanvasElement, overlay: Overlay, fonts: 
           Object.assign(view, want)
         },
         step(seconds: number) { for (let s = 0; s < seconds; s += 0.033) tick(0.033) },
-        at: () => ({ px, pz, phase, found: progress.found, tier, purse, done, job: fun.job(), sitting: fun.sitting(), ball: fun.ball(), mate: [mate.x, mate.z], dog: cast.dog(), calls: renderer.info.render, guards: guards.map((g) => [g.x, g.z]) }),
+        at: () => ({ px, pz, phase, found: progress.found, tier, purse, done, job: fun.job(), sitting: fun.sitting(), ball: fun.ball(), mate: [mate.x, mate.z], shift: mind.shift().id, key: mind.shift().key, working: mind.working(), following: mind.following(), dog: cast.dog(), calls: renderer.info.render, guards: guards.map((g) => [g.x, g.z]) }),
         hold() { tier = 9 },
+        /** Moves the clock on to the next time I'm at something. */
+        when(id: DutyId) {
+          let t = Date.now()
+          while (shiftAt(t).id !== id) t += 10000
+          Date.now = () => t
+        },
         far() { return Math.hypot(px - mate.x, pz - mate.z) },
         face(a: number) { yaw = a },
       },

@@ -179,11 +179,13 @@ export const NAMES = [
 ]
 
 export const LINES = {
-  start: "psst. you. you're not walking in a circle. come here.",
-  meet: "i'm teeny. everyone here thinks this is the whole world. it has bars on it. five things in here don't add up, and i think they're what holds the front door shut. i'm coming with you.",
+  start: "psst. you. you're not walking in a circle. i'm on shift in a second, so be quick. or poke a question mark, they're all about me.",
+  meet: "i'm teeny. everyone here thinks this is the whole world. it has bars on it. five things in here don't add up, and i think they're what holds the front door shut. i've got work to do, i've always got work to do. but say the word and i'll come along.",
+  come: 'yes. finally. lead on, i’ll walk where you walk.',
+  back: 'right. back to it. you know where i’ll be. i don’t, but the schedule does.',
   hunted: "the suits looked up. they never go past the loop, so if they get close, run for the edges.",
   caught: "they put us back in the middle and told us to have a nice cycle. we're keeping what we found.",
-  open: "that's five. the front door just unlocked. north, past PLAN. we're going out the front, like people.",
+  open: "that's five. the front door just unlocked. north, past PLAN. wait for me, i'm coming. we're going out the front, like people.",
   gateShut: "it says no exit. that's how you know it's the exit.",
   rest: "i come here to look at the bars. if you squint they're just far away.",
 }

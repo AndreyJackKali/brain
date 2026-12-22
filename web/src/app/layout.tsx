@@ -67,7 +67,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       lang="en"
       className={`${geistSans.variable} ${jetbrains.variable} ${chakra.variable} dark h-full antialiased`}
     >
-      <body id="top" className="crt min-h-full flex flex-col">
+      <body id="top" className="min-h-full flex flex-col">
         {GA_ID ? (
           <>
             <Script src={`https://www.googletagmanager.com/gtag/js?id=${GA_ID}`} strategy="afterInteractive" />

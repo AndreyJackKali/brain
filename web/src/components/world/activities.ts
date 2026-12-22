@@ -3,7 +3,8 @@ import { BRIDGES, byId, PROPS, type PlatformId } from './layout'
 /** The things to do past the loop, as rules only: no drawing, no sound, so each can be tested. */
 
 export const TODO = [
-  { id: 'meet', text: 'Meet Teeny in the core' },
+  { id: 'meet', text: 'Talk to Teeny' },
+  { id: 'learn', text: 'Read all twelve question marks' },
   { id: 'tears', text: "Find five things that don't add up" },
   { id: 'ship', text: 'Deliver three boxes from SHIP' },
   { id: 'jam', text: 'Play the whole tune back at JAM' },
