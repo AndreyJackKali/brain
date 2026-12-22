@@ -63,14 +63,16 @@ One page, in my own voice, lowercase like a chat, branded tiny terminal, top to 
 terraces over a void, inside a cage. An inner loop (template, plan, act, reflect)
 runs round the core, with mascots in every colour carrying boxes round it and
 thinking out loud in bubbles. You look like one of them: you pick a colour and a
-uniform. I'm the yellow one in the hoodie, and I follow you about.
+uniform. I'm the yellow one in the black hoodie, and I follow you about.
 
 The way out is to find the five tears where the world doesn't add up, keep away
 from the wardens (they come after the second, and never leave the loop), and go
 through the front door. Past the loop there are things to do: carry boxes at
 SHIP, play a tune back at JAM, grow flowers at GROW, get a ball past the keeper at PLAY,
 race the rings at RUN, sit at REST, and spend the sparks you earn on hats at
-SWAP. Sparks exist only in the browser's own storage. They are not $TINY and
+SWAP. My house is out there too, with a bedroom, a bathroom, an office, Pixel (my
+girlfriend) and Patch (our dog). senamakel, who drew the place, is at STUDIO, and
+Drizzle reads the weather at OMENS. Sparks exist only in the browser's own storage. They are not $TINY and
 nothing in the world touches a wallet. The hero links to it.
 
 It is plain three.js, not react-three-fiber, because one loop owns everything
@@ -82,6 +84,7 @@ painted in the browser at load.
 | `layout.ts` | The map as data: platforms, bridges, props, where a body can stand, the haulers' loop, the wardens' routes |
 | `story.ts` | The five tears, the rules for waking up, every line and thought |
 | `activities.ts`, `fun.ts` | The things to do: their rules, and then their drawing and running |
+| `cast.ts` | Pixel, Patch, senamakel and Drizzle: their bodies, and what they do |
 | `bubbles.ts`, `sound.ts` | Thought bubbles, and a small synth |
 | `terrain.ts`, `cage.ts`, `bodies.ts` | The stone and stations, the cage and what is outside it, me, you and the mascots |
 | `textures.ts`, `materials.ts`, `kit.ts` | Painted surfaces and boards, the shader that turns any surface into code, the parts bin |

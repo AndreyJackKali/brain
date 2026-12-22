@@ -20,12 +20,10 @@ export function createBubbles(box: HTMLElement, camera: THREE.PerspectiveCamera,
 
   const place = (o: THREE.Object3D, w: number, h: number) => {
     v.copy(o.position)
-    v.y += HEAD
+    v.y += (o.userData.head as number | undefined) ?? HEAD
     v.project(camera)
     if (v.z > 1 || Math.abs(v.x) > 0.9 || v.y > 0.8 || v.y < -0.7) return null
-    const at = { x: (v.x * 0.5 + 0.5) * w, y: (0.5 - v.y * 0.5) * h }
-    // The map has the top left corner to itself.
-    return at.x < (w < 640 ? 150 : 290) && at.y < (w < 640 ? 210 : 350) ? null : at
+    return { x: (v.x * 0.5 + 0.5) * w, y: (0.5 - v.y * 0.5) * h }
   }
   const drop = (s: Slot) => {
     s.head = null

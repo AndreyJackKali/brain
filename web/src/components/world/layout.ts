@@ -9,7 +9,7 @@
 
 export type PlatformId =
   | 'core' | 'template' | 'memory' | 'plan' | 'dock' | 'act' | 'pods' | 'reflect' | 'warden' | 'gate'
-  | 'play' | 'swap' | 'grow' | 'run' | 'jam' | 'ship' | 'nap'
+  | 'play' | 'swap' | 'grow' | 'run' | 'jam' | 'ship' | 'nap' | 'home' | 'studio' | 'omen'
 
 export interface Platform {
   id: PlatformId
@@ -42,6 +42,9 @@ export const PLATFORMS: Platform[] = [
   { id: 'jam', sign: 'JAM', x: 0, z: 52, y: -1, w: 16, d: 16, color: '#7a7dff', walls: true },
   { id: 'ship', sign: 'SHIP', x: 26, z: 52, y: 0, w: 13, d: 13, color: '#ffc04a', walls: true },
   { id: 'nap', sign: 'REST', x: -26, z: 52, y: 0, w: 13, d: 13, color: '#ff8a4a', walls: true },
+  { id: 'home', sign: "TEENY'S HOUSE", x: -52, z: 26, y: 0, w: 22, d: 22, color: '#ffb45a', walls: true },
+  { id: 'studio', sign: 'STUDIO', x: 52, z: 26, y: 0, w: 14, d: 14, color: '#5ad1c0', walls: true },
+  { id: 'omen', sign: 'OMENS', x: 52, z: 52, y: 1, w: 13, d: 13, color: '#c07aff', walls: true },
 ]
 
 export const byId = Object.fromEntries(PLATFORMS.map((p) => [p.id, p])) as Record<PlatformId, Platform>
@@ -56,6 +59,8 @@ export const LINKS: [PlatformId, PlatformId][] = [
   ['act', 'play'], ['dock', 'swap'], ['swap', 'play'],
   ['template', 'grow'], ['memory', 'run'], ['run', 'grow'],
   ['reflect', 'jam'], ['pods', 'ship'], ['jam', 'ship'], ['warden', 'nap'], ['nap', 'jam'],
+  ['grow', 'home'], ['warden', 'home'],
+  ['pods', 'studio'], ['play', 'studio'], ['studio', 'omen'], ['ship', 'omen'],
 ]
 
 /** Where the wardens go. Past the loop they lose interest. */
@@ -142,12 +147,15 @@ export function route(from: PlatformId, to: PlatformId): PlatformId[] {
 }
 
 export type PropKind = 'desk' | 'crates' | 'shelf' | 'plant' | 'rack' | 'pod' | 'lantern' | 'charger' | 'table' | 'barrel'
+  | 'bed' | 'nightstand' | 'rail' | 'basket' | 'bowl' | 'sofa' | 'tub' | 'toilet' | 'sink' | 'workdesk' | 'drafting' | 'model' | 'basin' | 'cushion'
   | 'stall' | 'plot' | 'goal' | 'bench' | 'fire' | 'tree' | 'speaker' | 'post'
 
 /** Footprints, width by depth, before turning. */
 export const FOOTPRINT: Record<PropKind, [number, number]> = {
   desk: [2.6, 1.2], crates: [2, 1.8], shelf: [2.4, 0.8], plant: [0.8, 0.8], rack: [1.1, 1],
   pod: [1.7, 1.7], lantern: [0.5, 0.5], charger: [1.4, 1.2], table: [2.4, 1.4], barrel: [0.9, 0.9],
+  bed: [2.8, 3.7], nightstand: [0.9, 0.9], rail: [2.8, 0.9], basket: [1.7, 1.5], bowl: [0.6, 0.6], sofa: [3.6, 1.3],
+  tub: [3.4, 1.7], toilet: [1, 1.3], sink: [1.4, 0.8], workdesk: [3.8, 1.4], drafting: [2.6, 1.6], model: [3, 3], basin: [2.2, 2.2], cushion: [1.1, 1.1],
   stall: [4, 1.6], plot: [1.9, 1.9], goal: [0.6, 5.4], bench: [2.2, 0.8], fire: [1.5, 1.5], tree: [1.2, 1.2], speaker: [1.3, 1.1], post: [0.7, 0.7],
 }
 
@@ -226,8 +234,8 @@ export const PROPS: Prop[] = [
   { on: 'grow', kind: 'plot', x: 4.4, z: -4.4 },
   { on: 'grow', kind: 'plot', x: -4.6, z: 0.2 },
   { on: 'grow', kind: 'plot', x: -4.6, z: 4.8 },
-  { on: 'grow', kind: 'plot', x: 0, z: 4.8 },
-  { on: 'grow', kind: 'plot', x: 4.6, z: 4.8 },
+  { on: 'grow', kind: 'plot', x: 2.7, z: 4.8 },
+  { on: 'grow', kind: 'plot', x: 4.9, z: 4.8 },
   { on: 'grow', kind: 'tree', x: 7, z: -6.6 },
   { on: 'grow', kind: 'tree', x: -7, z: 7 },
   { on: 'grow', kind: 'tree', x: 7, z: 7 },
@@ -251,7 +259,50 @@ export const PROPS: Prop[] = [
   { on: 'nap', kind: 'tree', x: 5.2, z: 5.2 },
   { on: 'nap', kind: 'tree', x: -5.2, z: -4.8 },
   { on: 'nap', kind: 'barrel', x: 5.4, z: -4.8 },
+  { on: 'home', kind: 'bed', x: -8.2, z: -8.1 },
+  { on: 'home', kind: 'nightstand', x: -5.9, z: -9.5 },
+  { on: 'home', kind: 'rail', x: -9.5, z: -2.9, turn: 1 },
+  { on: 'home', kind: 'workdesk', x: 6.9, z: -9.2 },
+  { on: 'home', kind: 'shelf', x: 10.4, z: -6.4, turn: 3 },
+  { on: 'home', kind: 'rack', x: 4.1, z: -9.5 },
+  { on: 'home', kind: 'tub', x: -9.2, z: 4.2, turn: 1 },
+  { on: 'home', kind: 'toilet', x: -9.3, z: 8, turn: 1 },
+  { on: 'home', kind: 'sink', x: -5.8, z: 1.6 },
+  { on: 'home', kind: 'sofa', x: -2.1, z: 8.6, turn: 1 },
+  { on: 'home', kind: 'table', x: 1.2, z: 8.6, turn: 1 },
+  { on: 'home', kind: 'basket', x: 7.4, z: 8.4 },
+  { on: 'home', kind: 'bowl', x: 9.6, z: 6.4 },
+  { on: 'home', kind: 'plant', x: 10.3, z: 3.4 },
+  { on: 'home', kind: 'lantern', x: 10.3, z: 10.2 },
+  { on: 'studio', kind: 'drafting', x: 3.8, z: -4.6 },
+  { on: 'studio', kind: 'model', x: 3.8, z: 3.9 },
+  { on: 'studio', kind: 'shelf', x: -4.4, z: -5.6 },
+  { on: 'studio', kind: 'crates', x: -5, z: 5 },
+  { on: 'studio', kind: 'lantern', x: 6.4, z: -2.4 },
+  { on: 'omen', kind: 'basin', x: 2.9, z: 2.9 },
+  { on: 'omen', kind: 'cushion', x: 0.4, z: 4.4 },
+  { on: 'omen', kind: 'cushion', x: 4.8, z: 0.4 },
+  { on: 'omen', kind: 'tree', x: 5.3, z: 5.3 },
+  { on: 'omen', kind: 'tree', x: 5.2, z: -4.8 },
+  { on: 'omen', kind: 'lantern', x: -5.4, z: -3.4 },
 ]
+
+/** Walls inside a house: a tall one shuts a way through, a low one lets you see into the next room. */
+export const PARTITIONS: { on: PlatformId; x: number; z: number; w: number; d: number; rows: number }[] = [
+  { on: 'home', x: -10.55, z: 0, w: 0.9, d: 5, rows: 8 },
+  // The bedroom, over the bathroom.
+  { on: 'home', x: -2.8, z: -7.9, w: 0.6, d: 4.4, rows: 3 },
+  { on: 'home', x: -6.8, z: 0.6, w: 6.6, d: 0.6, rows: 3 },
+  // The bathroom, from the front room.
+  { on: 'home', x: -3.3, z: 1.6, w: 0.6, d: 2.6, rows: 3 },
+  { on: 'home', x: -3.3, z: 8.6, w: 0.6, d: 4, rows: 3 },
+  // The office.
+  { on: 'home', x: 2.8, z: -8.2, w: 0.6, d: 3.8, rows: 3 },
+  { on: 'home', x: 8.4, z: -3, w: 4.6, d: 0.6, rows: 3 },
+]
+
+/** What a foot goes into, not round. */
+const SOFT: PropKind[] = ['basket', 'bowl', 'cushion']
 
 export const SHAFT_RADIUS = 3.1
 
@@ -261,7 +312,8 @@ const WALL = 0.9
 
 /** Everything solid, as boxes on the floor plan. */
 export const BLOCKS: Block[] = [
-  ...PROPS.map((p) => {
+  ...PARTITIONS.map((p) => ({ x: byId[p.on].x + p.x, z: byId[p.on].z + p.z, hw: p.w / 2, hd: p.d / 2 })),
+  ...PROPS.filter((p) => !SOFT.includes(p.kind)).map((p) => {
     const [w, d] = FOOTPRINT[p.kind]
     const turned = (p.turn ?? 0) % 2 === 1
     return { x: byId[p.on].x + p.x, z: byId[p.on].z + p.z, hw: (turned ? d : w) / 2, hd: (turned ? w : d) / 2 }

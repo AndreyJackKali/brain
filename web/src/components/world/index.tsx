@@ -9,7 +9,6 @@ import { cn } from '@/lib/utils'
 import { FIRST_HUD, type Hud, type World } from './game'
 import { HATS, readPurse, TODO } from './activities'
 import { FIRST_LOOK, readLook, SKINS, SUITS, type Look } from './bodies'
-import { BRIDGES, PLATFORMS } from './layout'
 import { NEEDED } from './story'
 
 const LOOK_KEY = 'teeny-world-look'
@@ -25,9 +24,6 @@ export function WorldStage() {
   const world = useRef<World | null>(null)
   const bubbles = useRef<HTMLDivElement>(null)
   const job = useRef<HTMLParagraphElement>(null)
-  const you = useRef<SVGGElement>(null)
-  const teeny = useRef<SVGGElement>(null)
-  const target = useRef<SVGGElement>(null)
   const [look, setLook] = useState<Look>(FIRST_LOOK)
   const [listed, setListed] = useState(false)
   const [quiet, setQuiet] = useState(false)
@@ -53,8 +49,8 @@ export function WorldStage() {
         await Promise.allSettled([document.fonts.load(`700 64px ${fonts.display}`), document.fonts.load(`600 64px ${fonts.mono}`)])
         if (gone || !canvas.current) return
         const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-        if (!bubbles.current || !job.current || !you.current || !teeny.current || !target.current) return
-        const overlay = { bubbles: bubbles.current, job: job.current, you: you.current, teeny: teeny.current, target: target.current }
+        if (!bubbles.current || !job.current) return
+        const overlay = { bubbles: bubbles.current, job: job.current }
         const saved = { look: readLook(load(LOOK_KEY)), purse: readPurse(load(PURSE_KEY)) }
         setLook(saved.look)
         world.current = createWorld(canvas.current, overlay, fonts, still, saved, (change) => {
@@ -105,7 +101,7 @@ export function WorldStage() {
       <canvas
         ref={canvas}
         className={cn('absolute inset-0 size-full touch-none transition-opacity duration-1000', state === 'ready' ? 'opacity-100' : 'opacity-0', playing && 'cursor-grab active:cursor-grabbing')}
-        aria-label="A 3D world of dark stone terraces inside a cage, where small round workers in every colour carry boxes in a loop. You walk around it as one of them, with Teeny, a yellow one in a green hoodie, following you."
+        aria-label="A 3D world of dark stone terraces inside a cage, where small round workers in every colour carry boxes in a loop. You walk around it as one of them, with Teeny, a yellow one in a black hoodie, following you."
       />
       {hud.caught > 0 && <div key={hud.caught} className="world-flash pointer-events-none absolute inset-0 bg-white" />}
 
@@ -156,22 +152,7 @@ export function WorldStage() {
       {/* The game writes to these itself, so they stay mounted. */}
       <div ref={bubbles} className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden />
       <div className={cn('pointer-events-none absolute top-4 left-4 sm:top-6 sm:left-6', !playing && 'invisible')}>
-        <svg viewBox="-64 -58 128 122" className="w-32 rounded-lg bg-black/65 p-1.5 sm:w-64" role="img" aria-label="Map">
-          {BRIDGES.map((b) => {
-            const [x1, z1, x2, z2] = b.axis === 'x' ? [b.from, b.at, b.to, b.at] : [b.at, b.from, b.at, b.to]
-            return <line key={`${b.a}-${b.b}`} x1={x1} y1={z1} x2={x2} y2={z2} stroke="#7a7486" strokeWidth={3} />
-          })}
-          {PLATFORMS.map((p) => (
-            <g key={p.id}>
-              <rect x={p.x - p.w / 2} y={p.z - p.d / 2} width={p.w} height={p.d} rx={2} fill={p.color} fillOpacity={0.42} stroke={p.color} strokeWidth={0.8} />
-              <text x={p.x} y={p.z + 1.6} textAnchor="middle" fontSize={4.5} fontWeight={600} stroke="#000" strokeOpacity={0.7} strokeWidth={1.4} paintOrder="stroke" fill="#fff" className="hidden sm:block">{p.id === 'gate' ? 'DOOR' : p.id === 'template' ? 'TEMPL.' : p.id === 'warden' ? 'WARDEN' : p.sign}</text>
-            </g>
-          ))}
-          <g ref={target} style={{ display: 'none' }}><circle r={4.4} fill="none" stroke="#ffd23d" strokeWidth={1.8} /></g>
-          <g ref={teeny}><circle r={2.4} fill="#ffc800" stroke="#000" strokeWidth={0.8} /></g>
-          <g ref={you}><path d="M0 5 L3.6 -3.4 L0 -1.6 L-3.6 -3.4 Z" fill="#fff" stroke="#000" strokeWidth={0.9} /></g>
-        </svg>
-        {hud.place && <p className="mt-2 font-heading text-lg leading-none font-semibold drop-shadow-[0_1px_6px_#000]">{hud.place}</p>}
+        {hud.place && <p className="font-heading text-lg leading-none font-semibold drop-shadow-[0_1px_6px_#000]">{hud.place}</p>}
         <p ref={job} className="mt-2 w-fit rounded-md bg-black/70 px-2.5 py-1 font-mono text-sm text-[#ffd98a] tabular-nums empty:hidden" />
       </div>
 
@@ -193,7 +174,7 @@ export function WorldStage() {
               <button type="button" aria-expanded={listed} onClick={() => setListed(!listed)} className={CHIP}>To do {hud.done.length}/{TODO.length}</button>
             </div>
             {listed && (
-              <ul className="space-y-1.5 rounded-lg bg-black/80 px-4 py-3 text-sm">
+              <ul className="pointer-events-auto max-h-[55vh] space-y-1.5 overflow-y-auto rounded-lg bg-black/80 px-4 py-3 text-sm">
                 {TODO.map((t) => {
                   const ticked = hud.done.includes(t.id)
                   return (

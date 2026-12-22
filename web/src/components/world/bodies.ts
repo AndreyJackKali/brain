@@ -80,6 +80,8 @@ function mouth(b: Batch, material: 'gloss', size = 1) {
 
 export interface Teeny {
   root: THREE.Group
+  /** Everything that leans and bounces. A bow goes on this. */
+  trunk: THREE.Group
   /** speed 0 to 1 is standing to running. */
   pose(time: number, speed: number, air: number, mood: 'happy' | 'cross' | 'shock'): void
 }
@@ -89,8 +91,11 @@ const paint = (geometry: THREE.BufferGeometry, color: string) => new Batch().add
 /** Shrink-wrapped once and shared with the spares. */
 let teenyShape: THREE.BufferGeometry | undefined
 
-const HOODIE = '#1c9a55'
-const HOODIE_DARK = '#137040'
+/** What a hoodie is made of, and the word on it. */
+export interface Hoodie { font: string; word: string; cloth: string; trim: string; ink: string }
+
+/** Mine. There are four more the same at home. */
+export const blackHoodie = (font: string): Hoodie => ({ font, word: 'EXIT', cloth: '#17181d', trim: '#2c2e37', ink: '#ffffff' })
 
 /** How far out from the middle something lies on the body, at a height and an angle from the front. */
 function reach(y: number, angle: number, gap: number) {
@@ -118,7 +123,7 @@ function drape(low: (a: number) => number, high: (a: number) => number, from: nu
 }
 
 /** A hoodie, hood down. Cut to leave the face alone and show some seat. */
-function hoodie(b: Batch) {
+function hoodie(b: Batch, { cloth: HOODIE, trim: HOODIE_DARK }: Hoodie) {
   const hem = () => 0.36
   // Low under the chin, up at the back of the neck.
   const neck = (a: number) => 0.87 - Math.cos(a) * 0.07
@@ -155,7 +160,7 @@ function hoodie(b: Batch) {
 }
 
 /** The word on my chest. */
-function print(font: string) {
+function print({ font, word, ink }: Hoodie) {
   const canvas = document.createElement('canvas')
   canvas.width = 256
   canvas.height = 96
@@ -163,16 +168,16 @@ function print(font: string) {
   g.font = `700 88px ${font}`
   g.textAlign = 'center'
   g.textBaseline = 'middle'
-  g.fillStyle = '#fff'
-  g.fillText('EXIT', 128, 52)
+  g.fillStyle = ink
+  g.fillText(word, 128, 52, 250)
   const map = new THREE.CanvasTexture(canvas)
   map.colorSpace = THREE.SRGBColorSpace
   map.anisotropy = 8
   return new THREE.Mesh(drape(() => 0.58, () => 0.7, -0.31, 0.31, 0.045, 20, 4), new THREE.MeshStandardMaterial({ map, transparent: true, roughness: 0.8, polygonOffset: true, polygonOffsetFactor: -2 }))
 }
 
-/** `font` is for the hoodie. Without one there is no hoodie: that is a spare. */
-export function buildTeeny(materials: Materials, tint = YELLOW, font?: string): Teeny {
+/** Without a hoodie, it's a spare. */
+export function buildTeeny(materials: Materials, tint = YELLOW, wears?: Hoodie): Teeny {
   const root = new THREE.Group()
   const trunk = new THREE.Group()
   root.add(trunk)
@@ -185,10 +190,10 @@ export function buildTeeny(materials: Materials, tint = YELLOW, font?: string): 
   teenyShape ??= wrap(body, [0, 0.66, 0])
   put(trunk, paint(teenyShape, tint), materials.skin)
   const ball = put(trunk, paint(new THREE.SphereGeometry(0.25, 36, 26), tint), materials.skin)
-  if (font) {
+  if (wears) {
     const top = new Batch()
-    hoodie(top)
-    trunk.add(top.build(materials), print(font))
+    hoodie(top, wears)
+    trunk.add(top.build(materials), print(wears))
   }
 
   const place = (object: THREE.Object3D, x: number, y: number, lift = 0) => {
@@ -223,7 +228,7 @@ export function buildTeeny(materials: Materials, tint = YELLOW, font?: string): 
 
   const arms = [-1, 1].map((s) => {
     const shoulder = new THREE.Group()
-    shoulder.position.set(s * (font ? 0.54 : 0.47), font ? 0.8 : 0.86, font ? 0.05 : 0)
+    shoulder.position.set(s * (wears ? 0.54 : 0.47), wears ? 0.8 : 0.86, wears ? 0.05 : 0)
     const arm = new THREE.CapsuleGeometry(0.125, 0.3, 10, 20)
     const p = arm.getAttribute('position')
     // Heavier at the hand.
@@ -235,12 +240,12 @@ export function buildTeeny(materials: Materials, tint = YELLOW, font?: string): 
     arm.computeVertexNormals()
     arm.translate(0, -0.2, 0)
     put(shoulder, paint(arm, tint), materials.skin)
-    if (font) {
+    if (wears) {
       // A sleeve over all but the hand, with a cuff.
       const sleeve = arm.clone().scale(1.24, 0.8, 1.24)
       shoulder.add(new Batch()
-        .add('cloth', sleeve, HOODIE, 0, 0.02, 0)
-        .add('cloth', new THREE.TorusGeometry(0.155, 0.042, 8, 22), HOODIE_DARK, 0, -0.31, 0, Math.PI / 2)
+        .add('cloth', sleeve, wears.cloth, 0, 0.02, 0)
+        .add('cloth', new THREE.TorusGeometry(0.155, 0.042, 8, 22), wears.trim, 0, -0.31, 0, Math.PI / 2)
         .build(materials))
     }
     trunk.add(shoulder)
@@ -248,7 +253,7 @@ export function buildTeeny(materials: Materials, tint = YELLOW, font?: string): 
   })
 
   return {
-    root,
+    root, trunk,
     pose(time, speed, air, mood) {
       const step = time * 11
       const go = Math.min(1, speed)
@@ -263,7 +268,7 @@ export function buildTeeny(materials: Materials, tint = YELLOW, font?: string): 
       floatBlob(ball, 1.86, time, go, air)
       arms.forEach((arm, i) => {
         const s = i ? 1 : -1
-        arm.rotation.z = s * ((font ? 0.5 : 0.3) + air * 1.3 + go * 0.28)
+        arm.rotation.z = s * ((wears ? 0.5 : 0.3) + air * 1.3 + go * 0.28)
         arm.rotation.x = Math.sin(step) * 0.9 * go * s
       })
       const blink = time % 3.7 > 3.58 ? 0.08 : 1

@@ -12,6 +12,10 @@ export const TODO = [
   { id: 'run', text: 'Beat 40 seconds at RUN' },
   { id: 'rest', text: 'Sit by the fire at REST' },
   { id: 'hat', text: 'Buy a hat at SWAP' },
+  { id: 'home', text: "See the inside of Teeny's house" },
+  { id: 'pat', text: 'Pat the dog' },
+  { id: 'studio', text: 'Meet whoever drew all this' },
+  { id: 'omen', text: 'Have your weather read at OMENS' },
   { id: 'door', text: 'Leave by the front door' },
 ] as const
 

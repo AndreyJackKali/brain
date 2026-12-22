@@ -200,7 +200,7 @@ export function createFun({ scene, materials, hero, sound, say, award, done, wit
     ball: () => ({ ...ball, restart }),
     sitting: () => sitting,
     stand() { sitting = false },
-    /** Where the map should point, if anywhere. */
+    /** Where the job is, if there is one. */
     target: (): [number, number] | null => (running >= 0 ? RINGS[running] : drop ? [drop.x, drop.z] : null),
     /** One line on what is going on, or nothing. */
     job(): string {

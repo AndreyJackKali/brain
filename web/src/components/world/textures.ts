@@ -240,6 +240,41 @@ export const writing = (lines: [string, string][], f: Fonts, back = '#071512') =
     })
   }
 
+/** The window over my bed. It's a poster of one. */
+export function windowBoard(f: Fonts): Board {
+  return board(1024, 620, (g, w, h) => {
+    const sky = g.createLinearGradient(0, 0, 0, h)
+    sky.addColorStop(0, '#3f9be8')
+    sky.addColorStop(0.7, '#bfe6ff')
+    g.fillStyle = sky
+    g.fillRect(0, 0, w, h)
+    g.fillStyle = '#ffd84a'
+    g.beginPath(); g.arc(790, 150, 70, 0, 7); g.fill()
+    g.fillStyle = '#ffffff'
+    for (const [x, y, s] of [[230, 170, 1], [560, 110, 0.7], [650, 290, 0.8]]) {
+      for (const [dx, dy, r] of [[-70, 10, 42], [0, -14, 58], [72, 8, 44], [0, 22, 46]]) { g.beginPath(); g.arc(x + dx * s, y + dy * s, r * s, 0, 7); g.fill() }
+    }
+    g.fillStyle = '#5fae4a'
+    g.beginPath(); g.ellipse(260, h + 60, 520, 230, 0, 0, 7); g.fill()
+    g.fillStyle = '#7cc75c'
+    g.beginPath(); g.ellipse(860, h + 90, 480, 220, 0, 0, 7); g.fill()
+    g.fillStyle = '#f7f1e4'
+    g.fillRect(w / 2 - 12, 0, 24, h)
+    g.fillRect(0, h / 2 - 12, w, 24)
+    // The corner that gives it away.
+    g.fillStyle = '#d8ccb4'
+    g.beginPath(); g.moveTo(w, h); g.lineTo(w - 150, h); g.lineTo(w, h - 130); g.fill()
+    g.save()
+    g.translate(w - 74, h - 22)
+    g.rotate(-0.71)
+    g.font = `600 24px ${f.mono}`
+    g.fillStyle = '#5a4a36'
+    g.textAlign = 'center'
+    g.fillText('poster', 14, 0)
+    g.restore()
+  })
+}
+
 /** The blueprint: me, front view, with my parts listed. */
 export function blueprintBoard(f: Fonts): Board {
   return board(1024, 704, (g, w, h) => {

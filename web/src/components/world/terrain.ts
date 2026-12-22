@@ -1,10 +1,10 @@
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { Batch, Blocks, chamfer } from './kit'
-import { BRIDGES, BRIDGE_WIDTH, byId, PLATFORMS, PROPS, SHAFT_RADIUS, type Platform, type PlatformId, type PropKind } from './layout'
+import { BRIDGES, BRIDGE_WIDTH, byId, PARTITIONS, PLATFORMS, PROPS, SHAFT_RADIUS, type Platform, type PlatformId, type PropKind } from './layout'
 import { flowMaterial, type Materials, type Shared } from './materials'
 import {
-  blueprintBoard, planBoard, ringBoard, seeded, signBoard, textBoard, writing, type Board, type Fonts,
+  blueprintBoard, planBoard, ringBoard, seeded, signBoard, textBoard, windowBoard, writing, type Board, type Fonts,
 } from './textures'
 
 /** The built world: stone laid block by block, conduits, stations and their furniture. */
@@ -113,6 +113,20 @@ function masonry(materials: Materials, conduits: [number, number, number][][]) {
         const [px, pz] = [p.x + sx * (p.w / 2 - 0.7), p.z + sz * (p.d / 2 - 0.7)]
         for (let k = 0; k < 3; k++) bricks.add(px, p.y + 0.3 + k * 0.6, pz, 1.1 - k * 0.1, 0.58, 1.1 - k * 0.1, pick(k > 1 ? TRIM : WALL))
       }
+    }
+  }
+
+  for (const w of PARTITIONS) {
+    lot()
+    const on = byId[w.on]
+    const [x, z] = [on.x + w.x, on.z + w.z]
+    for (let row = 0; row < w.rows; row++) {
+      const crown = row === w.rows - 1
+      const put = (dx: number, dz: number, len: number) => w.w > w.d
+        ? bricks.add(x + dx, on.y + 0.27 + row * 0.54, z, len - 0.03, 0.51, w.d + (crown ? 0.14 : 0), pick(crown ? TRIM : WALL))
+        : bricks.add(x, on.y + 0.27 + row * 0.54, z + dz, w.w + (crown ? 0.14 : 0), 0.51, len - 0.03, pick(crown ? TRIM : WALL))
+      const long = Math.max(w.w, w.d)
+      course(-long / 2, long / 2, 0.6, 1.4, (s, len) => put(s, s, len))
     }
   }
 
@@ -434,6 +448,125 @@ const MAKE: Record<PropKind, (b: Batch, random: () => number, color: string) => 
     b.box('metal', '#5a5f6b', 0.66, 0.12, 0.5, 0, 1.28, 0.04, 0, 0.4)
     b.add('glow', cylinder(0.17, 0.17, 0.12, 18), color, 0, 1.38, 0.06, 0.4, 0, 0, 1.3)
   },
+  bed(b) {
+    b.box('wood', DARK_WOOD, 2.8, 1.5, 0.22, 0, 0.8, -1.72).box('wood', DARK_WOOD, 2.8, 0.7, 0.2, 0, 0.4, 1.72)
+    b.box('wood', WOOD, 2.6, 0.34, 3.3, 0, 0.32, 0)
+    b.add('cloth', chamfer(2.45, 0.36, 3.2, 0.14), '#f4ecd8', 0, 0.64, 0)
+    b.add('cloth', chamfer(2.66, 0.3, 2.1, 0.13), '#e8b21c', 0, 0.78, 0.55).add('cloth', chamfer(2.7, 0.2, 0.42, 0.09), '#fff3c8', 0, 0.88, -0.42)
+    for (const s of [-1, 1]) b.add('cloth', new THREE.SphereGeometry(0.5, 18, 12).scale(1.08, 0.36, 0.62), s < 0 ? '#ffffff' : '#ffc4d8', s * 0.6, 0.94, -1.12)
+  },
+  nightstand(b) {
+    b.box('wood', WOOD, 0.86, 0.72, 0.8, 0, 0.36, 0).box('wood', DARK_WOOD, 0.62, 0.22, 0.05, 0, 0.42, 0.41)
+    b.add('metal', cylinder(0.05, 0.13, 0.36, 10), '#8b93a5', 0.05, 0.9, 0)
+    b.add('glow', cylinder(0.15, 0.27, 0.32, 16), '#ffcf86', 0.05, 1.2, 0, 0, 0, 0, 1.1)
+  },
+  rail(b) {
+    for (const x of [-1.25, 1.25]) b.box('metal', '#5a5f6b', 0.08, 1.95, 0.08, x, 0.98, 0).box('metal', '#5a5f6b', 0.1, 0.08, 0.86, x, 0.05, 0)
+    b.box('metal', '#8b93a5', 2.6, 0.07, 0.07, 0, 1.92, 0)
+    // Four of the same hoodie.
+    for (let i = 0; i < 4; i++) {
+      const x = -0.84 + i * 0.56
+      b.add('metal', new THREE.TorusGeometry(0.07, 0.015, 6, 12), '#cfd3e6', x, 1.9, 0, 0, Math.PI / 2)
+      b.add('cloth', chamfer(0.3, 0.86, 0.74, 0.12), '#17181d', x, 1.32, 0)
+      b.add('cloth', chamfer(0.33, 0.12, 0.78, 0.05), '#2c2e37', x, 0.92, 0)
+      b.add('cloth', new THREE.SphereGeometry(0.2, 14, 10).scale(0.75, 0.8, 1.2), '#1d1f25', x, 1.74, -0.04)
+      for (const s of [-1, 1]) b.add('cloth', new THREE.CapsuleGeometry(0.1, 0.5, 6, 12), '#17181d', x, 1.26, s * 0.42, s * -0.16)
+    }
+  },
+  basket(b) {
+    b.add('cloth', new THREE.TorusGeometry(0.62, 0.2, 12, 30).scale(1.12, 1, 1), '#3d6fb0', 0, 0.2, 0, Math.PI / 2)
+    b.add('cloth', new THREE.SphereGeometry(0.62, 20, 10).scale(1.1, 0.22, 1), '#f3e2c0', 0, 0.12, 0)
+    b.add('gloss', new THREE.SphereGeometry(0.12, 14, 10), '#c6e82e', 1.05, 0.14, 0.75)
+  },
+  bowl(b) {
+    b.add('gloss', cylinder(0.22, 0.3, 0.17, 18), '#e23b4e', 0, 0.09, 0).add('stone', cylinder(0.18, 0.18, 0.05, 14), '#7a4a2a', 0, 0.17, 0)
+  },
+  sofa(b) {
+    const c = '#8c4a5e'
+    b.add('cloth', chamfer(3.6, 0.44, 1.3, 0.12), c, 0, 0.36, 0).add('cloth', chamfer(3.5, 0.86, 0.4, 0.16), c, 0, 0.88, -0.45, -0.1)
+    for (const s of [-1, 1]) {
+      b.add('cloth', chamfer(0.42, 0.62, 1.3, 0.16), c, s * 1.6, 0.6, 0)
+      b.add('cloth', chamfer(1.36, 0.24, 0.9, 0.1), '#a35a70', s * 0.69, 0.66, 0.12)
+    }
+    b.add('cloth', chamfer(0.56, 0.52, 0.2, 0.09), '#ffd23d', -1.02, 0.98, -0.08, -0.35, 0, 0.12).add('cloth', chamfer(0.5, 0.48, 0.2, 0.09), '#5ad1c0', 1.02, 0.96, -0.08, -0.35, 0, -0.16)
+  },
+  tub(b) {
+    for (const s of [-1, 1]) b.add('gloss', chamfer(3.3, 0.86, 0.2, 0.09), '#f1f3f6', 0, 0.55, s * 0.72).add('gloss', chamfer(0.2, 0.86, 1.5, 0.09), '#f1f3f6', s * 1.56, 0.55, 0)
+    b.box('gloss', '#e3e7ee', 3.1, 0.2, 1.4, 0, 0.25, 0)
+    for (const x of [-1.3, 1.3]) for (const z of [-0.55, 0.55]) b.add('metal', new THREE.SphereGeometry(0.13, 10, 8), '#e0a91a', x, 0.1, z)
+    b.box('gloss', '#7fd0ee', 2.95, 0.05, 1.28, 0, 0.76, 0)
+    for (let i = 0; i < 12; i++) b.add('gloss', new THREE.SphereGeometry(0.11 + (i % 4) * 0.04, 12, 8), '#ffffff', -1.25 + (i % 6) * 0.2, 0.82, -0.4 + ((i * 7) % 5) * 0.2)
+    b.add('metal', cylinder(0.05, 0.05, 0.5, 8), '#cfd3e6', 1.5, 1.15, 0).add('metal', cylinder(0.045, 0.045, 0.32, 8), '#cfd3e6', 1.36, 1.38, 0, 0, 0, Math.PI / 2)
+    // The manager.
+    b.add('gloss', new THREE.SphereGeometry(0.17, 16, 12).scale(1.2, 0.85, 1), '#ffd21a', 0.5, 0.88, 0.1).add('gloss', new THREE.SphereGeometry(0.115, 14, 10), '#ffd21a', 0.62, 1.06, 0.1)
+    b.add('gloss', new THREE.ConeGeometry(0.05, 0.1, 8), '#ff7424', 0.76, 1.05, 0.1, 0, 0, -Math.PI / 2)
+  },
+  toilet(b) {
+    b.add('gloss', chamfer(0.9, 0.8, 0.36, 0.1), '#f1f3f6', 0, 0.92, -0.42)
+    b.add('gloss', cylinder(0.26, 0.32, 0.46, 16), '#e3e7ee', 0, 0.23, 0.08)
+    b.add('gloss', new THREE.TorusGeometry(0.31, 0.1, 10, 24).scale(1, 1.2, 1), '#f1f3f6', 0, 0.52, 0.16, Math.PI / 2)
+    b.add('gloss', cylinder(0.28, 0.24, 0.05, 18), '#6db8da', 0, 0.44, 0.16)
+    b.add('metal', cylinder(0.07, 0.07, 0.04, 12), '#e0a91a', 0, 1.34, -0.42)
+  },
+  sink(b) {
+    b.add('gloss', cylinder(0.14, 0.22, 0.8, 14), '#e3e7ee', 0, 0.4, 0)
+    b.add('gloss', chamfer(1.3, 0.24, 0.74, 0.1), '#f1f3f6', 0, 0.9, 0).add('gloss', cylinder(0.27, 0.27, 0.02, 20), '#7fd0ee', 0, 1.025, 0.06)
+    b.add('metal', cylinder(0.035, 0.035, 0.24, 8), '#cfd3e6', 0, 1.13, -0.26)
+    // The mirror stands above the low wall behind it.
+    b.box('wood', '#a5683a', 1.24, 1.5, 0.1, 0, 2.15, -0.34)
+    b.box('metal', '#dfe9f5', 1.04, 1.3, 0.04, 0, 2.15, -0.28)
+    for (const x of [-0.22, 0, 0.22]) b.add('glow', new THREE.SphereGeometry(0.05, 10, 8), '#fff0c8', x * 1.6, 2.97, -0.3)
+  },
+  workdesk(b, random) {
+    b.box('wood', DARK_WOOD, 3.8, 0.14, 1.3, 0, 0.92, 0)
+    for (const x of [-1.7, 1.7]) b.box('metal', '#2b2f3a', 0.14, 0.86, 1.1, x, 0.43, 0)
+    // Three screens: bars, words, and a line that mostly goes up.
+    for (const [i, x, turn, color] of [[0, -1.12, 0.35, '#4cc9ff'], [1, 0, 0, '#7dffb0'], [2, 1.12, -0.35, '#ffd23d']] as const) {
+      const keep = b.at.clone()
+      b.at.multiply(new THREE.Matrix4().makeRotationY(turn).setPosition(x, 1.55, -0.28 + Math.abs(turn) * 0.35))
+      b.box('metal', '#23262f', 1.08, 0.78, 0.09).box('metal', '#23262f', 0.12, 0.4, 0.1, 0, -0.45, -0.02).box('metal', '#060a10', 0.98, 0.68, 0.02, 0, 0, 0.05)
+      if (i === 0) for (let k = 0; k < 6; k++) b.box('glow', color, 0.045, 0.6, 0.02, -0.4 + k * 0.16, 0, 0.065)
+      if (i === 1) for (let k = 0; k < 6; k++) b.box('glow', color, 0.35 + random() * 0.45, 0.045, 0.02, -0.06, 0.25 - k * 0.1, 0.065)
+      if (i === 2) for (let k = 0; k < 7; k++) b.box('glow', color, 0.08, 0.1 + k * 0.07 + random() * 0.08, 0.02, -0.38 + k * 0.125, -0.24 + k * 0.035, 0.065)
+      b.at.copy(keep)
+    }
+    b.box('metal', '#3b404d', 1.1, 0.06, 0.36, 0, 1.02, 0.34)
+    for (let k = 0; k < 4; k++) b.add('gloss', cylinder(0.1, 0.09, 0.22, 12), ['#e9e1d2', '#ff6fae', '#e9e1d2', '#4cc9ff'][k], 0.95 + (k % 2) * 0.3, 1.1, 0.1 + Math.floor(k / 2) * 0.28)
+    b.box('cloth', '#ffe14d', 0.26, 0.02, 0.26, -1.0, 1, 0.3, 0.2).box('cloth', '#ff9dbb', 0.26, 0.02, 0.26, -1.35, 1, 0.36, -0.15)
+  },
+  drafting(b) {
+    for (const x of [-1.05, 1.05]) b.box('wood', DARK_WOOD, 0.14, 1.1, 0.14, x, 0.55, 0.4).box('wood', DARK_WOOD, 0.14, 1.6, 0.14, x, 0.8, -0.5)
+    b.box('wood', WOOD, 2.6, 0.1, 1.6, 0, 1.36, 0, 0, 0.42)
+    b.box('cloth', '#1c4fa8', 2.1, 0.03, 1.2, 0, 1.43, 0, 0, 0.42)
+    for (const [x, z, w, d] of [[-0.5, -0.2, 0.5, 0.03], [-0.5, 0.2, 0.5, 0.03], [-0.75, 0, 0.03, 0.4], [-0.25, 0, 0.03, 0.4], [0.3, 0, 0.9, 0.03], [0.55, -0.25, 0.4, 0.03]]) b.box('glow', '#cfe4ff', w, 0.015, d, x, 1.45 - z * 0.44, z * 0.92, 0, 0.42)
+    b.box('wood', '#ffd23d', 1.3, 0.03, 0.12, 0.1, 1.29, 0.42, 0.1, 0.42)
+  },
+  model(b) {
+    // The whole place, on a table. The bars are left off. "Artist's impression."
+    b.box('wood', WOOD, 3, 0.16, 3, 0, 0.86, 0)
+    for (const x of [-1.25, 1.25]) for (const z of [-1.25, 1.25]) b.box('wood', DARK_WOOD, 0.2, 0.8, 0.2, x, 0.4, z)
+    b.box('metal', '#0d1018', 2.8, 0.05, 2.8, 0, 0.96, 0)
+    const k = 0.021
+    for (const p of PLATFORMS) {
+      b.box('stone', '#8a7462', p.w * k, 0.16, p.d * k, p.x * k, 1.08 + p.y * k, p.z * k)
+      b.box('glow', p.color, p.w * k * 0.6, 0.03, p.d * k * 0.6, p.x * k, 1.17 + p.y * k, p.z * k)
+    }
+    for (const l of BRIDGES) {
+      const [mid, long] = [((l.from + l.to) / 2) * k, (l.to - l.from) * k]
+      b.box('stone', '#6f6264', l.axis === 'x' ? long : 0.06, 0.05, l.axis === 'x' ? 0.06 : long, l.axis === 'x' ? mid : l.at * k, 1.11, l.axis === 'x' ? l.at * k : mid)
+    }
+  },
+  basin(b, random) {
+    b.add('stone', cylinder(1.05, 0.7, 0.7, 12), '#7d6a8a', 0, 0.38, 0)
+    b.add('stone', new THREE.TorusGeometry(0.98, 0.13, 8, 26), '#a08ab0', 0, 0.76, 0, Math.PI / 2)
+    b.add('glow', cylinder(0.88, 0.88, 0.03, 28), '#6b4be0', 0, 0.74, 0, 0, 0, 0, 0.9)
+    for (const r of [0.3, 0.6]) b.add('glow', new THREE.TorusGeometry(r, 0.014, 6, 30), '#d9c8ff', 0, 0.77, 0, Math.PI / 2, 0, 0, 1.4)
+    for (let i = 0; i < 7; i++) b.add('glow', new THREE.OctahedronGeometry(0.035 + random() * 0.04, 0), '#e6dcff', (random() - 0.5) * 1.1, 1 + random() * 1.3, (random() - 0.5) * 1.1, 0, random(), 0, 1.5)
+  },
+  cushion(b, _, color) {
+    b.add('cloth', new THREE.SphereGeometry(0.55, 20, 12).scale(1, 0.3, 1), new THREE.Color(color).multiplyScalar(0.6), 0, 0.14, 0)
+    b.add('gloss', new THREE.SphereGeometry(0.05, 8, 6), '#ffd23d', 0, 0.31, 0)
+  },
   barrel(b) {
     b.add('metal', cylinder(0.4, 0.4, 1.1, 14), '#3f6fae', 0, 0.55, 0)
     for (const y of [0.08, 0.4, 0.75, 1.06]) b.add('metal', new THREE.TorusGeometry(0.4, 0.035, 6, 18), '#2b2f3a', 0, y, 0, Math.PI / 2)
@@ -510,15 +643,31 @@ export function buildTerrain(materials: Materials, shared: Shared, fonts: Fonts)
     jam: [textBoard([['listen', '#c9caff'], ['then walk it', '#ffd23d']], fonts, '#0c0d2c')],
     ship: [textBoard([['box in', '#ffe690'], ['box out', '#ffc04a'], ['box in', '#ffe690']], fonts, '#231a02')],
     nap: [textBoard([['nothing', '#ffd9c0'], ['to do here', '#ff8a4a']], fonts, '#280e02')],
+    studio: [textBoard([['draft 413', '#bff5ec'], ['bars: why?', '#5ad1c0']], fonts, '#04201c')],
+    omen: [textBoard([['today: today', '#e2ccff'], ['later: more', '#c07aff']], fonts, '#190a2a')],
   }
   for (const p of PLATFORMS) {
-    if (!p.walls || p.id === 'gate') continue
+    if (!p.walls || p.id === 'gate' || p.id === 'home') continue
     const wide = Math.min(4.7, (p.w - 5) / 2 - 0.7)
     const [first, second] = boards[p.id]!
     hang(p, 'n', p.id === 'reflect' || p.id === 'plan' ? 1 : -1, first!, wide, wide * 0.6875, 2.55, 1.15)
     hang(p, 'n', p.id === 'reflect' || p.id === 'plan' ? -1 : 1, signBoard(p.sign, p.color, fonts), wide * 0.86, wide * 0.25, 3.5, 1.25, '#a08a72')
     hang(p, 'w', 1, second ?? signBoard(p.sign, p.color, fonts), wide * (second ? 0.8 : 0.86), wide * (second ? 0.55 : 0.25), second ? 2.6 : 3.3, second ? 0.9 : 1.15)
   }
+
+  // My house. The window is the good part.
+  const { home } = byId
+  hang(home, 'n', -1, windowBoard(fonts), 4.3, 2.6, 2.85, 1.25, '#a5683a')
+  hang(home, 'n', 1, textBoard([['escape plan', '#ffd23d'], ['v412: door', '#e8fff0'], ['v413: dog too', '#8dffb0']], fonts, '#14161c'), 3.7, 2, 3.2, 1.1)
+  hang(home, 'w', 1, textBoard([['now wash', '#cfefff'], ['your hands', '#7fd0ee']], fonts, '#07202c'), 2.6, 1.6, 2.7, 1)
+  hang(home, 'w', -1, signBoard('HOME', home.color, fonts), 3.2, 0.93, 3.3, 1.1)
+  // Rugs, laid just proud of the stones.
+  const rugs = batches.home
+  const rug = (x: number, z: number, w: number, d: number, colors: string[]) => colors.forEach((c, i) =>
+    rugs.add('cloth', chamfer(w - i * 0.55, 0.05, d - i * 0.55, 0.02), c, home.x + x, home.y + 0.045 + i * 0.02, home.z + z))
+  rug(2.2, 7.6, 7.4, 5.4, ['#7a2f3e', '#e0b04a', '#a8475a'])
+  rug(-6, -6, 3.4, 3, ['#2f4f8a', '#4a74c0'])
+  rug(-6.6, 6, 2.2, 2.6, ['#cfe9f4', '#8fcbe4'])
 
   // The gate: a round-shouldered arch, two slabs, and what is behind them.
   const g = byId.gate

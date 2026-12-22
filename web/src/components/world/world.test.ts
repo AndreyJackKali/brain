@@ -1,13 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import {
-  BRIDGES, byId, canStand, FOOTPRINT, groundAt, haulLoop, LINKS, LOOP, PLATFORMS, PROPS, route, slide, strollLoop,
+  BRIDGES, byId, canStand, FOOTPRINT, groundAt, haulLoop, LINKS, LOOP, PATROLLED, PLATFORMS, PROPS, route, slide, strollLoop,
 } from './layout'
 import {
   BALL_START, BEDS, COUNTER, DROPS, EMPTY_PURSE, HATS, JAM_POST, jamNotes, kick, newJam, nextDrop, PAD_RADIUS, PADS, pickHat, PICKUP, PITCH, pressPad,
   readPurse, RINGS, roll, RUN_START, SEAT, SPARKS, stranded, tend,
 } from './activities'
+import { HEEL, PAT } from './cast'
 import { FIRST_LOOK, readLook, SKINS, SUITS } from './bodies'
-import { advice, chatter, find, gateOpen, hunted, START, TEARS, thought, type Progress } from './story'
+import { advice, chatter, find, FIXTURES, gateOpen, hunted, maker, START, TEARS, thought, weather, type Progress } from './story'
 
 /** Every spot reachable on foot from the start, on a half-unit grid. */
 function reach(open: boolean) {
@@ -143,6 +144,24 @@ describe('things to do', () => {
     for (const d of DROPS) expect(close(d.x, d.z, 0.8), d.to).toBe(true)
     for (const [x, z] of BEDS) expect(close(x, z, 2), `bed ${x},${z}`).toBe(true)
     expect(BEDS).toHaveLength(6)
+  })
+
+  it('lets me into every room of the house, up to everything in it', () => {
+    const spots = reach(false)
+    for (const f of FIXTURES) {
+      const [x, z] = [byId[f.on].x + f.x, byId[f.on].z + f.z]
+      expect(spots.some(([a, b]) => Math.hypot(a - x, b - z) < 0.8), f.prompt).toBe(true)
+    }
+    // Past the loop, so nobody in a suit gets in.
+    expect(PATROLLED).not.toContain('home')
+  })
+
+  it('can pat a dog that is standing at heel', () => expect(PAT).toBeGreaterThan(HEEL))
+
+  it('hides a real hint in every other weather reading', () => {
+    expect(weather([], 0)).toContain(TEARS[0].on.toUpperCase())
+    expect(weather(TEARS.map((t) => t.id), 0)).toContain('north')
+    for (let i = 0; i < 9; i++) for (const found of [0, 5]) expect(weather([], i) && maker(found, i)).toBeTruthy()
   })
 
   it('keeps the strolls clear', () => {

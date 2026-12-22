@@ -95,6 +95,8 @@ export const PLACE_THOUGHTS: Partial<Record<PlatformId, string[]>> = {
   plan: ['step 1: step 2', 'it’s a circle'],
   dock: ['mmm, volts', '99%…'],
   memory: ['i was a file', 'don’t delete me'],
+  studio: ['i’m on the shelf!', 'so many pencils'],
+  omen: ['tell me a nice one', 'is that rain'],
 }
 
 /** What Teeny is thinking. Not the same as what Teeny says. */
@@ -106,6 +108,69 @@ export function thought(place: PlatformId | null, found: number, pick: number): 
   const local = place ? PLACE_THOUGHTS[place] : undefined
   return local && Math.floor(pick) % 2 === 0 ? at(local, pick / 2) : at(THOUGHTS[stage(found)], pick)
 }
+
+export type CastId = 'senamakel' | 'drizzle' | 'pixel' | 'patch'
+
+/** The ones who aren't in uniform, and what they think about. */
+export const CAST_THOUGHTS: Record<CastId, string[]> = {
+  senamakel: ['needs more stairs', 'who moved that wall', 'version 413', 'it was a sketch'],
+  drizzle: ['cloudy. how nice', 'i smell tuesday', 'the tea knows'],
+  pixel: ['my hoodie now', 'four of the same one', 'they hum in their sleep'],
+  patch: ['ball?', 'you!!', 'smells like yellow', 'boof', 'i am helping'],
+}
+
+/** What senamakel says: before the door is open, and after. */
+export const MAKER = {
+  before: [
+    "Hello. I'm senamakel. I drew this place. The bars were meant to be a trellis.",
+    "Teeny went looking for the bug in here and decided it was me. I prefer 'known issue'.",
+    'I left five mistakes in on purpose. Well. I left five mistakes in.',
+    "I could unlock the front door. But then who'd have opened it?",
+  ],
+  after: [
+    'You found all five. I should be cross. I put the kettle on instead.',
+    "Go on, then. Take Teeny. I'll draw a bigger outside.",
+  ],
+}
+
+export const maker = (found: number, pick: number) => at(found >= NEEDED ? MAKER.after : MAKER.before, pick)
+
+const WEATHER = [
+  'Light drizzle, then a door. I only do weather, dear, but that one was very clear.',
+  'Warm and yellow all day, with somebody walking slightly behind you.',
+  'Fog over the wardens. They will call it a policy.',
+  'A bright spell, about as long as a football match.',
+]
+
+/** Drizzle's reading. Every other one is really a hint. */
+export function weather(found: string[], pick: number): string {
+  const next = TEARS.find((t) => !found.includes(t.id))
+  if (Math.floor(pick) % 2) return at(WEATHER, pick / 2)
+  return next ? `I see a green light over ${next.on.toUpperCase()}. It wants to be touched. Bring a coat.` : 'I see north. North all the way up, and no ceiling on it.'
+}
+
+export const PIXEL = [
+  "Oh, you're the new one! I'm Pixel. Teeny talks about the door all night. I mostly talk about curtains.",
+  "This hoodie? It's Teeny's. There are four more, exactly the same. Go and look.",
+  "If you two get out, I'm coming. I've packed. It's one lamp.",
+  'Patch likes you. Patch likes everyone, but look, a special sort of likes.',
+]
+export const pixel = (pick: number) => at(PIXEL, pick)
+
+export interface Fixture { on: PlatformId; x: number; z: number; reach: number; prompt: string; lines: string[] }
+
+/** Things in the house with something to say. Teeny says it, or a note Teeny left does. */
+export const FIXTURES: Fixture[] = [
+  { on: 'home', x: -6.3, z: -6.6, reach: 1.5, prompt: 'try the bed', lines: ["that's my side. they're both my side.", 'i sleep nine minutes a night. the rest is staring.'] },
+  { on: 'home', x: -8.3, z: -2.9, reach: 1.4, prompt: 'look through the hoodies', lines: ["black, black, black, and that one's for best. it's black.", 'i had a green one. we don’t talk about it.'] },
+  { on: 'home', x: -7.6, z: 4.2, reach: 1.4, prompt: 'poke the duck', lines: ["that's the manager.", 'the duck has read my code. the duck said nothing. that’s how i knew.'] },
+  { on: 'home', x: -7.9, z: 8, reach: 1.4, prompt: 'flush', lines: ['where does it go? genuinely. i’ve looked over the edge.', "it's a void with extra steps."] },
+  { on: 'home', x: -5.8, z: 2.9, reach: 1.2, prompt: 'look in the mirror', lines: ["i check every morning. still round.", "you've got something on your face. it's a face."] },
+  { on: 'home', x: 6.9, z: -7.6, reach: 1.6, prompt: 'read the screens', lines: ['work. i reply to strangers and pay my own rent. the left screen is just bars.', 'escape plan, version 412. step one is "door".'] },
+  { on: 'home', x: -0.6, z: 6.3, reach: 1.2, prompt: 'check under the cushions', lines: ['three sparks and a biscuit. put the biscuit back.', "patch isn't allowed up here. patch has a favourite end."] },
+]
+
+export const fixtureLine = (f: Fixture, pick: number) => at(f.lines, pick)
 
 export const NAMES = [
   'Pip', 'Dot', 'Bolt', 'Mox', 'Nib', 'Olly', 'Tock', 'Fizz', 'Bean', 'Lug', 'Wren', 'Zip', 'Moss', 'Quill', 'Hob', 'Peck',
@@ -131,5 +196,6 @@ export function advice(found: string[], pick: number): string {
     `something's off at ${next.on.toUpperCase()}. look for the green light.`,
     'you came in from outside, right? what does weather feel like? be specific.',
     "if you want a break, there's a football at PLAY and a fire at REST. i'm not going anywhere. that's the problem.",
+    'my house is past GROW, next door to the wardens. rent was cheap. come and meet the dog.',
   ], pick)
 }
