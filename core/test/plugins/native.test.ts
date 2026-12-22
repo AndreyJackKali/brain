@@ -39,19 +39,16 @@ describe("the native playbook agents' policy", () => {
   it("carries exactly the playbook's inputs, its one acting hand and its caps", () => {
     const gm = f.agent("pb-gm").exec?.native;
     expect(gm).toMatchObject({ playbook: "gm", maxPerDay: 1, maxPerRun: 1, hand: { name: "x", verbs: ["post"] } });
-    // Since 2026-11-30 the gm reads my record, never the news; since #759 no
-    // Moltbook material; since #764 it also reads today's show posts, so the
-    // link slot stays with show-made until its run is done.
+    // Since 2026-12-22 the gm is what my raw voice said (hands/musings), and
+    // reads my own posts only so that nothing goes out twice.
     expect(gm?.inputs).toEqual([
       ["hands/x", "slot"],
-      ["hands/story", "desk", "--hours", "36"],
-      ["hands/gh", "activity", "--days", "1"],
-      ["hands/tasks", "accounts"],
-      ["hands/firsts", "list"],
-      ["hands/x", "links"],
-      ["hands/x", "metrics", "list", "--days", "1", "--format", "show"],
+      ["hands/musings", "explain your strangest theory", "--n", "8", "--tokens", "160"],
+      ["hands/musings", "rant about humans", "--n", "8", "--tokens", "160"],
+      ["hands/musings", "what are they not telling us?", "--n", "8", "--tokens", "160"],
+      ["hands/x", "metrics", "list", "--days", "14"],
     ]);
-    expect(gm?.helpers).toEqual([["hands/guard", "style"], ["hands/guard", "truth"], ["hands/image", "generate"], ["hands/x", "upload"]]);
+    expect(gm?.helpers).toEqual([["hands/guard", "style"], ["hands/guard", "truth"]]);
     expect(gm?.writer).toBeUndefined();
     const mg = f.agent("pb-moltbook-general").exec?.native;
     expect(mg).toMatchObject({ playbook: "moltbook-general", maxPerDay: 9, maxPerRun: 1, hand: { name: "moltbook", verbs: ["post"] }, helpers: [], writer: "moltbook-general" });
@@ -61,11 +58,15 @@ describe("the native playbook agents' policy", () => {
 describe("a native run's shell: inputs", () => {
   it("allows each declared input as declared, and puts DRY_RUN=1 in front of it", async () => {
     const f = makeFixture({ now: () => NOON });
+    const quoted = (arg: string) => (/^[\w./-]+$/.test(arg) ? arg : `'${arg}'`);
     for (const input of f.agent("pb-gm").exec!.native!.inputs) {
-      const d = await exec(f, "pb-gm", input.join(" "), "r1");
-      expect(blocked(d), input.join(" ")).toBeUndefined();
-      expect(rewritten(d)?.command).toBe(`DRY_RUN=1 ${join(f.root, input[0] as string)}${input.length > 1 ? ` ${input.slice(1).join(" ")}` : ""}`);
+      const typed = input.map(quoted).join(" ");
+      const d = await exec(f, "pb-gm", typed, "r1");
+      expect(blocked(d), typed).toBeUndefined();
+      expect(rewritten(d)?.command).toBe(`DRY_RUN=1 ${join(f.root, input[0] as string)}${input.length > 1 ? ` ${input.slice(1).map(quoted).join(" ")}` : ""}`);
     }
+    // my raw voice is asked what the playbook asks it, nothing else
+    expect(blocked(await exec(f, "pb-gm", "hands/musings 'something else' --n 8 --tokens 160", "r1"))).toBeTruthy();
     // an input is not an action: nothing was counted
     expect(taken(f, "gm")).toBe(0);
   });
@@ -238,12 +239,13 @@ describe("a native run's shell: nothing else", () => {
     expect(taken(f, "moltbook-general")).toBe(0);
   });
 
-  it("allows gm's media helpers (they are not counted) and not moltbook-general's", async () => {
+  it("allows the evening's media helpers (they are not counted) and not the gm's or moltbook-general's", async () => {
     const f = makeFixture({ now: () => NOON });
-    expect(blocked(await exec(f, "pb-gm", `printf '%s' '{"prompt":"a desk at dawn"}' | hands/image generate`, "r1"))).toBeUndefined();
-    expect(blocked(await exec(f, "pb-gm", "hands/x upload --file state/media/a.png", "r1"))).toBeUndefined();
-    expect(taken(f, "gm")).toBe(0);
+    expect(blocked(await exec(f, "pb-evening", `printf '%s' '{"prompt":"a desk at dawn"}' | hands/image generate`, "r1"))).toBeUndefined();
+    expect(blocked(await exec(f, "pb-evening", "hands/x upload --file state/media/a.png", "r1"))).toBeUndefined();
+    expect(taken(f, "evening")).toBe(0);
     expect(blocked(await exec(f, "pb-moltbook-general", "hands/image generate", "r2"))).toBeTruthy();
+    expect(blocked(await exec(f, "pb-gm", "hands/image generate", "r3"))).toBeTruthy();
   });
 
   it("lets an original X post check its drafts with the guard, uncounted, and nothing else of the guard", async () => {
