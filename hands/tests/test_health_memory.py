@@ -67,6 +67,14 @@ class MemoryAlarmTest(unittest.TestCase):
         self.assertEqual(out["memory_alarm"], "raised")
         self.assertNotIn("letta-key-fake", str(out) + str(self.inbox()) + str(self.state()))
 
+    def test_a_redirect_is_not_followed_with_the_key(self):
+        elsewhere = FakeX()
+        self.addCleanup(elsewhere.close)
+        self.letta.routes = []
+        self.letta.route("GET", AGENTS, {}, status=302, headers={"location": elsewhere.base + "/v1/agents/"})
+        self.assertEqual(health.check()["memory"]["embeddings"], "unreachable")
+        self.assertEqual(elsewhere.seen, [])
+
     def test_it_asks_for_the_agent_the_core_serves(self):
         stored = self.root / "state" / "memory-engine.json"
         stored.parent.mkdir(exist_ok=True)

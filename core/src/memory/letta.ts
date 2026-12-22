@@ -230,7 +230,15 @@ export class LettaClient {
   /** Keeps one learning. The same words again are the same learning, seen now: the older copy goes. */
   async storeLearning(input: { text: string; learningKind: string; confidence: number; now?: Date }): Promise<{ id: string }> {
     const search = searchable(input.text);
-    const older = search.trim() ? (await this.passages({ limit: "20", search })).filter((p) => p.text === input.text) : [];
+    const older: string[] = [];
+    let cursor: string | undefined;
+    if (search.trim()) {
+      do {
+        const page = await this.listLearnings({ limit: PAGE - 1, search, ...(cursor ? { cursor } : {}) });
+        older.push(...page.items.filter((i) => i.text === input.text).map((i) => i.id));
+        cursor = page.next_cursor ?? undefined;
+      } while (cursor);
+    }
     // Letta orders by time and pages wrongly between equal times: random microseconds keep them apart.
     const micros = String(Math.floor(Math.random() * 1000)).padStart(3, "0");
     const created = (await this.archival("POST", "", {
@@ -243,7 +251,7 @@ export class LettaClient {
     })) as { id?: unknown }[];
     const id = Array.isArray(created) ? created[0]?.id : undefined;
     if (typeof id !== "string") throw new LettaError("Letta took the learning but named no passage");
-    await this.forget(older.map((p) => p.id));
+    await this.forget(older);
     return { id };
   }
 

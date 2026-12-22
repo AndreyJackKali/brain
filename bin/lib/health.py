@@ -800,10 +800,16 @@ def memory_status(now: float, last_ok: float | None = None) -> Json | None:
         return None
     url, key, agent = letta
 
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+            return None  # urllib would send the key on to wherever it points
+
+    opener = urllib.request.build_opener(NoRedirect)
+
     def get(route: str, timeout: float, **query: str) -> Any:
         req = urllib.request.Request(f"{url}{route}?{urllib.parse.urlencode(query)}",
                                      headers={"authorization": f"Bearer {key}"} if key else {})
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with opener.open(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
 
     out: Json = {"last_embed_ok": _iso(int(last_ok * 1000)) if last_ok else None}

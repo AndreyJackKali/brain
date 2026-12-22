@@ -14,6 +14,9 @@ case "$POSTGRES_PASSWORD" in
   *[!A-Za-z0-9]*) echo "letta: POSTGRES_PASSWORD may hold letters and digits only" >&2; exit 1 ;;
 esac
 
+# initdb trusts every loopback connection unless told otherwise, and my mind's
+# shell is on this loopback: without this any password opens the store.
+export POSTGRES_INITDB_ARGS="--auth-host=scram-sha-256"
 /usr/local/bin/docker-entrypoint.sh postgres -c listen_addresses=127.0.0.1 &
 pg=$!
 

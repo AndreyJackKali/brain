@@ -126,6 +126,15 @@ describe("memory_learn, memory_items_list, memory_forget", () => {
     expect((await texts()).sort()).toEqual([...odd, "%", "\\"].sort()); // nothing in those two can be searched for
   });
 
+  it("finds the older copy however many newer learnings hold the same words", async () => {
+    await configure();
+    await ok("memory_learn", { text: "harbour" });
+    for (let i = 0; i < 130; i++) await ok("memory_learn", { text: `harbour note ${i}` });
+    await ok("memory_learn", { text: "harbour" });
+    expect(letta.passages.filter((p) => p.text === "harbour")).toHaveLength(1);
+    expect(letta.passages).toHaveLength(131);
+  });
+
   it("does not lose the copy it has when the new one cannot be written", async () => {
     await configure();
     await ok("memory_learn", { text: "precious" });
