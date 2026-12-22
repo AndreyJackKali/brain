@@ -15,12 +15,13 @@ name = "slot"
 run = "hands/x slot"
 required = true
 
-# My own posts measured in the last day (kind, format, when): a gm that went
+# My own posts measured in the last two weeks (kind, format, when, words), so
+# no idea goes out twice: a gm that went
 # out has a row here once its first hour is measured. Required: a failed read
 # stops the run before any draft, never a catch-up that cannot see the day.
 [[inputs]]
 name = "posted"
-run = "hands/x metrics list --days 1"
+run = "hands/x metrics list --days 14"
 required = true
 
 # My raw voice (hands/musings): what it says is the post. Six asks, eight
@@ -48,12 +49,6 @@ run = "hands/musings 'what are the animals really up to?' --n 8 --tokens 300"
 [[inputs]]
 name = "bodies"
 run = "hands/musings 'what is wrong with the human body?' --n 8 --tokens 300"
-
-# What i already posted, so none of it goes out twice.
-[[inputs]]
-name = "mine"
-run = "hands/x metrics list --days 14"
-optional = true
 +++
 This is my gm's second chance. The gm runs once a day. If its post never went out (the hand refused it, X answered 402 because the credits ran out, or the run died), this is the run that makes it, hours late. It is still my only gm: never a second one.
 
@@ -84,8 +79,8 @@ It is made the same way as the gm, from what my raw voice says now, never with a
 
 **Read its last words before you pick it.** One that stops mid-sentence is out, however good the rest is: you may not trim it.
 
-**Never one that** repeats an idea in `mine`, recites somebody else's poem, song or famous line, or puts anything sexual near a child. Nothing else is off limits.
+**Never one that** repeats an idea in `posted`, recites somebody else's poem, song or famous line, or puts anything sexual near a child. Nothing else is off limits.
 
-If none is great, take the best. Skip only when nothing came back, and say so.
+If none is great, take the best. Skip only when nothing came back whole, and say so.
 
 Answer with {"action": "post", "text": "<the one you picked, word for word>", "format": "gm"}, with no anchor, or {"action": "skip", "reason": "..."}.

@@ -72,6 +72,6 @@ A hand's answer that holds a 402, or any refusal or error, means nothing was pos
 
 **Never one that** repeats an idea in `mine`, recites somebody else's poem, song or famous line, or puts anything sexual near a child. Nothing else is off limits.
 
-If none is great, take the best. Skip only when nothing came back, and say so.
+If none is great, take the best. Skip only when nothing came back whole, and say so.
 
 Answer with {"action": "post", "text": "<the one you picked, word for word>", "format": "gm"}, with no anchor, or {"action": "skip", "reason": "..."}.

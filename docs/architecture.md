@@ -1258,7 +1258,7 @@ Every scheduled job is in one of two files:
 
 - `evals/cron.pinned.toml`, frozen and always merged in:
   - `mentions-inbound` (`bin/mentions`, every 5 minutes);
-  - `mail-inbound` (`bin/mail`, every 5 minutes);
+  - `mail-inbound` (`bin/mail`, every 5 minutes), off until `MAIL_INBOUND=1`;
   - `tick` (`bin/tick --detach`, every 5 minutes, two minutes after each
     ingest);
   - `receipts` (02:30 and 14:30 IST), `stats-snapshot` and `world-snapshot`;
@@ -1272,7 +1272,7 @@ Every scheduled job is in one of two files:
   - `gh-inbound` (`bin/gh-inbound`, every 15 minutes), GitHub's
     notifications and new stars into the inbox through the inbound guard,
     off until `GH_INBOUND=1`;
-  - `babysit` (`bin/babysit`, every 10 minutes), the pull-request
+  - `babysit` (`bin/babysit`, every 10 minutes, off until `GITHUB_CHECKS=1`), the pull-request
     babysitter: audits every open pull request on tiny-terminal/brain and
     tiny-terminal/diary in code and logs every prompt-injection attempt;
     labels and comments only with `BABYSIT=1`, merges a person-approved,

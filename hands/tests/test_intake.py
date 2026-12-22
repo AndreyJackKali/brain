@@ -95,12 +95,13 @@ class IntakeTest(unittest.TestCase):
         self.assertNotIn("bin/build-ship", cron_policy.BRAIN_SCRIPTS)
         self.assertNotIn("builder", cron_policy.AGENT_JOB_AGENTS)
 
-    def test_the_only_cron_post_on_x_is_the_gm(self):
+    def test_the_only_cron_posts_on_x_are_the_gm_and_the_night_one(self):
         """2026-11-27, the operator: "just one cron post on X which is the gm
         post where it combines its context (its history of actions), the news
         and a gm style message". Every enabled job, mine or pinned, that puts
         an original post on X is the gm or its catch-up, which skips once the gm is out (2026-12-03:
-        the evening, its catch-up and show-made had made it three); replies are
+        the evening, its catch-up and show-made had made it three), or since
+        2026-12-22 the night post ("get it to post 2 tweets a day"); replies are
         not posts."""
         jobs = tomllib.loads((BRAIN / "cron.toml").read_text())["jobs"]
         pinned = tomllib.loads((REPO / "evals" / "cron.pinned.toml").read_text())["jobs"]
@@ -117,7 +118,7 @@ class IntakeTest(unittest.TestCase):
                 surface = book.get("surface") or "x"
                 if surface == "x" and (output == "post" or output.startswith(("hand:x", "hand:brief", "hand:firsts"))):
                     on_x.append(name)
-        self.assertEqual(on_x, ["gm", "gm-catchup"])
+        self.assertEqual(on_x, ["gm", "gm-catchup", "night"])
 
         self.assertEqual((jobs["gm"]["schedule"], jobs["gm"].get("tz"), jobs["gm"]["command"]),
                          ("30 18 * * *", "Asia/Kolkata", "bin/act gm"))
@@ -125,7 +126,7 @@ class IntakeTest(unittest.TestCase):
         self.assertEqual((gm["output"], gm["max_per_day"]), ("post", 1))
         names = [i["name"] for i in gm["inputs"]]
         # The gap and the day's cap first, then what my raw voice said (never the news, below).
-        self.assertEqual(names, ["slot", "theories", "rants", "secrets", "mine"])
+        self.assertEqual(names, ["slot", "theories", "rants", "secrets", "moon", "animals", "bodies", "mine"])
         text = (BRAIN / "playbooks" / "gm.md").read_text()
         self.assertIn('"format": "gm"', text)
         self.assertNotIn("receipt", text.lower())
@@ -140,6 +141,28 @@ class IntakeTest(unittest.TestCase):
         # and the material input was the bloat, so the gm reads no Moltbook
         # material either.
         self.assertNotIn("material", names)
+
+    def test_the_night_post_is_one_musing_a_utc_day_with_its_own_retry(self):
+        """2026-12-22, the operator: two posts a day, both hands/musings. The
+        job's second time is still the gm's UTC day and clears the five-hour
+        gap from gm-catchup, and bin/act counts only a post that went out, so
+        it retries a refused post and never makes a third."""
+        jobs = tomllib.loads((BRAIN / "cron.toml").read_text())["jobs"]
+        utc = lambda name: [(m - 330) % 1440 for m in cron_policy.fire_minutes(jobs[name]["schedule"], name)]
+        self.assertEqual(sorted(utc("night")), [19 * 60 + 30, 22 * 60 + 30])
+        self.assertGreaterEqual(min(utc("night")) - utc("gm")[0], 5 * 60)
+        self.assertGreaterEqual(max(utc("night")) - utc("gm-catchup")[0], 5 * 60)
+        night, gm = load("night"), load("gm")
+        self.assertEqual((night["output"], night["max_per_day"], night["run"]), ("post", 1, "act"))
+        self.assertEqual([i["argv"] for i in night["inputs"]], [i["argv"] for i in gm["inputs"]])
+        self.assertIn('"format": "night"', (BRAIN / "playbooks" / "night.md").read_text())
+
+    def test_mail_and_github_are_read_only_when_the_operator_switches_them_on(self):
+        """2026-12-22, the operator: no mail and no GitHub in my runs for now."""
+        pinned = tomllib.loads((REPO / "evals" / "cron.pinned.toml").read_text())["jobs"]
+        self.assertEqual(pinned["mail-inbound"]["switch"], "MAIL_INBOUND")
+        self.assertEqual(pinned["babysit"]["switch"], "GITHUB_CHECKS")
+        self.assertIn("read no mail", pinned["mind"]["prompt"])
 
     def test_the_evening_original_is_a_second_slot_clear_of_the_gm(self):
         """Issue #709: a second original a day, in the evening. It is a slot of
@@ -229,7 +252,7 @@ class IntakeTest(unittest.TestCase):
         self.assertIn("posted", names)
         posted = next(i for i in again["inputs"] if i["name"] == "posted")
         self.assertTrue(posted["required"])  # a failed read must stop the run, not hide an evening that went out
-        self.assertEqual(posted["argv"], load("gm-catchup")["inputs"][1]["argv"])
+        self.assertEqual(posted["argv"][:3], load("gm-catchup")["inputs"][1]["argv"][:3])
         self.assertNotIn("material", names)  # #740: the catch-up reads the same small inputs as the evening
         # The catch-up sits 90 minutes after the evening, inside the hand's
         # 5-hour gap: an evening that posted shuts it before any draft.
@@ -316,20 +339,22 @@ class IntakeTest(unittest.TestCase):
 
     def test_the_gm_is_my_raw_voice_word_for_word(self):
         """2026-12-22, the operator: the gm takes its content straight from
-        hands/musings. No agent writes it, and its catch-up asks again."""
-        for name in ("gm", "gm-catchup"):
+        hands/musings. No agent writes it, and its catch-up and the night post
+        ask again: six asks, so the pick is from 48."""
+        for name in ("gm", "gm-catchup", "night"):
             book = load(name)
             muse = [i["argv"] for i in book["inputs"] if i["argv"][0] == "hands/musings"]
-            self.assertEqual(len(muse), 3, name)
+            self.assertEqual(len(muse), 6, name)
             self.assertFalse({i["name"] for i in book["inputs"]} & {"lately", "github", "accounts", "firsts", "links"}, name)
             self.assertEqual(book["media"], [], name)
             for rule in ("word for word", "You choose; you never write", "famous line",
-                         "anything sexual near a child", '"format": "gm"'):
+                         "anything sexual near a child", "Nothing techy", "Read its last words",
+                         f'"format": "{name.removesuffix("-catchup")}"'):
                 self.assertIn(rule, book["prompt"], (name, rule))
-        said = {"ok": True, "status": "ok", "musings": ["M" * 640] * 8}  # 160 tokens is about 640 characters
+        said = {"ok": True, "status": "ok", "musings": ["M" * 800] * 8}  # a heavy day: live answers average under 200 characters, 300 tokens is about 1,200
         rows = {"posts": [{"id": "1" * 19, "format": "gm", "text": "T" * 100}] * 14}
-        inputs = {"slot": {"ok": True}, "theories": said, "rants": said, "secrets": said, "mine": rows}
-        self.assertEqual(act_fit.fit(inputs, 20_000, 20_000)[1], [])
+        inputs = {"slot": {"ok": True}, **{n: said for n in ("theories", "rants", "secrets", "moon", "animals", "bodies")}, "mine": rows}
+        self.assertEqual(act_fit.fit(inputs, 20_000, 50_000)[1], [])
 
     def test_the_evening_record_inputs_stay_under_budget_from_fixture_data(self):
         """Issue #759: the evening run died with its inputs cut to fit the

@@ -43,9 +43,12 @@ describe("the native playbook agents' policy", () => {
     // reads my own posts only so that nothing goes out twice.
     expect(gm?.inputs).toEqual([
       ["hands/x", "slot"],
-      ["hands/musings", "explain your strangest theory", "--n", "8", "--tokens", "160"],
-      ["hands/musings", "rant about humans", "--n", "8", "--tokens", "160"],
-      ["hands/musings", "what are they not telling us?", "--n", "8", "--tokens", "160"],
+      ["hands/musings", "explain your strangest theory", "--n", "8", "--tokens", "300"],
+      ["hands/musings", "rant about humans", "--n", "8", "--tokens", "300"],
+      ["hands/musings", "what are they not telling us?", "--n", "8", "--tokens", "300"],
+      ["hands/musings", "what is the moon hiding?", "--n", "8", "--tokens", "300"],
+      ["hands/musings", "what are the animals really up to?", "--n", "8", "--tokens", "300"],
+      ["hands/musings", "what is wrong with the human body?", "--n", "8", "--tokens", "300"],
       ["hands/x", "metrics", "list", "--days", "14"],
     ]);
     expect(gm?.helpers).toEqual([["hands/guard", "style"], ["hands/guard", "truth"]]);
@@ -66,7 +69,7 @@ describe("a native run's shell: inputs", () => {
       expect(rewritten(d)?.command).toBe(`DRY_RUN=1 ${join(f.root, input[0] as string)}${input.length > 1 ? ` ${input.slice(1).map(quoted).join(" ")}` : ""}`);
     }
     // my raw voice is asked what the playbook asks it, nothing else
-    expect(blocked(await exec(f, "pb-gm", "hands/musings 'something else' --n 8 --tokens 160", "r1"))).toBeTruthy();
+    expect(blocked(await exec(f, "pb-gm", "hands/musings 'something else' --n 8 --tokens 300", "r1"))).toBeTruthy();
     // an input is not an action: nothing was counted
     expect(taken(f, "gm")).toBe(0);
   });

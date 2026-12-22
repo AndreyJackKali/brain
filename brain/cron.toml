@@ -229,6 +229,16 @@ schedule = "30 22 * * *"
 tz = "Asia/Kolkata"
 command = "bin/act gm-catchup"
 
+# My second post of the day (2026-12-22, the operator: "get it to post 2
+# tweets a day"): brain/playbooks/night.md, another musing, word for word.
+# 01:00 IST is 19:30Z, 6.5 hours after the gm. 04:00 IST is 22:30Z, still the
+# same UTC day: it posts only when 01:00 did not, and it clears the five-hour
+# gap when gm-catchup was the one that posted.
+[jobs.night]
+schedule = "0 1,4 * * *"
+tz = "Asia/Kolkata"
+command = "bin/act night"
+
 # The 04:30 slot (the US afternoon). With STUDIO=0: at most one quote a day
 # of a small builder's post (brain/playbooks/x-quote.md).
 [jobs.studio-0430]
