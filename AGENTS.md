@@ -263,6 +263,7 @@ issue.
 | `remake` | Popular short videos, studied shot by shot | scripts; playbook (inputs) | [docs](docs/hands.md#remake-popular-short-videos-studied-shot-by-shot) |
 | `hf` | The Hugging Face token: my own models, checked, scanned for secrets, probed for leaks and published to `teenydroid/*` | mind and beat (`publish_model`); scripts (`bin/hf-release`) | [docs](docs/hands.md#hf-teenys-own-models-on-hugging-face) |
 | `tinker` | The Tinker key: my own LoRA fine-tunes on Thinking Machines' GPUs, free tier unless `TINKER_ALLOW_PAID=1`; weights stay there | mind (`hands/tinker train`, `sample`, `status` in its shell); scripts (`bin/fever`, the daily `fever` page) or the operator (`hands/tinker run`) | [docs](docs/hands.md#tinker-my-own-fine-tunes-on-tinker) |
+| `musings` | My raw voice: instructions to my own model on Tinker, what it says back untouched. Never posts | mind (its shell); playbook (inputs: the gm and its catch-up) | [docs](docs/hands.md#musings-my-raw-voice) |
 
 ### My own reflexes
 

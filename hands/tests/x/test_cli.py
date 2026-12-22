@@ -32,7 +32,7 @@ class Verdict:
     hold_id: int | None = None
     judge_failed: bool = False
 
-def check_outbound(text, *, surface="x", kind="post", replying_to=None, max_emoji=None, context=None):
+def check_outbound(text, *, surface="x", kind="post", replying_to=None, max_emoji=None, context=None, judge=True, raw=False):
     if "$FAKE" in text:
         return Verdict("refuse", text, "names a ticker that is not ours")
     if "hold me" in text:
@@ -62,6 +62,7 @@ class Cli(Scratch):
         (lib / "hand.py").symlink_to(LIB / "teeny_hands" / "hand.py")
         (lib / "tags.py").symlink_to(LIB / "teeny_hands" / "tags.py")
         (lib / "peerfile.py").symlink_to(LIB / "teeny_hands" / "peerfile.py")
+        (lib / "musings").symlink_to(LIB / "teeny_hands" / "musings", target_is_directory=True)
         (lib / "x").symlink_to(LIB / "teeny_hands" / "x", target_is_directory=True)
         (lib / "guard" / "__init__.py").write_text("")
         (lib / "guard" / "gate.py").write_text(FAKE_GATE)

@@ -241,6 +241,10 @@ hands/tests/hf/
 hands/tinker
 hands/lib/teeny_hands/tinker/
 hands/tests/tinker/
+# My raw voice (hands/musings) holds the same key.
+hands/musings
+hands/lib/teeny_hands/musings/
+hands/tests/musings/
 # The link-safe writer into the agentic mind's home (bin/lib/mind_home.py
 # loads it): the broker, the tick and the request notes write through it.
 hands/lib/teeny_hands/mind_home.py

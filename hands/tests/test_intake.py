@@ -124,9 +124,8 @@ class IntakeTest(unittest.TestCase):
         gm = load("gm")
         self.assertEqual((gm["output"], gm["max_per_day"]), ("post", 1))
         names = [i["name"] for i in gm["inputs"]]
-        # The gap and the day's cap first, then my record (never the news, below).
-        self.assertEqual(names[0], "slot")
-        self.assertTrue({"lately", "accounts", "firsts"} <= set(names), names)
+        # The gap and the day's cap first, then what my raw voice said (never the news, below).
+        self.assertEqual(names, ["slot", "theories", "rants", "secrets", "mine"])
         text = (BRAIN / "playbooks" / "gm.md").read_text()
         self.assertIn('"format": "gm"', text)
         self.assertNotIn("receipt", text.lower())
@@ -141,7 +140,6 @@ class IntakeTest(unittest.TestCase):
         # and the material input was the bloat, so the gm reads no Moltbook
         # material either.
         self.assertNotIn("material", names)
-        self.assertIn("never Moltbook material", text)
 
     def test_the_evening_original_is_a_second_slot_clear_of_the_gm(self):
         """Issue #709: a second original a day, in the evening. It is a slot of
@@ -316,14 +314,31 @@ class IntakeTest(unittest.TestCase):
         }
         self.assertGreater(act_fit.size(material), act_fit.size(inputs))
 
-    def test_the_gm_inputs_stay_under_budget_from_fixture_data(self):
+    def test_the_gm_is_my_raw_voice_word_for_word(self):
+        """2026-12-22, the operator: the gm takes its content straight from
+        hands/musings. No agent writes it, and its catch-up asks again."""
+        for name in ("gm", "gm-catchup"):
+            book = load(name)
+            muse = [i["argv"] for i in book["inputs"] if i["argv"][0] == "hands/musings"]
+            self.assertEqual(len(muse), 3, name)
+            self.assertFalse({i["name"] for i in book["inputs"]} & {"lately", "github", "accounts", "firsts", "links"}, name)
+            self.assertEqual(book["media"], [], name)
+            for rule in ("word for word", "You choose; you never write", "famous line",
+                         "anything sexual near a child", '"format": "gm"'):
+                self.assertIn(rule, book["prompt"], (name, rule))
+        said = {"ok": True, "status": "ok", "musings": ["M" * 640] * 8}  # 160 tokens is about 640 characters
+        rows = {"posts": [{"id": "1" * 19, "format": "gm", "text": "T" * 100}] * 14}
+        inputs = {"slot": {"ok": True}, "theories": said, "rants": said, "secrets": said, "mine": rows}
+        self.assertEqual(act_fit.fit(inputs, 20_000, 20_000)[1], [])
+
+    def test_the_evening_record_inputs_stay_under_budget_from_fixture_data(self):
         """Issue #759: the evening run died with its inputs cut to fit the
         61,440-byte prompt screen, and the gm carries the same uncapped
         `material` input on the same native-run path. The gm's whole rendered
         input set, from fixture data shaped like a heavy day, stays under one
         bin/act share (20,000 bytes) in total, and nothing is cut. The
         fixture pins sizes, not the hands' exact shapes."""
-        book = load("gm")
+        book = load("evening")
         self.assertNotIn("material", [i["name"] for i in book["inputs"]])
         inputs = {
             # `slot`: the hand's answer on a day the gm went out (a short object).
@@ -359,8 +374,6 @@ class IntakeTest(unittest.TestCase):
             ]},
             # `links`: today's one link post is still free.
             "links": {"left": 1},
-            # `show-made` (#764): today's own `show` posts, at most one row.
-            "show-made": {"posts": [{"format": "show", "text": "T" * 270}]},
         }
         # The fixture covers every declared input, so adding one fails here
         # until its sample is added.
@@ -402,7 +415,6 @@ class IntakeTest(unittest.TestCase):
         for name in ("gm", "gm-catchup"):
             names = {i["name"] for i in load(name)["inputs"]}
             self.assertFalse(names & news, (name, names))
-            self.assertTrue(record - {"material"} <= names, (name, names))
             self.assertNotIn("material", names, name)
         # Issue #740: the evening and its catch-up read no Moltbook material.
         for name in ("evening", "evening-catchup"):
@@ -410,24 +422,15 @@ class IntakeTest(unittest.TestCase):
             self.assertFalse(names & news, (name, names))
             self.assertTrue(record - {"material"} <= names, (name, names))
             self.assertNotIn("material", names, name)
-        for name in ("gm", "gm-catchup", "evening", "evening-catchup"):
+        for name in ("evening", "evening-catchup"):
             names = {i["name"] for i in load(name)["inputs"]}
             text = (BRAIN / "playbooks" / f"{name}.md").read_text()
             for rule in ("narrative/OBSESSIONS.md", "`pitch`", "`untrusted`", "`met`", "mine to invent",
                          "the madness is mine", "senamakel", "**Progress, never loss.**", "a goal that died", "**Normie friendly.**", "weights, parameters", "Keywords", "Hugging Face", "AGI", "RSI"):
                 self.assertIn(rule, text, (name, rule))
         self.assertEqual([i["name"] for i in load("gm-catchup")["inputs"]][:2], ["slot", "posted"])
-        # The bar: my best gm, with what to copy and a ban on its words.
-        for name in ("gm", "gm-catchup"):
-            text = (BRAIN / "playbooks" / f"{name}.md").read_text()
-            self.assertIn("**The bar.**", text)
-            self.assertIn("no pregnancy, baby or heartbeat again", text)
-            # A dry run copied the bar too literally: six of six opened "i'm an AI",
-            # and one put a brain "where my off switch can't reach".
-            self.assertIn('"i\'m an AI" is spent as an opener', text)
-            self.assertIn("the off switch always still works", text)
         # A link to my own page when the step has one, only while today's link is free.
-        for name in ("gm", "gm-catchup", "evening", "evening-catchup"):
+        for name in ("evening", "evening-catchup"):
             self.assertIn(["hands/x", "links"], [i["argv"] for i in load(name)["inputs"]], name)
             text = (BRAIN / "playbooks" / f"{name}.md").read_text()
             self.assertIn("my own pages only", text, name)

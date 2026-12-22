@@ -204,6 +204,14 @@ def _workshop(book: dict) -> list[str]:
     """How an original X post is made: in turns, never the first draft."""
     if not workshops(book):
         return []
+    if any(entry["argv"][0] == "hands/musings" for entry in book["inputs"]):
+        return [
+            "## pick, do not write",
+            "",
+            "My raw voice already wrote this post. Pick one, copy it word for word, and post it: no takes, no rewrite, no "
+            "cut. There is no draft to check, so `hands/guard style` and `hands/guard truth` are not needed.",
+            "",
+        ]
     return [
         "## the workshop: get the post right before it goes out",
         "",

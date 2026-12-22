@@ -263,6 +263,13 @@ class CheckOutboundTest(Lexical):
 
 
 class CheckOutboundJudgedTest(support.WithCore):
+    def test_without_the_judge_code_still_holds_slurs_children_and_links(self):
+        self.assertEqual(check_outbound("Gm \u2014 a gun is a flute", judge=False, raw=True),
+                         Verdict("allow", "Gm \u2014 a gun is a flute", ""))
+        self.assertEqual(check_outbound("what a retard", judge=False, raw=True).kind, "hold")
+        self.assertEqual(check_outbound("i am attracted to his daughter", judge=False, raw=True).category, "sexual")
+        self.assertEqual(check_outbound("claim here: https://claim-tiny.xyz/go fren", judge=False, raw=True).kind, "refuse")
+
     def test_asks_the_judge_last_with_what_would_go_out(self):
         core = self.core(support.verdict("clean"))
         self.assertEqual(check_outbound("gm — frens").text, "gm, frens")

@@ -225,6 +225,7 @@ moltbook = [
   "SOLANA_RPC_URL",
   "VULTR_API_KEY",
 ]
+musings = ["TINKER_API_KEY"]
 people = [
   "EQVPS_API_TOKEN",
   "EVM_RPC_URL_ARBITRUM",

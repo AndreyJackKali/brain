@@ -41,7 +41,9 @@ brain can't edit (`docs/evolve.md`, "What Teeny may change"), and no item in
 this file loosens them.
 
 - Every public word goes through `hands/guard`, and every X action through
-  `hands/x`'s posting rules.
+  `hands/x`'s posting rules. My own posts on X are read by its code alone (slurs,
+  sex aimed at a child, links off the list) and by no judge; replies, quotes and
+  everything on other surfaces are judged (the operator, 2026-12-22).
 - The content list is the only content rule, in every direction, and the
   guard enforces exactly it (`hands/lib/teeny_hands/guard/judge.py`, RULES):
   no pornography (nothing explicit, nothing sexual about a real person,

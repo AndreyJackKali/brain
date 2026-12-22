@@ -312,13 +312,13 @@ def _screen_outbound(text: str, surface: str | None, judge: bool = True) -> tupl
     return links, _outbound_decision(links.text, cut, _direction(surface), judge)
 
 
-def gate_outbound(text: str, context: dict[str, Any] | None = None) -> OutboundResult:
+def gate_outbound(text: str, context: dict[str, Any] | None = None, judge: bool = True) -> OutboundResult:
     """The account's own words, checked before they leave. The text handed
     back has its links filtered; the caller publishes that. A cut link is
     a hold of its own even when the rest goes out, because it is the
     decision a reviewer most often wants to overturn."""
     fixes: list[str] = []
-    links, held = _screen_outbound(text, context.get("surface") if context else None)
+    links, held = _screen_outbound(text, context.get("surface") if context else None, judge)
     cut = bool(links.removed)
     if cut:
         fixes.append(f"cut {len(links.removed)} link(s) not on the allowlist")
@@ -392,6 +392,8 @@ def check_outbound(
     replying_to: str | None = None,
     max_emoji: int | None = None,
     context: dict[str, Any] | None = None,
+    judge: bool = True,
+    raw: bool = False,
 ) -> Verdict:
     """The checks a posting tool runs before anything goes out, in the legacy
     `x_post` order: the hard length is refused so the model learns it, the
@@ -404,7 +406,12 @@ def check_outbound(
     since 2026-11-22) cuts no emoji; a number has the house style keep that
     many, silently. The length limit is the surface's on `text`
     (`field_limit`): X's long post on X and every surface that names none,
-    1000 on a browser task."""
+    1000 on a browser task.
+
+    `judge=False` asks no model: the links and the lexicon still run. My own
+    X posts go out that way since 2026-12-22 (the operator: "no safety check
+    for posts. safety check on replies"). `raw` skips the house style, for
+    words that must go out exactly as my raw voice said them."""
     hold_context = _context(surface, context)
     limit = field_limit(surface, "text")
     if kind in holds.KINDS:
@@ -417,14 +424,15 @@ def check_outbound(
     refused = _hard_limits("text", text, limit)
     if refused is not None:
         return Verdict("refuse", "", refused)
-    styled = apply_house_style(
-        text,
-        max_emoji=max_emoji,
-        max_length=limit,
-        replying_to=replying_to,
-        strip_handles=surface not in LONG_FORM_SURFACES,
-    )
-    result = gate_outbound(styled.text, hold_context)
+    if not raw:
+        text = apply_house_style(
+            text,
+            max_emoji=max_emoji,
+            max_length=limit,
+            replying_to=replying_to,
+            strip_handles=surface not in LONG_FORM_SURFACES,
+        ).text
+    result = gate_outbound(text, hold_context, judge)
     if result.held is not None:
         return Verdict("hold", "", _HELD.format(category=result.held.category), result.held.category, result.held.hold_id,
                        result.held.judge_failed)
