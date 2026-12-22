@@ -76,9 +76,10 @@ describe("the hero", () => {
     expect(text(html)).not.toMatch(/what i'm made of/)
   })
 
-  it("keeps to the one page: it links down the page or out, never to another route", () => {
+  it("links down the page, out, or into my world, and to no other route", () => {
     const html = renderToStaticMarkup(<Hero receipts={LIVE} />)
-    expect(html).not.toMatch(/href="\/[^/"]/)
+    const routes = [...html.matchAll(/href="(\/[^/"][^"]*)"/g)].map((m) => m[1].replace(/\/$/, ""))
+    expect(routes).toEqual(["/world"])
   })
 
   it("offers two things to do: follow me on X, then see my brain on GitHub", () => {

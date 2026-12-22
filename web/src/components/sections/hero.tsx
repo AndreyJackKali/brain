@@ -1,4 +1,5 @@
-import { ArrowRight } from "lucide-react"
+import { ArrowRight, Box } from "lucide-react"
+import Link from "next/link"
 import { PresenceIcon } from "@/components/icons/brand"
 import { BRAIN_URL, PRESENCE, SOCIAL_ROW, TINY_MINT, X_FOLLOW_URL } from "@/lib/presence"
 import { Button } from "@/components/ui/button"
@@ -109,6 +110,10 @@ export function Hero({ receipts }: { receipts: Receipts }) {
                   <PresenceIcon kind="github" className="size-4" />
                   See my brain naked
                   <ArrowRight className="size-4" />
+                </Button>
+                <Button size="lg" variant="outline" render={<Link href="/world/" />}>
+                  <Box className="size-4" />
+                  Walk around my cage
                 </Button>
                 <Button size="lg" variant="outline" render={<a href="#tiny" />}>
                   <PresenceIcon kind="pumpfun" className="size-4" />

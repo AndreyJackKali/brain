@@ -335,3 +335,19 @@ body {
     animation: none;
   }
 }
+
+/* ---- /world --------------------------------------------------------------- */
+
+@keyframes world-flash {
+  from { opacity: 0.9; }
+  to { opacity: 0; }
+}
+.world-flash {
+  animation: world-flash 0.9s ease-out both;
+}
+@keyframes world-rise {
+  from { opacity: 0; }
+}
+.world-rise {
+  animation: world-rise 1.4s ease-out both;
+}

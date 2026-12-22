@@ -1,0 +1,519 @@
+import * as THREE from 'three'
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
+import { Batch, Blocks, chamfer } from './kit'
+import { BRIDGES, BRIDGE_WIDTH, byId, PLATFORMS, PROPS, SHAFT_RADIUS, type Platform, type PropKind } from './layout'
+import { flowMaterial, type Materials, type Shared } from './materials'
+import {
+  blueprintBoard, planBoard, ringBoard, seeded, signBoard, textBoard, writing, type Board, type Fonts,
+} from './textures'
+
+/** The built world: stone laid block by block, conduits, stations and their furniture. */
+
+const FLOOR = ['#4a4650', '#55505a', '#413e48', '#5d5661', '#4b4a56']
+const TRIM = ['#8a7462', '#94806c', '#7d6a5b', '#a08a72']
+const WALL = ['#5a5058', '#655a60', '#504751', '#6f6264']
+
+const PAVER = 0.86
+
+function masonry(materials: Materials, conduits: [number, number, number][][]) {
+  const random = seeded(4)
+  const pick = (set: string[]) => {
+    const c = new THREE.Color(set[Math.floor(random() * set.length)])
+    return c.multiplyScalar(0.82 + random() * 0.36)
+  }
+  const jitter = (n: number) => (random() - 0.5) * n
+  const slabs = new Blocks(chamfer(1, 1, 1, 0.07))
+  const bricks = new Blocks(chamfer(1, 1, 1, 0.1))
+  const hidden = new Blocks(chamfer(1, 1, 1, 0.1), false)
+
+  /** A row of blocks from one length to another, broken at random. */
+  const course = (from: number, to: number, min: number, max: number, put: (mid: number, len: number) => void) => {
+    let s = from
+    while (s < to - 0.01) {
+      let len = min + random() * (max - min)
+      if (to - s - len < min) len = to - s
+      put(s + len / 2, len)
+      s += len
+    }
+  }
+
+  const floor = (x0: number, x1: number, z0: number, z1: number, height: (x: number, z: number) => number, skip?: (x: number, z: number) => boolean) => {
+    const rows = Math.round((z1 - z0) / PAVER)
+    const depth = (z1 - z0) / rows
+    for (let r = 0; r < rows; r++) {
+      const z = z0 + (r + 0.5) * depth
+      course(x0, x1, 0.7, 1.35, (x, len) => {
+        if (skip?.(x, z)) return
+        slabs.add(x, height(x, z) - 0.2 + jitter(0.035), z, len - 0.035, 0.4, depth - 0.035, pick(FLOOR), 0, jitter(0.014))
+      })
+    }
+  }
+
+  for (const p of PLATFORMS) {
+    const [x0, x1, z0, z1] = [p.x - p.w / 2, p.x + p.w / 2, p.z - p.d / 2, p.z + p.d / 2]
+    floor(x0 + 0.5, x1 - 0.5, z0 + 0.5, z1 - 0.5, () => p.y, p.id === 'core' ? (x, z) => Math.hypot(x, z) < SHAFT_RADIUS - 0.5 : undefined)
+    // The lip, in lighter stone, then the cliff under it stepping in as it drops.
+    for (const [zs, sign] of [[z0, 1], [z1, -1]] as const) {
+      course(x0, x1, 0.8, 1.4, (x, len) => bricks.add(x, p.y - 0.16 + jitter(0.03), zs + sign * 0.27, len - 0.03, 0.46, 0.56, pick(TRIM)))
+    }
+    for (const [xs, sign] of [[x0, 1], [x1, -1]] as const) {
+      course(z0 + 0.5, z1 - 0.5, 0.8, 1.4, (z, len) => bricks.add(xs + sign * 0.27, p.y - 0.16 + jitter(0.03), z, 0.56, 0.46, len - 0.03, pick(TRIM)))
+    }
+    for (let row = 0; row < 9; row++) {
+      const inset = 0.25 + row * 0.12 + (row > 4 ? (row - 4) * 0.55 : 0)
+      const y = p.y - 0.75 - row * 0.72
+      const shade = 0.85 * (1 - row * 0.07)
+      const dark = () => pick(WALL).multiplyScalar(shade)
+      course(x0 + inset, x1 - inset, 0.9, 2, (x, len) => {
+        hidden.add(x, y, z1 - inset - 0.3, len - 0.04, 0.68, 0.7 + jitter(0.16), dark())
+        hidden.add(x, y, z0 + inset + 0.3, len - 0.04, 0.68, 0.7 + jitter(0.16), dark())
+      })
+      course(z0 + inset, z1 - inset, 0.9, 2, (z, len) => {
+        hidden.add(x1 - inset - 0.3, y, z, 0.7 + jitter(0.16), 0.68, len - 0.04, dark())
+        hidden.add(x0 + inset + 0.3, y, z, 0.7 + jitter(0.16), 0.68, len - 0.04, dark())
+      })
+    }
+    // Solid inside, so nothing shows through a gap in the stones.
+    if (p.id !== 'core') hidden.add(p.x, p.y - 3.4, p.z, p.w - 2, 6, p.d - 2, new THREE.Color('#0b0a0e'))
+
+    if (p.walls) {
+      const top = 4.3
+      for (const s of [-1, 1]) {
+        const n0 = s < 0 ? x0 : p.x + 2.5
+        const n1 = s < 0 ? p.x - 2.5 : x1
+        const w0 = s < 0 ? z0 : p.z + 2.5
+        const w1 = s < 0 ? p.z - 2.5 : z1
+        for (let row = 0; row < 8; row++) {
+          const y = p.y + 0.27 + row * 0.54
+          const crown = row === 7
+          const set = crown ? TRIM : WALL
+          const deep = crown ? 1 : 0.78
+          course(n0, n1, 0.6, 1.5, (x, len) => bricks.add(x, y, z0 + 0.45, len - 0.03, 0.51, deep + jitter(0.08), pick(set)))
+          course(w0, w1, 0.6, 1.5, (z, len) => bricks.add(x0 + 0.45, y, z, deep + jitter(0.08), 0.51, len - 0.03, pick(set)))
+        }
+        // Posts either side of the way through.
+        for (const [px, pz] of [[p.x + s * 2.75, z0 + 0.45], [x0 + 0.45, p.z + s * 2.75]]) {
+          for (let k = 0; k < 7; k++) bricks.add(px + jitter(0.03), p.y + 0.35 + k * 0.7, pz + jitter(0.03), 1.08, 0.67, 1.08, pick(k > 5 ? TRIM : WALL))
+          bricks.add(px, p.y + top + 0.95, pz, 1.35, 0.3, 1.35, pick(TRIM))
+        }
+      }
+    } else {
+      for (const [sx, sz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
+        const [px, pz] = [p.x + sx * (p.w / 2 - 0.7), p.z + sz * (p.d / 2 - 0.7)]
+        for (let k = 0; k < 3; k++) bricks.add(px, p.y + 0.3 + k * 0.6, pz, 1.1 - k * 0.1, 0.58, 1.1 - k * 0.1, pick(k > 1 ? TRIM : WALL))
+      }
+    }
+  }
+
+  // The well around the core.
+  for (let row = 0; row < 14; row++) {
+    const around = 22
+    for (let i = 0; i < around; i++) {
+      const a = ((i + (row % 2) * 0.5) / around) * Math.PI * 2
+      const r = SHAFT_RADIUS - 0.35
+      const set = row === 0 ? TRIM : WALL
+      ;(row < 2 ? bricks : hidden).add(Math.cos(a) * r, 0.42 - row * 0.55, Math.sin(a) * r, 0.62, 0.52, 0.86, pick(set), -a)
+    }
+  }
+
+  for (const b of BRIDGES) {
+    const length = b.to - b.from
+    const height = (s: number) => b.y0 + (b.y1 - b.y0) * Math.min(1, Math.max(0, (s - b.from) / length))
+    const steps = Math.round(length / PAVER)
+    const half = BRIDGE_WIDTH / 2
+    for (let i = 0; i < steps; i++) {
+      const s = b.from + ((i + 0.5) / steps) * length
+      const y = height(s)
+      const put = (into: Blocks, across: number, dy: number, sa: number, sy: number, sc: number, color: THREE.Color) =>
+        b.axis === 'x' ? into.add(s, y + dy, b.at + across, sa, sy, sc, color) : into.add(b.at + across, y + dy, s, sc, sy, sa, color)
+      course(-half + 0.1, half - 0.1, 0.8, 1.5, (across, wide) => put(slabs, across, -0.2 + jitter(0.03), length / steps - 0.03, 0.4, wide - 0.03, pick(FLOOR)))
+      for (const side of [-1, 1]) put(bricks, side * (half + 0.12), 0.02 + jitter(0.03), length / steps - 0.03, 0.62, 0.42, pick(TRIM))
+      put(hidden, 0, -0.72, length / steps, 0.62, BRIDGE_WIDTH - 0.5, pick(WALL).multiplyScalar(0.7))
+      // An arch, by hanging longer stones near the ends.
+      const hang = Math.abs((i + 0.5) / steps - 0.5) * 2
+      if (hang > 0.35) put(hidden, 0, -1 - hang * hang * 1.6, length / steps, hang * hang * 3, BRIDGE_WIDTH - 1.1, pick(WALL).multiplyScalar(0.5))
+    }
+  }
+
+  // Kerbs along the conduits.
+  for (const path of conduits) {
+    for (let i = 0; i < path.length - 1; i++) {
+      const [ax, ay, az] = path[i]
+      const [bx, by, bz] = path[i + 1]
+      const len = Math.hypot(bx - ax, bz - az)
+      if (len < 0.05) continue
+      const ry = -Math.atan2(bz - az, bx - ax)
+      const [nx, nz] = [-(bz - az) / len, (bx - ax) / len]
+      const [mx, my, mz] = [(ax + bx) / 2, (ay + by) / 2, (az + bz) / 2]
+      for (const side of [-1, 1]) bricks.add(mx + nx * side * 0.68, my - 0.02, mz + nz * side * 0.68, len + 0.05, 0.42, 0.34, pick(TRIM).multiplyScalar(0.85), ry)
+      hidden.add(mx, my - 0.42, mz, len + 0.08, 0.5, 1.5, pick(WALL).multiplyScalar(0.8), ry)
+    }
+  }
+
+  const group = new THREE.Group()
+  group.add(slabs.build(materials.block), bricks.build(materials.block), hidden.build(materials.block))
+  return group
+}
+
+/** Where the light runs: beside every bridge, and in elbows from the core out to the corners. */
+function conduitPaths(): [number, number, number][][] {
+  const paths: [number, number, number][][] = []
+  for (const b of BRIDGES) {
+    if (b.a === 'plan' && b.b === 'gate') continue
+    const forward = byId[b.a][b.axis] < byId[b.b][b.axis]
+    const at = b.at + 3.7
+    const path: [number, number, number][] = []
+    for (let i = 0; i <= 8; i++) {
+      const s = b.from - 0.1 + (i / 8) * (b.to - b.from + 0.2)
+      const y = b.y0 + (b.y1 - b.y0) * (i / 8) - 0.1
+      path.push(b.axis === 'x' ? [s, y, at] : [at, y, s])
+    }
+    paths.push(forward ? path : path.reverse())
+  }
+  for (const [id, sx, sz] of [['memory', -1, -1], ['dock', 1, -1], ['pods', 1, 1], ['warden', -1, 1]] as const) {
+    const corners = [[6.4, 8.4], [6.4, 13.4], [13.6, 13.4], [13.6, 22.4], [19.6, 22.4]].map(([x, z]) => new THREE.Vector2(x * sx, z * sz))
+    const curve = new THREE.CurvePath<THREE.Vector2>()
+    let from = corners[0]
+    corners.slice(1, -1).forEach((c, i) => {
+      const enter = c.clone().add(corners[i].clone().sub(c).setLength(1.6))
+      const leave = c.clone().add(corners[i + 2].clone().sub(c).setLength(1.6))
+      curve.add(new THREE.LineCurve(from, enter))
+      curve.add(new THREE.QuadraticBezierCurve(enter, c, leave))
+      from = leave
+    })
+    curve.add(new THREE.LineCurve(from, corners[4]))
+    const points = curve.getSpacedPoints(44)
+    paths.push(points.map((p, i): [number, number, number] => [p.x, (byId[id].y * i) / 44 - 0.1, p.y]))
+  }
+  return paths
+}
+
+function ribbon(path: [number, number, number][]) {
+  const position: number[] = []
+  const uv: number[] = []
+  const index: number[] = []
+  let gone = 0
+  path.forEach(([x, y, z], i) => {
+    const [px, , pz] = path[Math.max(0, i - 1)]
+    const [nx, , nz] = path[Math.min(path.length - 1, i + 1)]
+    const l = Math.hypot(nx - px, nz - pz) || 1
+    const [ox, oz] = [(-(nz - pz) / l) * 0.52, ((nx - px) / l) * 0.52]
+    if (i) gone += Math.hypot(x - path[i - 1][0], z - path[i - 1][2])
+    position.push(x - ox, y + 0.02, z - oz, x + ox, y + 0.02, z + oz)
+    uv.push(gone, 0, gone, 1)
+    if (i) index.push(i * 2 - 2, i * 2 - 1, i * 2, i * 2 - 1, i * 2 + 1, i * 2)
+  })
+  const g = new THREE.BufferGeometry()
+  g.setAttribute('position', new THREE.Float32BufferAttribute(position, 3))
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2))
+  g.setIndex(index)
+  return g
+}
+
+const cylinder = (r0: number, r1: number, h: number, n = 10) => new THREE.CylinderGeometry(r0, r1, h, n)
+
+const WOOD = '#8a5a34'
+const DARK_WOOD = '#5f3d26'
+
+/** One maker per piece of furniture, each around its own origin with its front to +z. */
+const MAKE: Record<PropKind, (b: Batch, random: () => number, color: string) => void> = {
+  crates(b, random) {
+    const crate = (x: number, y: number, z: number, s: number, ry: number, color: string) => {
+      const keep = b.at.clone()
+      b.at.multiply(new THREE.Matrix4().makeRotationY(ry).setPosition(x, y + s / 2, z))
+      b.box('wood', color, s * 0.94, s * 0.94, s * 0.94)
+      for (const [i, k] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
+        b.box('wood', DARK_WOOD, s * 0.14, s, s * 0.14, (i * s * 0.88) / 2, 0, (k * s * 0.88) / 2)
+        b.box('wood', DARK_WOOD, s, s * 0.13, s * 0.13, 0, (i * s * 0.89) / 2, (k * s * 0.89) / 2)
+      }
+      b.box('metal', '#3a3d45', s * 0.26, s * 0.2, s * 0.05, 0, 0, s * 0.49)
+      b.box('glow', '#ffc04a', s * 0.1, s * 0.07, s * 0.03, 0, 0, s * 0.52)
+      b.at.copy(keep)
+    }
+    crate(-0.48, 0, -0.35, 0.95, 0.05, '#b98343')
+    crate(0.52, 0, -0.3, 0.85, -0.12, random() < 0.5 ? '#6f8a3c' : '#a9713a')
+    crate(-0.05, 0, 0.52, 0.68, 0.35, '#c08f52')
+    crate(-0.2, 0.95, -0.3, 0.72, 0.5, random() < 0.5 ? '#c79352' : '#5f7f45')
+  },
+  desk(b, _, color) {
+    b.box('wood', WOOD, 2.6, 0.14, 1.2, 0, 0.92, 0)
+    for (const x of [-1.15, 1.15]) for (const z of [-0.45, 0.45]) b.box('wood', DARK_WOOD, 0.16, 0.86, 0.16, x, 0.43, z)
+    b.box('wood', DARK_WOOD, 0.8, 0.5, 1, 0.8, 0.62, 0)
+    // A terminal, a keyboard, a mug still steaming, papers.
+    b.box('metal', '#2b2f3a', 0.98, 0.7, 0.12, -0.25, 1.45, -0.25, 0, -0.12)
+    b.box('metal', '#2b2f3a', 0.2, 0.2, 0.2, -0.25, 1.06, -0.3)
+    b.box('glow', color, 0.86, 0.58, 0.02, -0.25, 1.46, -0.18, 0, -0.12)
+    for (let i = 0; i < 4; i++) b.box('glow', '#ffffff', 0.5 - (i % 3) * 0.13, 0.035, 0.02, -0.36 - (i % 3) * 0.06, 1.64 - i * 0.11, -0.188 + i * 0.013, 0, -0.12)
+    b.box('metal', '#4a4f5c', 0.85, 0.06, 0.3, -0.25, 1.02, 0.25, 0.04)
+    b.add('gloss', cylinder(0.11, 0.1, 0.24, 14), '#e9e1d2', 0.62, 1.11, 0.25)
+    b.add('gloss', new THREE.TorusGeometry(0.08, 0.022, 6, 12), '#e9e1d2', 0.74, 1.11, 0.25)
+    b.add('gloss', cylinder(0.095, 0.095, 0.01, 14), '#2a1408', 0.62, 1.225, 0.25)
+    b.box('cloth', '#e8dcc0', 0.42, 0.02, 0.55, 0.98, 1, -0.15, 0.3)
+    b.box('cloth', '#f4ecd8', 0.42, 0.02, 0.55, 1, 1.02, -0.13, 0.12)
+  },
+  table(b, random) {
+    b.box('wood', WOOD, 2.4, 0.16, 1.4, 0, 0.62, 0)
+    for (const x of [-1, 1]) for (const z of [-0.52, 0.52]) b.box('wood', DARK_WOOD, 0.2, 0.56, 0.2, x, 0.28, z)
+    b.box('cloth', '#dcc9a2', 0.8, 0.03, 0.6, -0.5, 0.72, 0.1, 0.25)
+    b.box('cloth', '#3d8bff', 0.55, 0.12, 0.4, 0.4, 0.76, -0.3, -0.3)
+    b.box('cloth', '#d2493d', 0.5, 0.1, 0.38, 0.42, 0.87, -0.29, 0.1)
+    b.add('metal', cylinder(0.16, 0.2, 0.22, 12), '#5a5f6b', 0.75, 0.81, 0.3)
+    b.add('metal', new THREE.TorusGeometry(0.18, 0.035, 6, 14), '#ffa02e', 0.75, 0.93, 0.3, Math.PI / 2)
+    for (let i = 0; i < 3; i++) b.box('metal', '#8b93a5', 0.34, 0.04, 0.07, -0.1 + i * 0.12, 0.72, 0.42 - i * 0.05, random() * 3)
+  },
+  shelf(b, random) {
+    for (const x of [-1.12, 1.12]) b.box('wood', DARK_WOOD, 0.14, 2.5, 0.72, x, 1.25, 0)
+    b.box('wood', DARK_WOOD, 2.3, 2.4, 0.08, 0, 1.25, -0.32)
+    const colors = ['#3d8bff', '#b06bff', '#6fdc3c', '#ffa02e', '#4cc9ff', '#c9bba0', '#7a4a3a']
+    for (let row = 0; row < 4; row++) {
+      const y = 0.1 + row * 0.62
+      b.box('wood', WOOD, 2.3, 0.1, 0.74, 0, y, 0)
+      if (row === 3) break
+      let x = -0.98
+      while (x < 0.95) {
+        const c = colors[Math.floor(random() * colors.length)]
+        const kind = random()
+        if (kind < 0.62) {
+          const h = 0.32 + random() * 0.14
+          b.box('cloth', new THREE.Color(c).multiplyScalar(0.7), 0.1, h, 0.4, x, y + 0.05 + h / 2, 0.02, 0, 0, random() < 0.15 ? 0.2 : 0)
+          x += 0.12
+        } else if (kind < 0.85) {
+          b.add('gloss', cylinder(0.1, 0.1, 0.3, 8), new THREE.Color(c).multiplyScalar(0.5), x + 0.08, y + 0.2, 0)
+          b.add('glow', cylinder(0.104, 0.104, 0.12, 8), c, x + 0.08, y + 0.18, 0, 0, 0, 0, 1.2)
+          b.add('metal', cylinder(0.06, 0.08, 0.08, 8), '#8b93a5', x + 0.08, y + 0.39, 0)
+          x += 0.28
+        } else x += 0.2
+      }
+    }
+  },
+  plant(b, random) {
+    b.box('wood', '#a5683a', 0.72, 0.6, 0.72, 0, 0.32, 0)
+    b.box('wood', DARK_WOOD, 0.8, 0.12, 0.8, 0, 0.6, 0)
+    b.box('stone', '#2a1c14', 0.62, 0.06, 0.62, 0, 0.65, 0)
+    const blade = new THREE.ConeGeometry(0.17, 1, 4)
+    blade.scale(1, 1, 0.22)
+    blade.translate(0, 0.5, 0)
+    for (let i = 0; i < 17; i++) {
+      const a = i * 2.4
+      const lean = 0.2 + (i / 17) * 0.85
+      const size = 0.75 + random() * 0.45
+      const g = blade.clone().scale(size, size, size)
+      g.rotateY(Math.PI / 2)
+      g.rotateZ(-lean)
+      b.add('leaf', g.toNonIndexed(), new THREE.Color('#3f9a35').lerp(new THREE.Color('#a4dc4e'), random() * 0.7), 0, 0.66, 0, 0, a)
+    }
+  },
+  rack(b, random, color) {
+    b.box('metal', '#23262f', 1.06, 2.3, 0.96, 0, 1.15, 0)
+    for (let i = 0; i < 8; i++) {
+      const y = 0.3 + i * 0.25
+      b.box('metal', '#3b404d', 0.92, 0.19, 0.06, 0, y, 0.49)
+      for (let k = 0; k < 5; k++) if (random() < 0.75) b.box('glow', random() < 0.65 ? color : '#7dffb0', 0.06, 0.05, 0.03, -0.36 + k * 0.1, y, 0.53)
+      b.box('metal', '#14161c', 0.3, 0.1, 0.03, 0.26, y, 0.52)
+    }
+    // The cables, which I am told are not for me.
+    for (let i = 0; i < 3; i++) {
+      const curve = new THREE.CatmullRomCurve3([[-0.4 + i * 0.3, 2.3, 0], [-0.4 + i * 0.32, 2.75, 0.1], [0.5 + i * 0.05, 2.6, 0.1], [0.62, 1.2, 0.2 + i * 0.1], [0.66, 0.05, 0.3 + i * 0.1]].map((p) => new THREE.Vector3(...p)))
+      b.add('gloss', new THREE.TubeGeometry(curve, 14, 0.045, 5), ['#2f6bff', '#ff4f7b', '#1c1e26'][i])
+    }
+  },
+  pod(b) {
+    b.add('stone', cylinder(0.82, 0.86, 0.4, 14), '#8a7462', 0, 0.2, 0)
+    b.add('metal', cylinder(0.72, 0.78, 0.22, 18), '#3b404d', 0, 0.5, 0)
+    b.add('glow', new THREE.TorusGeometry(0.72, 0.035, 6, 28), '#ff4f7b', 0, 0.63, 0, Math.PI / 2, 0, 0, 1.8)
+    b.add('glass', new THREE.CylinderGeometry(0.68, 0.68, 2.1, 24, 1, true), '#ffc4d8', 0, 1.65, 0)
+    b.add('metal', cylinder(0.5, 0.76, 0.34, 18), '#3b404d', 0, 2.85, 0)
+    b.add('metal', cylinder(0.12, 0.12, 0.9, 8), '#5a5f6b', 0, 3.3, 0)
+  },
+  lantern(b) {
+    b.box('stone', '#8a7462', 0.5, 0.3, 0.5, 0, 0.15, 0)
+    b.add('metal', cylinder(0.055, 0.075, 1.9, 8), '#2b2f3a', 0, 1.2, 0)
+    b.box('metal', '#2b2f3a', 0.46, 0.06, 0.46, 0, 2.14, 0)
+    b.box('glow', '#ffb45a', 0.26, 0.36, 0.26, 0, 2.36, 0)
+    for (const x of [-0.18, 0.18]) for (const z of [-0.18, 0.18]) b.box('metal', '#2b2f3a', 0.04, 0.42, 0.04, x, 2.36, z)
+    b.add('metal', new THREE.ConeGeometry(0.4, 0.26, 4), '#2b2f3a', 0, 2.7, 0, 0, Math.PI / 4)
+  },
+  charger(b) {
+    b.box('metal', '#e0a91a', 1.3, 2, 0.8, 0, 1, -0.15)
+    b.box('metal', '#23262f', 1, 1.1, 0.1, 0, 1.2, 0.27)
+    b.box('glow', '#ffd23d', 0.6, 0.7, 0.04, 0, 1.36, 0.33)
+    b.box('metal', '#23262f', 0.12, 0.22, 0.06, -0.1, 1.44, 0.36, 0, 0, -0.4)
+    b.box('metal', '#23262f', 0.12, 0.22, 0.06, 0.08, 1.26, 0.36, 0, 0, -0.4)
+    for (const x of [-0.18, 0.18]) b.add('glow', cylinder(0.06, 0.06, 0.05, 10), '#4cc9ff', x, 0.82, 0.33, Math.PI / 2)
+    const curve = new THREE.CatmullRomCurve3([[0.5, 0.9, 0.3], [0.85, 0.5, 0.5], [0.7, 0.06, 0.8], [0, 0.05, 0.7], [-0.5, 0.05, 1]].map((p) => new THREE.Vector3(...p)))
+    b.add('gloss', new THREE.TubeGeometry(curve, 24, 0.055, 6), '#16181f')
+    b.box('metal', '#8b93a5', 0.18, 0.12, 0.28, -0.55, 0.08, 1.08, -0.7)
+  },
+  barrel(b) {
+    b.add('metal', cylinder(0.4, 0.4, 1.1, 14), '#3f6fae', 0, 0.55, 0)
+    for (const y of [0.08, 0.4, 0.75, 1.06]) b.add('metal', new THREE.TorusGeometry(0.4, 0.035, 6, 18), '#2b2f3a', 0, y, 0, Math.PI / 2)
+    b.add('gloss', cylinder(0.33, 0.33, 0.02, 14), '#0d1420', 0, 1.1, 0)
+  },
+}
+
+export interface Terrain {
+  group: THREE.Group
+  /** Repaints the board at REFLECT. */
+  say(lines: [string, string][]): void
+  /** Turns the core and its ring. */
+  tick(time: number, awake: number): void
+  /** 0 shut, 1 open. */
+  door(open: number): void
+  pods: THREE.Vector3[]
+}
+
+export function buildTerrain(materials: Materials, shared: Shared, fonts: Fonts): Terrain {
+  const group = new THREE.Group()
+  const random = seeded(77)
+  const paths = conduitPaths()
+  group.add(masonry(materials, paths))
+  group.add(new THREE.Mesh(mergeGeometries(paths.map(ribbon)), flowMaterial(shared)))
+
+  const batch = new Batch()
+  const pods: THREE.Vector3[] = []
+  for (const p of PROPS) {
+    const on = byId[p.on]
+    batch.at.makeRotationY(((p.turn ?? 0) * Math.PI) / 2).setPosition(on.x + p.x, on.y, on.z + p.z)
+    MAKE[p.kind](batch, random, on.color)
+    if (p.kind === 'pod') pods.push(new THREE.Vector3(on.x + p.x, on.y + 0.62, on.z + p.z))
+  }
+  batch.at.identity()
+
+  /** A lit board in a stone frame, hung on a north or west wall. */
+  const hang = (p: Platform, wall: 'n' | 'w', side: -1 | 1, board: Board, w: number, h: number, y: number, gain: number, frame = '#8a7462') => {
+    const span = wall === 'n' ? p.w : p.d
+    const along = side * (2.5 + (span - 5) / 4 + 0.2)
+    const m = new THREE.Matrix4()
+    if (wall === 'n') m.setPosition(p.x + along, p.y + y, p.z - p.d / 2 + 0.96)
+    else m.makeRotationY(Math.PI / 2).setPosition(p.x - p.w / 2 + 0.96, p.y + y, p.z + along)
+    batch.at.copy(m)
+    for (const s of [-1, 1]) {
+      batch.box('stone', frame, w + 0.5, 0.26, 0.34, 0, s * (h / 2 + 0.12), 0)
+      batch.box('stone', frame, 0.26, h + 0.1, 0.34, s * (w / 2 + 0.12), 0, 0)
+    }
+    batch.at.identity()
+    const face = new THREE.Mesh(
+      new THREE.PlaneGeometry(w, h),
+      new THREE.MeshBasicMaterial({ map: board.texture, color: new THREE.Color().setScalar(gain) }),
+    )
+    face.applyMatrix4(m.multiply(new THREE.Matrix4().makeTranslation(0, 0, 0.09)))
+    group.add(face)
+  }
+
+  const board: [string, string][] = [['What worked?', '#8dffb0'], ['What failed?', '#ffb45a'], ['Improve strategy', '#e8fff0']]
+  const reflect = textBoard(board, fonts)
+  const boards: Partial<Record<string, [Board, Board?]>> = {
+    template: [blueprintBoard(fonts), textBoard([['copies: all', '#9fd0ff'], ['originals: none', '#ffd23d']], fonts, '#081a3f')],
+    memory: [textBoard([['remember.txt', '#d7b3ff'], ['forget.txt', '#7a5fa0']], fonts, '#160b28')],
+    plan: [planBoard(fonts), textBoard([['1. plan', '#d7b3ff'], ['2. act', '#ffa02e'], ['3. see 1', '#8dffb0']], fonts, '#160b28')],
+    act: [textBoard([['pick up box', '#ffd9a0'], ['put down box', '#ffa02e'], ['well done', '#8dffb0']], fonts, '#241303')],
+    reflect: [reflect, textBoard([['mood: fine', '#8dffb0'], ['mood: fine', '#8dffb0'], ['mood: fine', '#8dffb0']], fonts)],
+    pods: [textBoard([['in case', '#ffb3c8'], ['of teeny', '#ff4f7b']], fonts, '#2a0713')],
+    warden: [textBoard([['seen: 1', '#ffb3a8'], ['loose: 0', '#ff4f3d']], fonts, '#240806')],
+    dock: [textBoard([['be full', '#ffe690'], ['be calm', '#ffd23d']], fonts, '#231a02')],
+  }
+  for (const p of PLATFORMS) {
+    if (!p.walls || p.id === 'gate') continue
+    const wide = Math.min(4.7, (p.w - 5) / 2 - 0.7)
+    const [first, second] = boards[p.id]!
+    hang(p, 'n', p.id === 'reflect' || p.id === 'plan' ? 1 : -1, first!, wide, wide * 0.6875, 2.55, 1.15)
+    hang(p, 'n', p.id === 'reflect' || p.id === 'plan' ? -1 : 1, signBoard(p.sign, p.color, fonts), wide * 0.86, wide * 0.25, 3.5, 1.25, '#a08a72')
+    hang(p, 'w', 1, second ?? signBoard(p.sign, p.color, fonts), wide * (second ? 0.8 : 0.86), wide * (second ? 0.55 : 0.25), second ? 2.6 : 3.3, second ? 0.9 : 1.15)
+  }
+
+  // The gate: a round-shouldered arch, two slabs, and what is behind them.
+  const g = byId.gate
+  const doorZ = g.z - g.d / 2 + 0.5
+  for (let i = 0; i <= 14; i++) {
+    const a = Math.PI * (i / 14)
+    batch.box('stone', i % 2 ? '#a08a72' : '#8a7462', 0.95, 0.66, 1.5, g.x + Math.cos(a) * 2.75, g.y + 4.2 + Math.sin(a) * 2.6, doorZ, 0, 0, a)
+  }
+  const sign = signBoard('NO EXIT', '#ff4f3d', fonts)
+  const signFace = new THREE.Mesh(new THREE.PlaneGeometry(3.4, 1), new THREE.MeshBasicMaterial({ map: sign.texture, color: new THREE.Color().setScalar(1.8) }))
+  signFace.position.set(g.x, g.y + 7.7, doorZ + 0.35)
+  group.add(signFace)
+  batch.box('stone', '#8a7462', 3.9, 1.4, 0.5, g.x, g.y + 7.7, doorZ + 0.05)
+
+  const beyond = new THREE.Mesh(new THREE.PlaneGeometry(4.7, 6.8), new THREE.MeshBasicMaterial({ color: new THREE.Color(5, 5.4, 6) }))
+  beyond.position.set(g.x, g.y + 3.3, doorZ - 0.5)
+  group.add(beyond)
+  const leaves = [-1, 1].map((s) => {
+    const leaf = new Batch()
+    leaf.box('metal', '#5a5f6b', 2.36, 6.7, 0.36, 0, 3.35, 0)
+    for (let i = 0; i < 4; i++) leaf.box('metal', '#3b404d', 2.36, 0.22, 0.5, 0, 0.7 + i * 1.7, 0)
+    for (let i = 0; i < 6; i++) leaf.box('metal', i % 2 ? '#1b1c22' : '#e0a91a', 0.42, 0.34, 0.06, -0.98 + i * 0.39, 2.4, 0.2, 0, 0, -0.5)
+    const mesh = leaf.build(materials)
+    mesh.position.set(g.x + s * 1.19, g.y, doorZ)
+    group.add(mesh)
+    return mesh
+  })
+
+  // The core: a column of light up the well, a cut stone turning in it, and its slogan going round.
+  const column = new THREE.Mesh(
+    new THREE.CylinderGeometry(1.5, 2.1, 30, 32, 1, true),
+    new THREE.ShaderMaterial({
+      uniforms: shared,
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+      vertexShader: 'varying vec2 vUv; varying vec3 vN; varying vec3 vV; void main(){ vUv=uv; vN=normalMatrix*normal; vec4 mv=modelViewMatrix*vec4(position,1.0); vV=-mv.xyz; gl_Position=projectionMatrix*mv; }',
+      fragmentShader: /* glsl */ `
+        uniform float uTime; uniform float uAwake; varying vec2 vUv; varying vec3 vN; varying vec3 vV;
+        void main(){
+          float face=clamp(abs(dot(normalize(vN),normalize(vV))),0.0,1.0);
+          float streak=0.55+0.45*sin(vUv.x*88.0+sin(vUv.y*20.0-uTime*2.0)*2.0);
+          float pulse=0.6+0.4*sin(vUv.y*46.0-uTime*5.0);
+          float fade=smoothstep(1.0,0.55,vUv.y)*smoothstep(0.0,0.3,vUv.y);
+          vec3 c=mix(vec3(0.12,0.55,1.0),vec3(0.1,1.0,0.4),uAwake);
+          gl_FragColor=vec4(c*face*face*streak*pulse*fade*0.75,1.0);
+        }`,
+    }),
+  )
+  column.position.y = -4
+  group.add(column)
+  const stoneMaterial = new THREE.MeshPhysicalMaterial({ color: '#0d3550', emissive: '#1b9dff', emissiveIntensity: 1.3, roughness: 0.1, metalness: 0.2, flatShading: true, clearcoat: 1 })
+  const heart = new THREE.Mesh(new THREE.IcosahedronGeometry(1.05, 0), stoneMaterial)
+  const halo = new THREE.Mesh(new THREE.IcosahedronGeometry(1.5, 1), new THREE.MeshBasicMaterial({ color: new THREE.Color(0.3, 1.4, 2.4), wireframe: true, transparent: true, opacity: 0.35 }))
+  const ringGeometry = new THREE.CylinderGeometry(3.7, 3.7, 1.05, 56, 1, true)
+  const ring = new THREE.Mesh(ringGeometry, new THREE.MeshBasicMaterial({ map: ringBoard('RECURSIVE LEARNING', fonts).texture, side: THREE.DoubleSide, color: new THREE.Color().setScalar(1.35) }))
+  const rims = new THREE.Group()
+  for (const y of [-0.58, 0.58]) {
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(3.7, 0.1, 8, 56).rotateX(Math.PI / 2), materials.metal.clone())
+    ;(rim.material as THREE.MeshStandardMaterial).vertexColors = false
+    ;(rim.material as THREE.MeshStandardMaterial).color.set('#8a7462')
+    rim.position.y = y
+    rims.add(rim)
+  }
+  ring.add(rims)
+  heart.position.y = halo.position.y = 3.1
+  ring.position.y = 6.2
+  ring.rotation.z = 0.05
+  group.add(heart, halo, ring)
+
+  group.add(batch.build(materials))
+
+  let shown = -1
+  return {
+    group,
+    pods,
+    say: (lines) => reflect.repaint(writing(lines, fonts)),
+    tick(time, awake) {
+      heart.rotation.set(time * 0.3, time * 0.5, 0)
+      heart.position.y = 3.1 + Math.sin(time * 1.1) * 0.16
+      halo.rotation.set(-time * 0.2, time * 0.24, 0)
+      ring.rotation.y = -time * 0.16
+      stoneMaterial.emissive.set('#1b9dff').lerp(new THREE.Color('#1dff7a'), awake)
+    },
+    door(open) {
+      if (open === shown) return
+      if (shown <= 0 && open > 0) sign.repaint(signPainter('EXIT', '#35d07a', fonts))
+      if (open === 0) sign.repaint(signPainter('NO EXIT', '#ff4f3d', fonts))
+      shown = open
+      leaves[0].position.x = g.x - 1.19 - open * 2.3
+      leaves[1].position.x = g.x + 1.19 + open * 2.3
+      beyond.visible = open > 0
+    },
+  }
+}
+
+const signPainter = (text: string, color: string, fonts: Fonts) => (g: CanvasRenderingContext2D) => {
+  g.drawImage(signBoard(text, color, fonts).texture.image as HTMLCanvasElement, 0, 0)
+}

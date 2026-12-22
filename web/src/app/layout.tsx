@@ -1,8 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { Chakra_Petch, Geist, JetBrains_Mono } from "next/font/google";
 import Script from "next/script";
-import { FollowPill } from "@/components/follow-pill";
-import { SiteFooter } from "@/components/site-footer";
 import "./globals.css";
 
 const geistSans = Geist({
@@ -82,8 +80,6 @@ gtag('config', '${GA_ID}');`}
           </>
         ) : null}
         <main className="flex-1">{children}</main>
-        <SiteFooter />
-        <FollowPill />
       </body>
     </html>
   );

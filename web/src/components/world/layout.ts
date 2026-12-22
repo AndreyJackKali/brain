@@ -1,0 +1,258 @@
+/**
+ * The map of my world, as plain data: stone terraces over a void, joined into
+ * one loop (template, plan, act, reflect) around the core. Everything that
+ * decides where a body can stand lives here, so it can be tested without a GPU.
+ *
+ * x runs east, z runs south, y is up. Units are roughly half a Teeny.
+ */
+
+export type PlatformId =
+  | 'core' | 'template' | 'memory' | 'plan' | 'dock' | 'act' | 'pods' | 'reflect' | 'warden' | 'gate'
+
+export interface Platform {
+  id: PlatformId
+  sign: string
+  x: number
+  z: number
+  /** The top of the floor. */
+  y: number
+  w: number
+  d: number
+  color: string
+  walls: boolean
+}
+
+export const PLATFORMS: Platform[] = [
+  { id: 'core', sign: '', x: 0, z: 0, y: 0, w: 17, d: 17, color: '#4cc9ff', walls: false },
+  { id: 'template', sign: 'TEMPLATE', x: -26, z: 0, y: 0, w: 16, d: 16, color: '#3d8bff', walls: true },
+  { id: 'memory', sign: 'MEMORY', x: -26, z: -26, y: 1.5, w: 13, d: 13, color: '#b06bff', walls: true },
+  { id: 'plan', sign: 'PLAN', x: 0, z: -26, y: 2, w: 16, d: 16, color: '#b06bff', walls: true },
+  { id: 'dock', sign: 'CHARGE', x: 26, z: -26, y: 1, w: 13, d: 13, color: '#ffd23d', walls: true },
+  { id: 'act', sign: 'ACT', x: 26, z: 0, y: 0, w: 16, d: 16, color: '#ffa02e', walls: true },
+  { id: 'pods', sign: 'SPARES', x: 26, z: 26, y: -1, w: 13, d: 13, color: '#ff4f7b', walls: true },
+  { id: 'reflect', sign: 'REFLECT', x: 0, z: 26, y: -2, w: 16, d: 16, color: '#6fdc3c', walls: true },
+  { id: 'warden', sign: 'WARDENS', x: -26, z: 26, y: -1, w: 13, d: 13, color: '#ff4f3d', walls: true },
+  { id: 'gate', sign: '', x: 0, z: -49, y: 3, w: 14, d: 12, color: '#e9f6ff', walls: true },
+]
+
+export const byId = Object.fromEntries(PLATFORMS.map((p) => [p.id, p])) as Record<PlatformId, Platform>
+
+/** The loop, in the order the arrows run. */
+export const LOOP: PlatformId[] = ['template', 'memory', 'plan', 'dock', 'act', 'pods', 'reflect', 'warden']
+
+export const LINKS: [PlatformId, PlatformId][] = [
+  ...LOOP.map((id, i): [PlatformId, PlatformId] => [id, LOOP[(i + 1) % LOOP.length]]),
+  ['core', 'template'], ['core', 'plan'], ['core', 'act'], ['core', 'reflect'],
+  ['plan', 'gate'],
+]
+
+export const BRIDGE_WIDTH = 4
+
+export interface Bridge {
+  a: PlatformId
+  b: PlatformId
+  /** Which way it runs. Both ends share the other coordinate. */
+  axis: 'x' | 'z'
+  /** Start and end along the axis, start < end. */
+  from: number
+  to: number
+  /** The shared coordinate. */
+  at: number
+  y0: number
+  y1: number
+}
+
+export const BRIDGES: Bridge[] = LINKS.map(([a, b]) => {
+  const p = byId[a]
+  const q = byId[b]
+  const axis = p.z === q.z ? 'x' : 'z'
+  const size = axis === 'x' ? 'w' : 'd'
+  const [lo, hi] = p[axis] < q[axis] ? [p, q] : [q, p]
+  return {
+    a, b, axis,
+    from: lo[axis] + lo[size] / 2,
+    to: hi[axis] - hi[size] / 2,
+    at: axis === 'x' ? p.z : p.x,
+    y0: lo.y,
+    y1: hi.y,
+  }
+})
+
+const clamp01 = (t: number) => Math.min(1, Math.max(0, t))
+
+/**
+ * The floor height under a point, or null over the void. `pad` keeps a body's
+ * centre that far in from every edge.
+ */
+export function groundAt(x: number, z: number, pad = 0): number | null {
+  for (const b of BRIDGES) {
+    const along = b.axis === 'x' ? x : z
+    const across = b.axis === 'x' ? z : x
+    if (along >= b.from && along <= b.to && Math.abs(across - b.at) <= BRIDGE_WIDTH / 2 - pad) {
+      return b.y0 + (b.y1 - b.y0) * clamp01((along - b.from) / (b.to - b.from))
+    }
+    // The mouth of a bridge, where the platform's own edge padding would stop a body.
+    const mouth = Math.abs(across - b.at) <= BRIDGE_WIDTH / 2 - pad
+    if (mouth && along > b.from - pad && along < b.from) return b.y0
+    if (mouth && along < b.to + pad && along > b.to) return b.y1
+  }
+  for (const p of PLATFORMS) {
+    if (Math.abs(x - p.x) <= p.w / 2 - pad && Math.abs(z - p.z) <= p.d / 2 - pad) return p.y
+  }
+  return null
+}
+
+export function platformAt(x: number, z: number): Platform | null {
+  return PLATFORMS.find((p) => Math.abs(x - p.x) <= p.w / 2 && Math.abs(z - p.z) <= p.d / 2) ?? null
+}
+
+/** The platforms to walk through to get from one to another. The core is never a shortcut: its shaft is in the way. */
+export function route(from: PlatformId, to: PlatformId): PlatformId[] {
+  const queue: PlatformId[][] = [[from]]
+  const seen = new Set<PlatformId>([from])
+  while (queue.length) {
+    const path = queue.shift()!
+    const last = path[path.length - 1]
+    if (last === to) return path
+    if (last === 'core' && last !== from) continue
+    for (const [a, b] of LINKS) {
+      const next = a === last ? b : b === last ? a : null
+      if (next && !seen.has(next)) {
+        seen.add(next)
+        queue.push([...path, next])
+      }
+    }
+  }
+  return []
+}
+
+export type PropKind = 'desk' | 'crates' | 'shelf' | 'plant' | 'rack' | 'pod' | 'lantern' | 'charger' | 'table' | 'barrel'
+
+/** Footprints, width by depth, before turning. */
+export const FOOTPRINT: Record<PropKind, [number, number]> = {
+  desk: [2.6, 1.2], crates: [2, 1.8], shelf: [2.4, 0.8], plant: [0.8, 0.8], rack: [1.1, 1],
+  pod: [1.7, 1.7], lantern: [0.5, 0.5], charger: [1.4, 1.2], table: [2.4, 1.4], barrel: [0.9, 0.9],
+}
+
+export interface Prop {
+  kind: PropKind
+  on: PlatformId
+  /** Offset from the platform's centre. */
+  x: number
+  z: number
+  /** Quarter turns. */
+  turn?: 0 | 1 | 2 | 3
+}
+
+export const PROPS: Prop[] = [
+  { on: 'template', kind: 'crates', x: -6.2, z: -4, turn: 1 },
+  { on: 'template', kind: 'desk', x: 4.8, z: -5.4 },
+  { on: 'template', kind: 'plant', x: 7, z: -7 },
+  { on: 'template', kind: 'rack', x: -6.9, z: 4 },
+  { on: 'template', kind: 'rack', x: -6.9, z: 5.2 },
+  { on: 'template', kind: 'crates', x: 5.6, z: 5.8 },
+  { on: 'template', kind: 'lantern', x: 7.2, z: 3 },
+  { on: 'template', kind: 'table', x: -3.8, z: 6 },
+  { on: 'memory', kind: 'shelf', x: -4.2, z: -5.4 },
+  { on: 'memory', kind: 'shelf', x: 4.2, z: -5.4 },
+  { on: 'memory', kind: 'shelf', x: -5.4, z: 4.2, turn: 1 },
+  { on: 'memory', kind: 'table', x: 4, z: 4 },
+  { on: 'memory', kind: 'lantern', x: 5.7, z: -3.2 },
+  { on: 'plan', kind: 'table', x: 4.8, z: -4.6 },
+  { on: 'plan', kind: 'desk', x: -5.2, z: -5.2 },
+  { on: 'plan', kind: 'plant', x: -7, z: -6.9 },
+  { on: 'plan', kind: 'shelf', x: -7, z: 4.6, turn: 1 },
+  { on: 'plan', kind: 'crates', x: 5.8, z: 5.6, turn: 1 },
+  { on: 'plan', kind: 'lantern', x: 7.2, z: -3 },
+  { on: 'plan', kind: 'barrel', x: -4.4, z: 6.8 },
+  { on: 'dock', kind: 'charger', x: -4, z: -5 },
+  { on: 'dock', kind: 'charger', x: 4, z: -5 },
+  { on: 'dock', kind: 'rack', x: -5.3, z: 3.4 },
+  { on: 'dock', kind: 'rack', x: -5.3, z: 4.6 },
+  { on: 'dock', kind: 'barrel', x: 4.8, z: 4.6 },
+  { on: 'act', kind: 'desk', x: 5, z: -5.2 },
+  { on: 'act', kind: 'crates', x: -6, z: -5.8 },
+  { on: 'act', kind: 'crates', x: -6.4, z: 5, turn: 1 },
+  { on: 'act', kind: 'crates', x: 5.8, z: 6 },
+  { on: 'act', kind: 'barrel', x: 7, z: 3.4 },
+  { on: 'act', kind: 'rack', x: 7, z: -6.9 },
+  { on: 'act', kind: 'lantern', x: -3.2, z: 7.2 },
+  { on: 'pods', kind: 'pod', x: -4.4, z: -4.6 },
+  { on: 'pods', kind: 'pod', x: 3.4, z: -4.6 },
+  { on: 'pods', kind: 'pod', x: 5.4, z: -4.6 },
+  { on: 'pods', kind: 'pod', x: -4.8, z: 4 },
+  { on: 'pods', kind: 'rack', x: 5.2, z: 4.8 },
+  { on: 'reflect', kind: 'desk', x: 4.6, z: -5 },
+  { on: 'reflect', kind: 'plant', x: 7, z: -6.8 },
+  { on: 'reflect', kind: 'table', x: 5, z: 5.2 },
+  { on: 'reflect', kind: 'shelf', x: -7, z: -4.8, turn: 1 },
+  { on: 'reflect', kind: 'crates', x: -6, z: 6 },
+  { on: 'reflect', kind: 'lantern', x: 7.2, z: 3 },
+  { on: 'reflect', kind: 'plant', x: -3.4, z: -7 },
+  { on: 'warden', kind: 'desk', x: 4.2, z: -4.8 },
+  { on: 'warden', kind: 'rack', x: -4.6, z: -5.3 },
+  { on: 'warden', kind: 'rack', x: -3.4, z: -5.3 },
+  { on: 'warden', kind: 'lantern', x: 5.6, z: 5.6 },
+  { on: 'gate', kind: 'lantern', x: -4.6, z: -3.4 },
+  { on: 'gate', kind: 'lantern', x: 4.6, z: -3.4 },
+  { on: 'gate', kind: 'crates', x: -5.4, z: 3.8 },
+]
+
+export const SHAFT_RADIUS = 3.1
+
+interface Block { x: number; z: number; hw: number; hd: number }
+
+const WALL = 0.9
+
+/** Everything solid, as boxes on the floor plan. */
+export const BLOCKS: Block[] = [
+  ...PROPS.map((p) => {
+    const [w, d] = FOOTPRINT[p.kind]
+    const turned = (p.turn ?? 0) % 2 === 1
+    return { x: byId[p.on].x + p.x, z: byId[p.on].z + p.z, hw: (turned ? d : w) / 2, hd: (turned ? w : d) / 2 }
+  }),
+  // The north and west walls, each split by the way through.
+  ...PLATFORMS.filter((p) => p.walls).flatMap((p) => {
+    const nLen = (p.w - 5) / 2
+    const wLen = (p.d - 5) / 2
+    return [-1, 1].flatMap((s) => [
+      { x: p.x + s * (2.5 + nLen / 2), z: p.z - p.d / 2 + WALL / 2, hw: nLen / 2, hd: WALL / 2 },
+      { x: p.x - p.w / 2 + WALL / 2, z: p.z + s * (2.5 + wLen / 2), hw: WALL / 2, hd: wLen / 2 },
+    ])
+  }),
+]
+
+/** Whether a body of this radius can stand here. */
+export function canStand(x: number, z: number, radius = 0.5, gateOpen = false): boolean {
+  if (groundAt(x, z, radius * 0.6) === null) return false
+  if (Math.hypot(x, z) < SHAFT_RADIUS + radius) return false
+  if (!gateOpen && z < byId.gate.z - byId.gate.d / 2 + 1.2 + radius) return false
+  return !BLOCKS.some((b) => {
+    const dx = Math.max(0, Math.abs(x - b.x) - b.hw)
+    const dz = Math.max(0, Math.abs(z - b.z) - b.hd)
+    return dx * dx + dz * dz < radius * radius
+  })
+}
+
+/** Moves a body, sliding along whatever stops it. */
+export function slide(x: number, z: number, dx: number, dz: number, radius = 0.5, gateOpen = false): [number, number] {
+  if (canStand(x + dx, z + dz, radius, gateOpen)) return [x + dx, z + dz]
+  if (dx && canStand(x + dx, z, radius, gateOpen)) return [x + dx, z]
+  if (dz && canStand(x, z + dz, radius, gateOpen)) return [x, z + dz]
+  return [x, z]
+}
+
+/** The corners a hauler walks, keeping to the right of each bridge. */
+export function haulLoop(reverse: boolean, lane = 0.95): [number, number][] {
+  const ids = reverse ? [...LOOP].reverse() : LOOP
+  const dir = (a: Platform, b: Platform): [number, number] => [Math.sign(b.x - a.x), Math.sign(b.z - a.z)]
+  return ids.map((id, i) => {
+    const here = byId[id]
+    const [ix, iz] = dir(byId[ids[(i + ids.length - 1) % ids.length]], here)
+    const [ox, oz] = dir(here, byId[ids[(i + 1) % ids.length]])
+    const straight = ix === ox && iz === oz
+    const rx = straight ? -iz : -iz - oz
+    const rz = straight ? ix : ix + ox
+    return [here.x + rx * lane, here.z + rz * lane]
+  })
+}
