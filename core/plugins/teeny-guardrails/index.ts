@@ -8,7 +8,7 @@
 //   tool_result_persist   synchronous; masks a typed keychain password.
 //   after_tool_call       observation only; feeds the screenshot sink. It is
 //                         never used to enforce anything.
-// Memory recall is not here: it is the teeny-cortexdb plugin's (plugins.slots.memory), so it
+// Memory recall is not here: it is the teeny-letta plugin's (plugins.slots.memory), so it
 // happens once. The memory tools it registers are judged here like every other tool.
 // A policy that fails to parse blocks every tool call: the plugin refuses when
 // it cannot tell what it should allow.

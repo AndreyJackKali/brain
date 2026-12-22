@@ -1,7 +1,7 @@
 {
-  "id": "teeny-cortexdb",
-  "name": "Teeny CortexDB memory",
-  "description": "Teeny's long-term memory on OpenClaw's memory slot: CortexDB recall into each turn, capture after a turn, and the memory tools.",
+  "id": "teeny-letta",
+  "name": "Teeny Letta memory",
+  "description": "Teeny's long-term memory on OpenClaw's memory slot: Letta recall into each turn, capture after a turn, and the memory tools.",
   "kind": "memory",
   "categories": ["memory"],
   "activation": {

@@ -1,21 +1,21 @@
-// The CortexDB client the plugin talks through: the core's own (src/memory/cortex.ts),
+// The Letta client the plugin talks through: the core's own (src/memory/letta.ts),
 // pointed at the configured URL, with the key memory_engine_set sealed in the engine file
 // when that file names the same endpoint. The engine file is read on every call, so a
 // boot that sets the engine after the Gateway is up is picked up; the client itself is
-// kept while the sealed key does not change (it remembers the actor CortexDB asked for).
+// kept while the sealed key does not change (it remembers the actor Letta asked for).
 import { dirname } from "node:path";
 import { Sealer } from "../../src/config/secrets.js";
-import { CortexClient, sameEndpoint } from "../../src/memory/cortex.js";
+import { LettaClient, sameEndpoint } from "../../src/memory/letta.js";
 import { loadEngine } from "../../src/memory/engine.js";
-import type { CortexPluginConfig } from "./config.js";
+import type { LettaPluginConfig } from "./config.js";
 
 export interface ClientSource {
   /** The client for this moment, or undefined when it cannot be built (a missing master key, say). */
-  get(): CortexClient | undefined;
+  get(): LettaClient | undefined;
 }
 
-export function clientSource(config: CortexPluginConfig, fetchImpl?: typeof fetch): ClientSource {
-  let cached: { sealed: string | undefined; client: CortexClient } | undefined;
+export function clientSource(config: LettaPluginConfig, fetchImpl?: typeof fetch): ClientSource {
+  let cached: { sealed: string | undefined; client: LettaClient } | undefined;
   return {
     get() {
       const stored = loadEngine(dirname(config.engineFile));
@@ -30,7 +30,7 @@ export function clientSource(config: CortexPluginConfig, fetchImpl?: typeof fetc
         }
       }
       try {
-        const client = new CortexClient({ endpoint: config.url, ...(apiKey ? { apiKey } : {}), scope: config.scope, ...(fetchImpl ? { fetch: fetchImpl } : {}) });
+        const client = new LettaClient({ endpoint: config.url, ...(apiKey ? { apiKey } : {}), scope: config.scope, ...(fetchImpl ? { fetch: fetchImpl } : {}) });
         cached = { sealed, client };
         return client;
       } catch {

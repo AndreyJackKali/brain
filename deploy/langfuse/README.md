@@ -84,12 +84,12 @@ curl -fsS http://127.0.0.1:3140/api/public/health
 ```
 
 Name the services: without them, `up` and `down` with the profile also act on
-every service without one, the spine and cortexdb included.
+every service without one, the spine and letta included.
 
 Then point the spine at the collector: add
 `TRACES_OTLP_URL=http://otel-collector:4318` to `secrets/spine.env`, and
-recreate cortexdb and the spine (`up -d cortexdb spine`). Adding
-`langfuse-net` to cortexdb recreates it, and the spine with it, the first
+recreate letta and the spine (`up -d letta spine`). Adding
+`langfuse-net` to letta recreates it, and the spine with it, the first
 time, so check `bin/evolve status` first, as for any spine restart. The
 boot log says `tracing the gateway's turns` once the plugin is in; the first
 boot installs it (about 15 seconds).
@@ -115,7 +115,7 @@ docker compose -f deploy/compose.yaml --profile langfuse stop \
 ```
 
 Not `--profile langfuse down`: `down` takes the whole project with it, the
-spine and cortexdb included.
+spine and letta included.
 
 ## Upgrading
 

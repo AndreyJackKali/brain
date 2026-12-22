@@ -142,6 +142,12 @@ for s in stages:
             elif ignored(path):
                 fail(f"COPY {src}: .dockerignore hides it from the build")
 
+# Postgres trusts loopback by default, and the mind's shell shares Letta's loopback.
+start = open(os.path.join(repo, "deploy/letta/start.sh")).read()
+auth, boot = start.find('export POSTGRES_INITDB_ARGS="--auth-host=scram-sha-256"'), start.find("\n/usr/local/bin/docker-entrypoint.sh postgres")
+if not 0 <= auth < boot:
+    fail("deploy/letta/start.sh: Postgres is initialised without --auth-host=scram-sha-256, so any password opens it")
+
 for failure in failures:
     print("FAIL " + failure, file=sys.stderr)
 if failures:

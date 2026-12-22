@@ -2,7 +2,7 @@
 // One agent per playbook, `pb-<name>`, generated here from the playbook the way the others are generated from
 // brain/agents/*.toml. It speaks in the act agent's voice (the same prompt, SOUL.md and IDENTITY.md), holds a
 // shell and nothing else, and teeny-guardrails holds that shell to exactly the commands nativeSpec lists. Its
-// memory is CortexDB's, recalled into each turn like any agent's (the recall policy is built from every def).
+// memory is Letta's, recalled into each turn like any agent's (the recall policy is built from every def).
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { loadAgentDef, type AgentDef } from "./definitions.js";
@@ -54,7 +54,7 @@ export function loadNativeDefs(brainDir: string, root: string): NativeLoad {
         sandboxFilesystemOnly: false,
         subagentAllowlist: [],
         browserViewOnly: false,
-        // CortexDB recall supplies the long-term memory, at the act agent's budget.
+        // Letta recall supplies the long-term memory, at the act agent's budget.
         omitMemoryContext: act?.omitMemoryContext ?? false,
         ...(act?.memoryBlockMaxTokens !== undefined ? { memoryBlockMaxTokens: act.memoryBlockMaxTokens } : {}),
         native: spec,

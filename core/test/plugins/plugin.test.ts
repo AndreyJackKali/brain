@@ -181,7 +181,7 @@ describe("the core no longer injects recall itself", () => {
     expect(existsSync(join(REPO, "core", "plugins", "teeny-guardrails", "recall.ts"))).toBe(false);
   });
 
-  it("leaves recall one home: teeny-cortexdb injects it once; the guardrails' own before_prompt_build is only the wake block", async () => {
+  it("leaves recall one home: teeny-letta injects it once; the guardrails' own before_prompt_build is only the wake block", async () => {
     const f = makeFixture();
     const prompt: string[] = [];
     const api = (id: string, config: unknown) => ({
@@ -193,10 +193,10 @@ describe("the core no longer injects recall itself", () => {
       registerTool: () => undefined,
     });
     (plugin as unknown as { register: (a: unknown) => void }).register(api("teeny-guardrails", { policy: JSON.parse(JSON.stringify(f.policy)) }));
-    const cortex = (await import("../../plugins/teeny-cortexdb/index.js")).default as unknown as { register: (a: unknown) => void };
-    cortex.register(
-      api("teeny-cortexdb", {
-        url: "http://127.0.0.1:3141",
+    const letta = (await import("../../plugins/teeny-letta/index.js")).default as unknown as { register: (a: unknown) => void };
+    letta.register(
+      api("teeny-letta", {
+        url: "http://127.0.0.1:8283",
         scope: "s",
         engineFile: "/e/memory-engine.json",
         masterKeyFile: "/e/key",
@@ -205,6 +205,6 @@ describe("the core no longer injects recall itself", () => {
         tools: { agents: [], resultTokens: 1, maxStoreChars: 1 },
       }),
     );
-    expect(prompt).toEqual(["teeny-guardrails", "teeny-cortexdb"]);
+    expect(prompt).toEqual(["teeny-guardrails", "teeny-letta"]);
   });
 });

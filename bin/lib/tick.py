@@ -24,7 +24,7 @@
    `drop_follow_up`, `feel` and `journal` are Teeny's own state (the wallet
    intents, `transfer`, `swap`, `bridge`, `x402_fetch` and `check_wallet`,
    go to hands/wallet like any other route, behind WALLET_MIND_ACTIONS): a note in
-   `mind_notes` (and CortexDB, when memory is on), a reminder in
+   `mind_notes` (and Letta, when memory is on), a reminder in
    `follow_ups` (set or cleared), a mood, a journal line. An answer that
    lands resolves the waiting follow-ups about what it answered (ANSWERS,
    _refs), so a reply parked behind a cap and sent later never comes back
@@ -1803,7 +1803,7 @@ def _mark(do: str, intent: Mapping[str, Any], status: str) -> None:
 
 
 def _learn(text: str, kind: str, confidence: float) -> bool | None:
-    """Into the core's memory (CortexDB when it is on), so recall can bring
+    """Into the core's memory (Letta when it is on), so recall can bring
     it back long after MEMORY.md has let it go. None when TEENY_MIND_LEARN=0."""
     if os.environ.get("TEENY_MIND_LEARN", "1") == "0":
         return None

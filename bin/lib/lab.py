@@ -18,7 +18,7 @@ LAB/secrets holds only what a boot needs: a fresh core token and master key,
 `teeny.env` with DRY_RUN=1 and nothing else (no hand has a key, so nothing can
 post, pay or push even if DRY_RUN were lost), and the model lines of the live
 `spine.env` (LADDER_URL, LADDER_API_KEY, SPINE_MODEL and the two tuning
-knobs). The memory store (CORTEX_*) is left out: a lab never writes Teeny's
+knobs). The memory store (LETTA_*) is left out: a lab never writes Teeny's
 long-term memory.
 
 `start` waits for /health and for bin/spine's "[spine] ready" (which it
@@ -50,7 +50,7 @@ CODE = Path(__file__).resolve().parents[2]
 #: The lines of the live spine.env a lab core needs: the model and nothing else.
 SPINE_KEYS = ("LADDER_URL", "LADDER_API_KEY", "SPINE_MODEL", "SPINE_NATIVE_TOOLS", "SPINE_CONTEXT_WINDOW")
 #: What a lab spine must never inherit from the process that starts it.
-DROP_PREFIXES = ("OPENHUMAN_", "TEENY_", "CORTEX_", "GITHUB_", "X_", "MOLTBOOK_", "WALLET_", "TELEGRAM_",
+DROP_PREFIXES = ("OPENHUMAN_", "TEENY_", "LETTA_", "GITHUB_", "X_", "MOLTBOOK_", "WALLET_", "TELEGRAM_",
                  "AGENTMAIL_", "RECEIPTS_", "DIARY_", "SPINE_", "LADDER_", "GH_")
 #: OPENHUMAN_CORE_BIN is the one exception: the image sets it, and bin/spine
 #: needs it to find the core.

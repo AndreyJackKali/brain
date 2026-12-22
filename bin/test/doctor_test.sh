@@ -494,11 +494,11 @@ good_gateway_config() {
           cron: {skipMissedJobs: true},
           plugins: {allow: ["browser"], slots: {memory: "none"}, entries: {"memory-core": {enabled: false}}}}'
 }
-# The same config with Teeny's memory plugin owning the slot, as the core writes it when CortexDB is configured.
-with_cortex='.plugins.slots.memory = "teeny-cortexdb" | .plugins.allow += ["teeny-cortexdb"]
-  | .plugins.load = {paths: ["/srv/teeny/core/plugins/teeny-cortexdb"]}
-  | .plugins.entries["teeny-cortexdb"] = {enabled: true, hooks: {allowConversationAccess: true},
-      config: {url: "http://127.0.0.1:3141", scope: "s", recall: {agents: {mind: {budgetTokens: 2000}}, timeoutMs: 5000}}}'
+# The same config with Teeny's memory plugin owning the slot, as the core writes it when Letta is configured.
+with_letta='.plugins.slots.memory = "teeny-letta" | .plugins.allow += ["teeny-letta"]
+  | .plugins.load = {paths: ["/srv/teeny/core/plugins/teeny-letta"]}
+  | .plugins.entries["teeny-letta"] = {enabled: true, hooks: {allowConversationAccess: true},
+      config: {url: "http://127.0.0.1:8283", scope: "s", recall: {agents: {mind: {budgetTokens: 2000}}, timeoutMs: 5000}}}'
 put_gateway_config() { # [JQ-FILTER]: write the good config, optionally broken by the filter
   mkdir -p "$root/state/openclaw"
   good_gateway_config | jq -c "${1:-.}" >"$root/state/openclaw/openclaw.json"
@@ -745,40 +745,40 @@ for broken in \
   'del(.plugins.slots)|plugins.slots.memory is not set' \
   '.plugins.slots.memory = "memory-core"|plugins.slots.memory is "memory-core"' \
   '.plugins.entries["memory-core"].enabled = true|plugins.entries.memory-core.enabled is not false' \
-  '.plugins.allow += ["teeny-cortexdb"]|teeny-cortexdb is in the plugins config but does not own plugins.slots.memory'; do
+  '.plugins.allow += ["teeny-letta"]|teeny-letta is in the plugins config but does not own plugins.slots.memory'; do
   filter="${broken%%|*}" reason="${broken#*|}"
   fresh
   put_gateway_config "$filter"
   fails "a config with $reason fails the doctor" "gateway lockdown"
   check "and names it ($reason)" grep -qF "$reason" "$scratch/doctor.log"
 done
-# Teeny's memory plugin on the slot: the config the core writes when CortexDB is configured.
+# Teeny's memory plugin on the slot: the config the core writes when Letta is configured.
 fresh
-put_gateway_config "$with_cortex"
-check "a config with teeny-cortexdb on the memory slot passes" audit_doctor "$CLEAN_AUDIT"
-check "and says whose slot it is" grep -q '^ok   gateway lockdown: 9 lockdown flags hold.*memory slot teeny-cortexdb' "$scratch/doctor.log"
+put_gateway_config "$with_letta"
+check "a config with teeny-letta on the memory slot passes" audit_doctor "$CLEAN_AUDIT"
+check "and says whose slot it is" grep -q '^ok   gateway lockdown: 9 lockdown flags hold.*memory slot teeny-letta' "$scratch/doctor.log"
 for broken in \
-  'del(.plugins.allow[] | select(. == "teeny-cortexdb"))@@plugins.allow does not name teeny-cortexdb' \
-  '.plugins.entries["teeny-cortexdb"].enabled = false@@plugins.entries.teeny-cortexdb.enabled is not true' \
-  'del(.plugins.load)@@plugins.load.paths does not load core/plugins/teeny-cortexdb' \
-  '.plugins.entries["teeny-cortexdb"].config.apiKey = "cortex-key-fake"@@config.apiKey holds a secret value' \
-  '.plugins.entries["teeny-cortexdb"].config.auth.bearer = "abc"@@config.auth.bearer holds a secret value' \
-  '.plugins.entries["teeny-cortexdb"].config.url = "http://cortex.example.com:3141"@@config.url is not https or loopback' \
-  '.plugins.entries["teeny-cortexdb"].config.url = "ftp://x"@@config.url is not https or loopback' \
-  '.plugins.entries["teeny-cortexdb"].config.url = "http://127.0.0.1:pw@cortex.example.com:3141"@@config.url is not https or loopback' \
-  'del(.plugins.entries["teeny-cortexdb"].config)@@plugins.entries.teeny-cortexdb.config is not set'; do
+  'del(.plugins.allow[] | select(. == "teeny-letta"))@@plugins.allow does not name teeny-letta' \
+  '.plugins.entries["teeny-letta"].enabled = false@@plugins.entries.teeny-letta.enabled is not true' \
+  'del(.plugins.load)@@plugins.load.paths does not load core/plugins/teeny-letta' \
+  '.plugins.entries["teeny-letta"].config.apiKey = "letta-key-fake"@@config.apiKey holds a secret value' \
+  '.plugins.entries["teeny-letta"].config.auth.bearer = "abc"@@config.auth.bearer holds a secret value' \
+  '.plugins.entries["teeny-letta"].config.url = "http://letta.example.com:8283"@@config.url is not https or loopback' \
+  '.plugins.entries["teeny-letta"].config.url = "ftp://x"@@config.url is not https or loopback' \
+  '.plugins.entries["teeny-letta"].config.url = "http://127.0.0.1:pw@letta.example.com:8283"@@config.url is not https or loopback' \
+  'del(.plugins.entries["teeny-letta"].config)@@plugins.entries.teeny-letta.config is not set'; do
   filter="${broken%%@@*}" reason="${broken#*@@}"
   fresh
-  put_gateway_config "$with_cortex | $filter"
+  put_gateway_config "$with_letta | $filter"
   fails "a memory plugin config with $reason fails the doctor" "gateway lockdown"
   check "and names it ($reason)" grep -qF "$reason" "$scratch/doctor.log"
 done
 fresh
-put_gateway_config "$with_cortex | .plugins.entries[\"teeny-cortexdb\"].config.recall.agents.mind.budgetTokens = 3000"
+put_gateway_config "$with_letta | .plugins.entries[\"teeny-letta\"].config.recall.agents.mind.budgetTokens = 3000"
 check "budget counts named tokens are not mistaken for secrets" audit_doctor "$CLEAN_AUDIT"
-for loop_url in "http://[::1]:3141" "http://127.0.0.2:3141" "http://localhost:3141"; do
+for loop_url in "http://[::1]:3141" "http://127.0.0.2:3141" "http://localhost:8283"; do
   fresh
-  put_gateway_config "$with_cortex | .plugins.entries[\"teeny-cortexdb\"].config.url = \"$loop_url\""
+  put_gateway_config "$with_letta | .plugins.entries[\"teeny-letta\"].config.url = \"$loop_url\""
   check "a loopback memory url ($loop_url) passes" audit_doctor "$CLEAN_AUDIT"
 done
 # Turns traced to the private Langfuse: the exporter as the core writes it (core/src/gateway/otel.ts).

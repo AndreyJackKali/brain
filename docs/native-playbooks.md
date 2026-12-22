@@ -1,6 +1,6 @@
 # Native playbooks
 
-A playbook normally runs through `bin/act`: the inputs, one tool-less draft, the guard, the acting hand. A **native** playbook runs as an OpenClaw agent turn instead. The agent holds a shell, runs the inputs itself, writes the answer, and calls the acting hand, with CortexDB recall giving it memory. Judgment work moves this way; money, safety and fetchers stay deterministic command jobs. `gm` and `moltbook-general` are the first two.
+A playbook normally runs through `bin/act`: the inputs, one tool-less draft, the guard, the acting hand. A **native** playbook runs as an OpenClaw agent turn instead. The agent holds a shell, runs the inputs itself, writes the answer, and calls the acting hand, with Letta recall giving it memory. Judgment work moves this way; money, safety and fetchers stay deterministic command jobs. `gm` and `moltbook-general` are the first two.
 
 ## Converting a playbook
 
@@ -38,7 +38,7 @@ The hand still runs the guard, its own caps and `DRY_RUN` inside itself; the kil
 
 ## Memory
 
-The agent gets CortexDB recall before each turn like any agent. `pb-gm` and `pb-moltbook-general` are on the capture allowlist (`CAPTURE_AGENTS` in `core/src/memory/plugin.ts`, which the `teeny-cortexdb` plugin is configured from). Add `pb-<name>` to it, with a test, for any other playbook that talks to people or makes content.
+The agent gets Letta recall before each turn like any agent. `pb-gm` and `pb-moltbook-general` are on the capture allowlist (`CAPTURE_AGENTS` in `core/src/memory/plugin.ts`, which the `teeny-letta` plugin is configured from). Add `pb-<name>` to it, with a test, for any other playbook that talks to people or makes content.
 
 ## Tests to copy
 

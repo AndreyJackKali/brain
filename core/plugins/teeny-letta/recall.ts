@@ -1,10 +1,10 @@
-// Auto-recall: before a turn's prompt is built, the learnings CortexDB recalls for the
+// Auto-recall: before a turn's prompt is built, the learnings Letta recalls for the
 // message go into the system context, up to the agent's token budget (3000 for most,
 // less where memory_block.max_tokens says so: src/memory/plugin.ts). A turn waits for
 // the pack at most `timeoutMs` and then goes without: recall is context, so it fails
 // open and never fails a turn.
 import type { ClientSource } from "./client.js";
-import type { CortexPluginConfig } from "./config.js";
+import type { LettaPluginConfig } from "./config.js";
 import { inert } from "./screen.js";
 
 /** About four characters to a token, the estimate the budget is held to. */
@@ -30,7 +30,7 @@ export function clip(texts: string[], budgetTokens: number, reserved = 0): strin
   return lines.join("\n");
 }
 
-export async function recallContext(config: CortexPluginConfig, source: ClientSource, agentId: string | undefined, message: string): Promise<string | undefined> {
+export async function recallContext(config: LettaPluginConfig, source: ClientSource, agentId: string | undefined, message: string): Promise<string | undefined> {
   const agent = agentId ? config.recall.agents[agentId] : undefined;
   if (!agent || !message.trim()) return undefined;
   const client = source.get();
@@ -38,7 +38,7 @@ export async function recallContext(config: CortexPluginConfig, source: ClientSo
   let timer: NodeJS.Timeout | undefined;
   try {
     const texts = await Promise.race([
-      client.recall(message.slice(0, 2000), agent.budgetTokens),
+      client.recall(message.slice(0, 2000)),
       new Promise<string[]>((_, reject) => {
         timer = setTimeout(() => reject(new Error("recall timed out")), config.recall.timeoutMs);
         timer.unref();

@@ -56,7 +56,7 @@ export function ownWakeOf(prompt: unknown): string | undefined {
 }
 
 /**
- * The memory tools teeny-cortexdb registers (agents/definitions.ts MEMORY_TOOLS): the keys each takes. A call
+ * The memory tools teeny-letta registers (agents/definitions.ts MEMORY_TOOLS): the keys each takes. A call
  * with any other key is refused, so an argument that asks for more than the tool offers (a scope, an `all`, a
  * `confirmAll`) never reaches it. memory_forget also must name what to forget and why.
  */

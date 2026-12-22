@@ -164,8 +164,8 @@ cat >"$root/secrets/spine.env" <<ENV
 LADDER_URL=http://127.0.0.1:$model_port/v1
 LADDER_API_KEY=stub-key
 SPINE_MODEL=stub
-CORTEX_API_URL=http://127.0.0.1:$(free_port)
-CORTEX_API_KEY=stub-cortex-key
+LETTA_API_URL=http://127.0.0.1:$(free_port)
+LETTA_API_KEY=stub-letta-key
 ENV
 
 OPENHUMAN_CORE_PORT="$(free_port)"

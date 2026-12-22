@@ -58,7 +58,7 @@ describe("the prompt cache key", () => {
     expect(promptCacheKey({ model: "claude-opus-5.5", messages: [sys], tools })).not.toBe(base);
   });
 
-  it("ignores the notes CortexDB recalls into the system prompt, which change with every query", () => {
+  it("ignores the notes Letta recalls into the system prompt, which change with every query", () => {
     const note = (text: string) => `\n[memory.recall] What you remember that may bear on this.\n${text}`;
     const a = promptCacheKey({ model: "m", messages: [{ role: "system", content: sys.content + note("likes tea") }, { role: "user", content: "x" }], tools });
     const b = promptCacheKey({ model: "m", messages: [{ role: "system", content: sys.content + note("posted on X at 9") }, { role: "user", content: "y" }], tools });

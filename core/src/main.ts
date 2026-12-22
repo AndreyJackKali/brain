@@ -17,7 +17,7 @@ import { SettingsStore } from "./config/store.js";
 import { resolveToken } from "./config/token.js";
 import { CliAgentRunner, type AgentRunner } from "./gateway/client.js";
 import { buildGuardrailsPolicy, guardrailsReadyFile } from "./agents/guardrails.js";
-import { buildCortexPluginConfig, cortexPluginIfPresent } from "./memory/plugin.js";
+import { buildLettaPluginConfig, lettaPluginIfPresent } from "./memory/plugin.js";
 import { laneModels, lanesPluginConfig, loadLanes } from "./agents/lanes.js";
 import { findChrome } from "./config/chrome.js";
 import { buildGatewayConfig, guardrailsIfPresent, PROVIDER_ID } from "./gateway/config.js";
@@ -193,7 +193,7 @@ async function startCoreInner(env: Env, opts: StartOptions): Promise<RunningCore
   }
   const store = new SettingsStore(paths.stateDir, sealer);
   const guardrails = guardrailsIfPresent(join(paths.root, "core", "plugins", "teeny-guardrails"));
-  const cortexDir = cortexPluginIfPresent(join(paths.root, "core", "plugins", "teeny-cortexdb"));
+  const lettaDir = lettaPluginIfPresent(join(paths.root, "core", "plugins", "teeny-letta"));
   const lanesDir = guardrailsIfPresent(join(paths.root, "core", "plugins", "teeny-lanes"));
   const captchaDir = guardrailsIfPresent(join(paths.root, "core", "plugins", "teeny-captcha"));
   const camoufoxDir = guardrailsIfPresent(join(paths.root, "core", "plugins", "teeny-camoufox"));
@@ -239,10 +239,10 @@ async function startCoreInner(env: Env, opts: StartOptions): Promise<RunningCore
       log("warn", "brain/lanes.toml does not parse; every session runs on its agent's own model", { error: e instanceof Error ? e.message : String(e) });
     }
     for (const m of laneModels(lanes)) if (!ids.has(bareModel(m))) ids.set(bareModel(m), undefined);
-    // Memory is in the Gateway only while CortexDB is configured (an engine stored, or CORTEX_API_URL); the memory
+    // Memory is in the Gateway only while Letta is configured (an engine stored, or LETTA_API_URL); the memory
     // tools go to agents only with the guardrails there to judge them.
-    const cortexConfig = cortexDir ? buildCortexPluginConfig({ defs: catalog.definitions(), stateDir: paths.stateDir, secretsDir: paths.secretsDir, env }) : undefined;
-    const memoryTools = cortexConfig !== undefined && guardrails !== undefined;
+    const lettaConfig = lettaDir ? buildLettaPluginConfig({ defs: catalog.definitions(), stateDir: paths.stateDir, secretsDir: paths.secretsDir, env }) : undefined;
+    const memoryTools = lettaConfig !== undefined && guardrails !== undefined;
     const captchaConfig = captchaDir ? buildCaptchaPluginConfig({ defs: catalog.definitions(), env, openclawDir: paths.openclawDir, credential: (p) => store.credential(p) }) : undefined;
     // The operator's second browser (browser/camoufox.ts), only where the image installed Camoufox.
     const camoufoxConfig = camoufoxDir
@@ -270,7 +270,7 @@ async function startCoreInner(env: Env, opts: StartOptions): Promise<RunningCore
             guardrailsPolicy: buildGuardrailsPolicy({ defs: catalog.definitions(), paths, env, workspaceOf: (id) => catalog.workspace(id), memoryTools }),
           }
         : {}),
-      ...(cortexDir && cortexConfig ? { cortex: { path: cortexDir, config: cortexConfig } } : {}),
+      ...(lettaDir && lettaConfig ? { letta: { path: lettaDir, config: lettaConfig } } : {}),
       ...(captchaDir && captchaConfig ? { captcha: { path: captchaDir, config: captchaConfig } } : {}),
       ...(camoufoxDir && camoufoxConfig ? { camoufox: { path: camoufoxDir, config: camoufoxConfig } } : {}),
       ...(browserProxyArg ? { browserExtraArgs: [browserProxyArg] } : {}),

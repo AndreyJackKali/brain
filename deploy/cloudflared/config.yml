@@ -11,7 +11,7 @@
 # holds only the catch-all 404.
 #
 # The tunnel sits on `edge` with xhook alone, so it has no route to the
-# spine, cortexdb, the Gateway or the core, and xhook verifies X's
+# spine, letta, the Gateway or the core, and xhook verifies X's
 # signature on every delivery. teeny.enamakel.com/api/webhooks/x keeps
 # working through the host's nginx (deploy/nginx/teeny.enamakel.com.conf).
 #

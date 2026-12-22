@@ -5,7 +5,7 @@
 # can drift in a harmless-looking edit: the tunnel routes no public hostname,
 # the Worker forwards X's webhook path alone, xhook sits at the address the
 # VPC service names, and the tunnel shares a network with xhook alone, so the
-# spine, cortexdb and the Gateway are out of its reach.
+# spine, letta and the Gateway are out of its reach.
 #
 #   bin/test/tunnel_test.sh
 set -euo pipefail
@@ -73,7 +73,7 @@ on_edge = sorted(n for n in services if "edge" in networks(n))
 if on_edge != ["tunnel", "xhook"]:
     fail(f"`edge` must hold tunnel and xhook alone, not {on_edge}")
 if "default" in networks("xhook"):
-    fail("xhook is on `default`, where cortexdb and the spine are")
+    fail("xhook is on `default`, where letta and the spine are")
 
 if failures:
     for f in failures:

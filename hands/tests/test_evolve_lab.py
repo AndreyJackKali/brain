@@ -37,7 +37,7 @@ STUB_SPINE = r"""#!/usr/bin/env python3
 import http.server, json, os, signal, sys, threading, time
 env = {k: os.environ.get(k) for k in ("TEENY_ROOT", "OPENHUMAN_WORKSPACE", "TEENY_STATE", "TEENY_SECRETS",
                                       "TEENY_STORAGE", "OPENHUMAN_CORE_PORT", "OPENCLAW_GATEWAY_PORT", "DRY_RUN", "SPINE_LAB",
-                                      "SPINE_LAB_EDIT", "GITHUB_TOKEN", "CORTEX_API_URL")}
+                                      "SPINE_LAB_EDIT", "GITHUB_TOKEN", "LETTA_API_URL")}
 with open(os.environ["FAKE_SPINE_LOG"], "a") as fh:
     fh.write(json.dumps({"pid": os.getpid(), "at": time.time(), **env}) + "\n")
 if os.environ.get("FAKE_SPINE_FAIL"):
@@ -204,7 +204,7 @@ class LabCase(EvolveCase):
                           FAKE_CORE_CALLS=str(self.core_calls), FAKE_BASE_PORT=str(self.port), EVAL_RETRY_WAIT="0")
         (self.root / "secrets" / "spine.env").write_text(
             "LADDER_URL=http://ladder.invalid/v1\nLADDER_API_KEY=sk-model\nSPINE_MODEL=m-1\n"
-            "CORTEX_API_URL=http://127.0.0.1:3141\nCORTEX_API_KEY=cx\n")
+            "LETTA_API_URL=http://127.0.0.1:8283\nLETTA_API_KEY=cx\n")
 
     def lab_config(self, **values):
         # One pair of budget keeps a task at EVOLVE_EVAL_SAMPLES (1) samples,
@@ -246,7 +246,7 @@ class LabSpine(LabCase):
             self.assertEqual((secrets / "teeny.env").read_text().strip().splitlines()[-1], "DRY_RUN=1")
             model = (secrets / "spine.env").read_text()
             self.assertIn("SPINE_MODEL=m-1", model)
-            self.assertNotIn("CORTEX", model)  # a lab never writes Teeny's memory
+            self.assertNotIn("LETTA", model)  # a lab never writes Teeny's memory
             self.assertEqual(oct((secrets / "core.token").stat().st_mode & 0o777), "0o600")
             self.assertEqual(got.env()["OPENHUMAN_CORE_TOKEN"], (secrets / "core.token").read_text().strip())
         finally:

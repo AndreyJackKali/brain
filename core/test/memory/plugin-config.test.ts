@@ -1,5 +1,5 @@
 // What the core writes into the Gateway's config for the memory plugin: the slot, the allow list,
-// the plugin's config; and that it is absent, with the slot "none", when CortexDB is not configured.
+// the plugin's config; and that it is absent, with the slot "none", when Letta is not configured.
 import { EventEmitter } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadAgentDefs } from "../../src/agents/definitions.js";
 import { startCore } from "../../src/main.js";
 import { saveEngine } from "../../src/memory/engine.js";
-import { buildCortexPluginConfig, cortexUrl, RECALL_BUDGET_TOKENS } from "../../src/memory/plugin.js";
+import { buildLettaPluginConfig, lettaUrl, RECALL_BUDGET_TOKENS } from "../../src/memory/plugin.js";
 import { REPO } from "../helpers.js";
 
 class QuietChild extends EventEmitter {
@@ -36,8 +36,8 @@ function checkout(): string {
   roots.push(root);
   mkdirSync(join(root, "secrets"));
   mkdirSync(join(root, "core", "plugins", "teeny-guardrails"), { recursive: true });
-  mkdirSync(join(root, "core", "plugins", "teeny-cortexdb"), { recursive: true });
-  writeFileSync(join(root, "core", "plugins", "teeny-cortexdb", "openclaw.plugin.json"), "{}");
+  mkdirSync(join(root, "core", "plugins", "teeny-letta"), { recursive: true });
+  writeFileSync(join(root, "core", "plugins", "teeny-letta", "openclaw.plugin.json"), "{}");
   return root;
 }
 
@@ -53,14 +53,14 @@ async function boot(root: string, extra: Record<string, string> = {}) {
 }
 
 describe("the memory plugin in the Gateway's config", () => {
-  it("is absent when CortexDB is not configured (the lab): slot none, memory-core off, no memory tool for anyone", async () => {
+  it("is absent when Letta is not configured (the lab): slot none, memory-core off, no memory tool for anyone", async () => {
     const { core, config } = await boot(checkout());
     try {
       const c = config();
       expect(c.plugins.slots.memory).toBe("none");
       expect(c.plugins.allow).toEqual(["browser", "teeny-guardrails"]);
-      expect(c.plugins.load?.paths.some((p) => p.includes("teeny-cortexdb"))).toBe(false);
-      expect(c.plugins.entries["teeny-cortexdb"]).toBeUndefined();
+      expect(c.plugins.load?.paths.some((p) => p.includes("teeny-letta"))).toBe(false);
+      expect(c.plugins.entries["teeny-letta"]).toBeUndefined();
       expect(c.plugins.entries["memory-core"]?.enabled).toBe(false);
       for (const [id, e] of Object.entries(c.agents.entries)) expect(e.tools.allow.filter((t) => t.startsWith("memory")), id).toEqual([]);
     } finally {
@@ -68,20 +68,20 @@ describe("the memory plugin in the Gateway's config", () => {
     }
   });
 
-  it("owns the memory slot when CORTEX_API_URL is set: allowed, loaded by path, configured, memory-core still off", async () => {
+  it("owns the memory slot when LETTA_API_URL is set: allowed, loaded by path, configured, memory-core still off", async () => {
     const root = checkout();
-    const { core, config } = await boot(root, { CORTEX_API_URL: "http://127.0.0.1:3141", TEENY_MEMORY_SCOPE: "app:test/scope" });
+    const { core, config } = await boot(root, { LETTA_API_URL: "http://127.0.0.1:8283", TEENY_MEMORY_SCOPE: "test scope" });
     try {
       const c = config();
-      expect(c.plugins.slots.memory).toBe("teeny-cortexdb");
-      expect(c.plugins.allow).toEqual(["browser", "teeny-guardrails", "teeny-cortexdb"]);
-      expect(c.plugins.load?.paths).toEqual([join(root, "core", "plugins", "teeny-guardrails"), join(root, "core", "plugins", "teeny-cortexdb")]);
+      expect(c.plugins.slots.memory).toBe("teeny-letta");
+      expect(c.plugins.allow).toEqual(["browser", "teeny-guardrails", "teeny-letta"]);
+      expect(c.plugins.load?.paths).toEqual([join(root, "core", "plugins", "teeny-guardrails"), join(root, "core", "plugins", "teeny-letta")]);
       expect(c.plugins.entries["memory-core"]).toEqual({ enabled: false, config: { dreaming: { enabled: false } } });
-      const entry = c.plugins.entries["teeny-cortexdb"];
+      const entry = c.plugins.entries["teeny-letta"];
       expect(entry).toMatchObject({ enabled: true, hooks: { allowConversationAccess: true } });
       expect(entry?.config).toMatchObject({
-        url: "http://127.0.0.1:3141",
-        scope: "app:test/scope",
+        url: "http://127.0.0.1:8283",
+        scope: "test scope",
         engineFile: join(root, "state", "memory-engine.json"),
         recall: { timeoutMs: 5000, agents: { mind: { budgetTokens: 2000 }, teeny: { budgetTokens: 2000 }, act: { budgetTokens: 1500 } } },
         capture: { agents: ["mind", "worker", "teeny", "teeny-mail", "teeny-mentions", "x-reply"] },
@@ -100,10 +100,10 @@ describe("the memory plugin in the Gateway's config", () => {
   });
 
   it("is left out for a URL that is neither https nor on this machine", async () => {
-    const { core, config } = await boot(checkout(), { CORTEX_API_URL: "http://cortex.example.com:3141" });
+    const { core, config } = await boot(checkout(), { LETTA_API_URL: "http://letta.example.com:8283" });
     try {
       expect(config().plugins.slots.memory).toBe("none");
-      expect(config().plugins.entries["teeny-cortexdb"]).toBeUndefined();
+      expect(config().plugins.entries["teeny-letta"]).toBeUndefined();
     } finally {
       await core.stop();
     }
@@ -114,36 +114,36 @@ describe("the memory plugin in the Gateway's config", () => {
     const { core, config, rpc } = await boot(root);
     try {
       expect(config().plugins.slots.memory).toBe("none");
-      await rpc("memory_engine_set", { engine: "cortexdb", endpoint: "http://127.0.0.1:1" });
-      await vi.waitFor(() => expect(config().plugins.slots.memory).toBe("teeny-cortexdb"), { timeout: 3000 });
-      expect(config().plugins.entries["teeny-cortexdb"]?.config).toMatchObject({ url: "http://127.0.0.1:1" });
+      await rpc("memory_engine_set", { engine: "letta", endpoint: "http://127.0.0.1:1" });
+      await vi.waitFor(() => expect(config().plugins.slots.memory).toBe("teeny-letta"), { timeout: 3000 });
+      expect(config().plugins.entries["teeny-letta"]?.config).toMatchObject({ url: "http://127.0.0.1:1" });
     } finally {
       await core.stop();
     }
   });
 });
 
-describe("buildCortexPluginConfig", () => {
+describe("buildLettaPluginConfig", () => {
   const input = (env: Record<string, string>, stateDir: string) => ({ defs, stateDir, secretsDir: join(stateDir, "..", "secrets"), env });
 
-  it("takes the URL from the stored engine first, then CORTEX_API_URL, and is undefined with neither", () => {
+  it("takes the URL from the stored engine first, then LETTA_API_URL, and is undefined with neither", () => {
     const state = mkdtempSync(join(tmpdir(), "cx-state-"));
     roots.push(state);
-    expect(buildCortexPluginConfig(input({}, state))).toBeUndefined();
-    expect(cortexUrl(state, { CORTEX_API_URL: "  " })).toBeUndefined();
-    expect(cortexUrl(state, { CORTEX_API_URL: "http://127.0.0.1:3141" })).toBe("http://127.0.0.1:3141");
-    saveEngine(state, { engine: "cortexdb", endpoint: "https://cortex.test" });
-    expect(cortexUrl(state, { CORTEX_API_URL: "http://127.0.0.1:3141" })).toBe("https://cortex.test");
+    expect(buildLettaPluginConfig(input({}, state))).toBeUndefined();
+    expect(lettaUrl(state, { LETTA_API_URL: "  " })).toBeUndefined();
+    expect(lettaUrl(state, { LETTA_API_URL: "http://127.0.0.1:8283" })).toBe("http://127.0.0.1:8283");
+    saveEngine(state, { engine: "letta", endpoint: "https://letta.test" });
+    expect(lettaUrl(state, { LETTA_API_URL: "http://127.0.0.1:8283" })).toBe("https://letta.test");
   });
 
   it("serves the scope the RPCs serve, and keeps min(3000, memory_block.max_tokens) for every agent that keeps its memory context", () => {
     const state = mkdtempSync(join(tmpdir(), "cx-state-"));
     roots.push(state);
-    const built = buildCortexPluginConfig(input({ CORTEX_API_URL: "http://127.0.0.1:3141" }, state)) as { scope: string; recall: { agents: Record<string, { budgetTokens: number }> } };
-    expect(built.scope).toBe("app:tinymemory/app:learnings");
+    const built = buildLettaPluginConfig(input({ LETTA_API_URL: "http://127.0.0.1:8283" }, state)) as { scope: string; recall: { agents: Record<string, { budgetTokens: number }> } };
+    expect(built.scope).toBe("teeny-learnings");
     for (const def of defs.filter((d) => !d.omitMemoryContext)) expect(built.recall.agents[def.id]?.budgetTokens, def.id).toBe(Math.min(3000, def.memoryBlockMaxTokens ?? 3000));
     for (const id of ["operator", "babysitter", "evolver", "judge", "worker"]) expect(built.recall.agents[id], id).toBeUndefined();
-    const open = buildCortexPluginConfig({ ...input({ CORTEX_API_URL: "http://127.0.0.1:3141" }, state), defs: [{ ...defs[0]!, id: "free", omitMemoryContext: false, memoryBlockMaxTokens: undefined }] }) as { recall: { agents: Record<string, { budgetTokens: number }> } };
+    const open = buildLettaPluginConfig({ ...input({ LETTA_API_URL: "http://127.0.0.1:8283" }, state), defs: [{ ...defs[0]!, id: "free", omitMemoryContext: false, memoryBlockMaxTokens: undefined }] }) as { recall: { agents: Record<string, { budgetTokens: number }> } };
     expect(open.recall.agents.free?.budgetTokens).toBe(RECALL_BUDGET_TOKENS);
     expect(RECALL_BUDGET_TOKENS).toBe(3000);
   });
@@ -152,7 +152,7 @@ describe("buildCortexPluginConfig", () => {
     const state = mkdtempSync(join(tmpdir(), "cx-state-"));
     roots.push(state);
     const mk = (id: string, max: number | undefined) => ({ ...defs[0]!, id, omitMemoryContext: false, memoryBlockMaxTokens: max });
-    const built = buildCortexPluginConfig({ ...input({ CORTEX_API_URL: "http://127.0.0.1:3141" }, state), defs: [mk("zero", 0), mk("neg", -5), mk("frac", 10.9), mk("ok", 500)] }) as { recall: { agents: Record<string, { budgetTokens: number }> } };
+    const built = buildLettaPluginConfig({ ...input({ LETTA_API_URL: "http://127.0.0.1:8283" }, state), defs: [mk("zero", 0), mk("neg", -5), mk("frac", 10.9), mk("ok", 500)] }) as { recall: { agents: Record<string, { budgetTokens: number }> } };
     expect(Object.keys(built.recall.agents).sort()).toEqual(["frac", "ok"]);
     expect(built.recall.agents.frac?.budgetTokens).toBe(10);
   });
@@ -160,7 +160,7 @@ describe("buildCortexPluginConfig", () => {
   it("hands the plugin an absolute key file, as the core resolves a relative override", () => {
     const state = mkdtempSync(join(tmpdir(), "cx-state-"));
     roots.push(state);
-    const built = buildCortexPluginConfig(input({ CORTEX_API_URL: "http://127.0.0.1:3141", OPENHUMAN_KEYRING_MASTER_KEY_FILE: "secrets/k.key" }, state)) as { masterKeyFile: string };
+    const built = buildLettaPluginConfig(input({ LETTA_API_URL: "http://127.0.0.1:8283", OPENHUMAN_KEYRING_MASTER_KEY_FILE: "secrets/k.key" }, state)) as { masterKeyFile: string };
     expect(built.masterKeyFile).toBe(resolve("secrets/k.key"));
   });
 });

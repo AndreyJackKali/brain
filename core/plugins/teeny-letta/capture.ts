@@ -1,10 +1,10 @@
-// Auto-capture: after a turn (agent_end) the exchange is written to CortexDB as one
+// Auto-capture: after a turn (agent_end) the exchange is written to Letta as one
 // learning, for the agents on the allowlist only, and never on the turn's path: the
 // hook hands the work to a detached promise and returns. At most `maxInFlight` writes
-// run at once (a slow CortexDB drops captures, it does not queue turns behind them),
+// run at once (a slow Letta drops captures, it does not queue turns behind them),
 // and the stored text is cut to `maxChars`.
 import type { ClientSource } from "./client.js";
-import type { CortexPluginConfig } from "./config.js";
+import type { LettaPluginConfig } from "./config.js";
 import { screenForCapture } from "./screen.js";
 
 /** Replies that say nothing: a turn that ended on one has nothing worth keeping. */
@@ -62,7 +62,7 @@ export class Capturer {
   private readonly pending = new Set<Promise<void>>();
 
   constructor(
-    private readonly config: CortexPluginConfig,
+    private readonly config: LettaPluginConfig,
     private readonly source: ClientSource,
     private readonly warn: (message: string) => void = () => undefined,
   ) {}
@@ -88,12 +88,12 @@ export class Capturer {
     if (text.length < MIN_CHARS) return "too short";
     if (this.inFlight >= this.config.capture.maxInFlight) return "too many captures in flight";
     const client = this.source.get();
-    if (!client) return "no CortexDB client";
+    if (!client) return "no Letta client";
     this.inFlight++;
     const job = client
       .storeLearning({ text, learningKind: "other", confidence: CAPTURE_CONFIDENCE })
       .then(() => undefined)
-      .catch((e: unknown) => this.warn(`teeny-cortexdb: capture failed: ${e instanceof Error ? e.message : String(e)}`))
+      .catch((e: unknown) => this.warn(`teeny-letta: capture failed: ${e instanceof Error ? e.message : String(e)}`))
       .finally(() => {
         this.inFlight--;
         this.pending.delete(job);
