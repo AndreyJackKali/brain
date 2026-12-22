@@ -42,7 +42,7 @@ class MemoryAlarmTest(unittest.TestCase):
         self.letta.route("GET", AGENTS, [{"id": AGENT}] if agents is None else agents, status=agents_status)
         self.letta.route("GET", SEARCH, {"results": [], "count": 0} if search is None else search, status=status)
 
-    def fail(self) -> None:
+    def outage(self) -> None:
         """An embedding outage, as 0.16.8 answers it (2026-12-22)."""
         self.answer({"detail": "An unknown error occurred"}, status=500)
 
@@ -67,10 +67,19 @@ class MemoryAlarmTest(unittest.TestCase):
         self.assertEqual(out["memory_alarm"], "raised")
         self.assertNotIn("letta-key-fake", str(out) + str(self.inbox()) + str(self.state()))
 
+    def test_it_asks_for_the_agent_the_core_serves(self):
+        stored = self.root / "state" / "memory-engine.json"
+        stored.parent.mkdir(exist_ok=True)
+        for text, agent in (('{"scope": "lab notes"}', "lab notes"), ("[]", "teeny-learnings"), ("{torn", "teeny-learnings")):
+            stored.write_text(text)
+            self.answer()
+            health.check()
+            self.assertEqual(self.letta.seen[-2].query["name"], agent)
+
     def test_a_blip_with_a_recent_success_is_degraded_not_an_alarm(self):
         self.answer()
         health.check()
-        self.fail()
+        self.outage()
         for n in (1, 2, 3):
             self.at(n * 60)
             out = health.check()
@@ -81,7 +90,7 @@ class MemoryAlarmTest(unittest.TestCase):
     def test_no_embedding_for_two_checks_raises_one_alarm_and_one_issue(self):
         self.answer()
         health.check()
-        self.fail()
+        self.outage()
         self.at(QUARTER)
         first = health.check()
         self.assertEqual(first["memory"]["embeddings"], "down")
@@ -117,7 +126,7 @@ class MemoryAlarmTest(unittest.TestCase):
         self.assertEqual((len(self.alarms()), self.state()["memory_down"]), (1, 3))
 
     def test_a_success_clears_it_and_closes_the_issue(self):
-        self.fail()
+        self.outage()
         health.check()
         self.at(QUARTER)
         self.assertEqual(health.check()["memory_alarm"], "raised")
@@ -132,7 +141,7 @@ class MemoryAlarmTest(unittest.TestCase):
     def test_a_failed_close_is_retried_and_the_recovery_is_told_once(self):
         # Live shape: a refused close dropped the alarm and its issue number, so the
         # issue stayed open after memory recovered and nothing could retry it.
-        self.fail()
+        self.outage()
         health.check()
         self.at(QUARTER)
         self.assertEqual(health.check()["memory_alarm"], "raised")

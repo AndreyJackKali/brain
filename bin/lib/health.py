@@ -777,8 +777,12 @@ def _letta() -> tuple[str, str, str] | None:
     url = (env.get("LETTA_API_URL") or "").strip().rstrip("/")
     if not url:
         return None
-    # The scope is the core's own environment's, which this job runs in; the default is core/src/memory/letta.ts's.
-    return url, (env.get("LETTA_API_KEY") or "").strip(), os.environ.get("TEENY_MEMORY_SCOPE") or "teeny-learnings"
+    # The agent the core serves is the scope it wrote down (memory_engine_set); before that, letta.ts's default.
+    try:
+        scope = json.loads((hand.state_dir() / "memory-engine.json").read_text(encoding="utf-8")).get("scope")
+    except (OSError, ValueError, AttributeError):
+        scope = None
+    return url, (env.get("LETTA_API_KEY") or "").strip(), scope if isinstance(scope, str) and scope else "teeny-learnings"
 
 
 def memory_status(now: float, last_ok: float | None = None) -> Json | None:
