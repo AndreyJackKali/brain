@@ -3,7 +3,7 @@
 # --agent x-reply --thread x:<conversation id>`). So a turn in a thread holds
 # what Teeny already said there. teeny-guardrails puts the thread as the
 # ledgers know it, the people in it and what Teeny said lately in front of
-# each turn (bin/x-thread, policy.threadContext), and teeny-cortexdb recalls
+# each turn (bin/x-thread, policy.threadContext), and teeny-letta recalls
 # memory into it. The answer is JSON that bin/x-replies sends through
 # `hands/x reply` (the guard, the voice check, the posting rules, DRY_RUN).
 #
@@ -21,7 +21,7 @@ max_iterations = 2
 sandbox_mode = "read_only"
 # SOUL.md is this agent's identity: the voice is in its system prompt on every turn.
 omit_identity = false
-# Recall on: teeny-cortexdb brings back what Teeny knows of the people in the thread.
+# Recall on: teeny-letta brings back what Teeny knows of the people in the thread.
 omit_memory_context = false
 omit_safety_preamble = false
 memory_block = { max_tokens = 1500 }

@@ -328,8 +328,8 @@ cat >"$root/secrets/spine.env" <<ENV
 LADDER_URL=http://127.0.0.1:$model_port/v1
 LADDER_API_KEY=stub-key
 SPINE_MODEL=stub
-CORTEX_API_URL=http://127.0.0.1:$(free_port)
-CORTEX_API_KEY=stub-cortex-key
+LETTA_API_URL=http://127.0.0.1:$(free_port)
+LETTA_API_KEY=stub-letta-key
 TRACES_OTLP_URL=$traces_url
 ENV
 
@@ -613,7 +613,7 @@ check "the model's window comes from the endpoint" \
   test "$(jq -r '.models.providers["local-openai"].models[] | select(.id == "stub") | .contextWindow' "$root/state/openclaw/openclaw.json")" = 128000
 
 # The memory store's endpoint and key go to the core at boot.
-check "the core stores the cortexdb key at boot" grep -q '\[spine\] memory: cortexdb at' "$scratch/spine.log"
+check "the core stores the letta key at boot" grep -q '\[spine\] memory: letta at' "$scratch/spine.log"
 
 # --- the keyring survives a restart ---------------------------------------------
 kill -TERM "$spine_pid"

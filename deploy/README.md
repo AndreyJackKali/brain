@@ -6,7 +6,7 @@ at `/srv/teeny`:
 | Service | What | Port |
 |---|---|---|
 | `spine` | `teeny-spine` serving over the checkout. The core, its cron and every job. | none; reach it with `exec` |
-| `cortexdb` | Teeny's long-term memory (CortexDB v0.10.4, models on Surplus Intelligence: `glm-5.3-flash` for writing memories, `gpt-6-luna` for recall, embeddings `venice-embed-1`). Its store is the `cortexdb-data` volume. Keys in `secrets/cortex.env` (`deploy/cortex.env.example`); the spine runs in its network namespace and finds it at `CORTEX_API_URL=http://127.0.0.1:3141` (`secrets/spine.env`); CortexDB binds loopback only. | none; compose network only |
+| `letta` | Teeny's long-term memory: a self-hosted Letta 0.16.8 (the MemGPT server; pinned by digest, since later tags of the image are another product). It embeds with `venice-embed-1` on Surplus Intelligence and calls no other model. Its Postgres is the `letta-data` volume. Keys in `secrets/letta.env` (`deploy/letta.env.example`); the spine runs in its network namespace and finds it at `LETTA_API_URL=http://127.0.0.1:8283` with `LETTA_API_KEY` (`secrets/spine.env`). Letta and its Postgres bind loopback only. `docker volume prune -a` deletes the memory while the service is down. | none; compose network only |
 | `xhook` | `bin/x-webhook`: X's webhook, which queues mentions, replies and quotes into `state/hands.db`. Same image as the spine. On the `edge` network only. | `127.0.0.1:3110` |
 | `web` | teeny.enamakel.com's redirect: nginx sending every path to https://tinyterminal.wiki (`web-redirect.conf`). The site itself (`web/`) is served from `~/tinyterminal.wiki`, a compose project of its own. | `127.0.0.1:3120` |
 | `tunnel` | The Cloudflare Tunnel for X's webhook, on Teeny's own Cloudflare account (`cloudflared/config.yml`). No public hostname: the Worker `teeny-xhook` (`cloudflared/worker.js`) forwards `/api/webhooks/x` to `xhook` through it by a Workers VPC service. Dials out; on the `edge` network with `xhook` only. Behind the `tunnel` profile. | none; dials out |
@@ -22,7 +22,7 @@ in at https://teeny-xhook.teenydroid.workers.dev/api/webhooks/x, on Teeny's own
 Cloudflare account: the Worker (`cloudflared/worker.js`) forwards that path alone
 through a Cloudflare Tunnel (`cloudflared/config.yml`) that the `tunnel` service
 dials out to, and the tunnel itself has no public name. The tunnel shares the `edge` network with `xhook` alone, so the
-spine, cortexdb and the Gateway are out of its reach
+spine, letta and the Gateway are out of its reach
 (`bin/test/tunnel_test.sh` holds that in place).
 
 ```
@@ -40,10 +40,10 @@ browsers ──► Cloudflare ──► host nginx: tinyterminal.wiki ──► 
               built by hand from web/
 
 compose project teeny-spine
-  cortexdb's network namespace, shared by two services
-  │ spine ──► 127.0.0.1:3141 ──► cortexdb ──► cortexdb-data volume
+  letta's network namespace, shared by two services
+  │ spine ──► 127.0.0.1:8283 ──► letta ──► letta-data volume
   │ no published port: reach the spine with docker compose exec
-  │ cortexdb reads secrets/cortex.env; models on api.surplusintelligence.ai
+  │ letta reads secrets/letta.env; models on api.surplusintelligence.ai
   xhook  ──► queues mentions, replies and quotes into state/hands.db
   web    ──► nginx: the redirect to tinyterminal.wiki; mounts web-redirect.conf alone
   tunnel ──► cloudflared; mounts cloudflared/config.yml and secrets/cloudflared/creds.json
@@ -52,7 +52,7 @@ the checkout, mounted at /srv/teeny in spine and xhook
   ├── brain/storage.db    the core's state; its secrets are encrypted under secrets/openhuman.key
   ├── state/hands.db      the hands' ledgers and queues
   ├── state/browser/      the operator's browser profile and downloads
-  └── secrets/            spine.env, teeny.env, cortex.env, core.token, openhuman.key
+  └── secrets/            spine.env, teeny.env, letta.env, core.token, openhuman.key
 ```
 
 ## What is in this folder
@@ -60,7 +60,7 @@ the checkout, mounted at /srv/teeny in spine and xhook
 | Path | What it is |
 |---|---|
 | `compose.yaml` | The services above, over the checkout mounted at `/srv/teeny`. |
-| `spine.env.example`, `teeny.env.example`, `cortex.env.example`, `ingest.env.example`, `keychain.env.example` | Templates for the env files under `secrets/`: the model and memory store (spine), the hands' keys and `DRY_RUN` (teeny), CortexDB's keys, the ingest service's optional proxy, and the keychain's sealing key. Copy, fill, mode 600. |
+| `spine.env.example`, `teeny.env.example`, `letta.env.example`, `ingest.env.example`, `keychain.env.example` | Templates for the env files under `secrets/`: the model and memory store (spine), the hands' keys and `DRY_RUN` (teeny), Letta's keys, the ingest service's optional proxy, and the keychain's sealing key. Copy, fill, mode 600. |
 | `browser-allow.txt`, `browser-deny.txt`, `browser-proxy-domains.txt` | Operator-owned lists for the browser: the hosts the raw `http_request` tool may reach, the hosts the browser may never open, and the hosts reached through the residential proxy. Teeny cannot edit them (`evals/frozen.txt`). |
 | `reddit-subreddits.txt` | The subreddits `hands/reddit` may write in, reviewed by the operator. |
 | `reel.Dockerfile`, `reel.config.toml`, `reel/` | The `reel` service: MoneyPrinterTurbo's config and Teeny's front (`serve.py` routes, `policy.py` rules, `skitcut.py` the skit cutter). |
@@ -70,6 +70,7 @@ the checkout, mounted at /srv/teeny in spine and xhook
 | `cloudflared/` | The webhook tunnel (`config.yml`), the Worker in front of it (`worker.js`) and the script that uploads the Worker (`deploy.sh`). |
 | `web-redirect.conf` | The `web` service's nginx config: a 301 from every path to https://tinyterminal.wiki. |
 | `tell.sh` | Tells Teeny something from the host and has it act now. |
+| `letta/` | `start.sh`, what the `letta` service runs in place of the image's own script. |
 | `langfuse/` | The private Langfuse that traces every Gateway turn: the collector's config, `init.sh` (mints its secrets) and its README. |
 
 The spine's own image is the `Dockerfile` at the repository root, and the
@@ -83,7 +84,7 @@ From the checkout:
 ```sh
 mkdir -p secrets && chmod 700 secrets
 cp deploy/spine.env.example secrets/spine.env && chmod 600 secrets/spine.env
-$EDITOR secrets/spine.env            # LADDER_URL, LADDER_API_KEY, SPINE_MODEL; CortexDB and SURPLUS_API_KEY if wanted
+$EDITOR secrets/spine.env            # LADDER_URL, LADDER_API_KEY, SPINE_MODEL; Letta and SURPLUS_API_KEY if wanted
 cp deploy/teeny.env.example secrets/teeny.env && chmod 600 secrets/teeny.env
 $EDITOR secrets/teeny.env            # the hands' keys; DRY_RUN stays 1 until you mean it
 TEENY_UID=$(id -u) TEENY_GID=$(id -g) docker compose -f deploy/compose.yaml --profile web up -d --build
@@ -226,7 +227,7 @@ as its own user with a read-only root, a 256 MB tmpfs, no capabilities, no
 new privileges, 2 CPUs, 2 GB and 256 processes, and no published port.
 Fetches live in the `ingest-storage` volume until `hands/remake` deletes them;
 the service also sweeps any older than an hour (`INGEST_REAP_MINUTES`), and
-at start everything left from an earlier run. It is on a network of its own (`ingest-net`, shared only with cortexdb, whose namespace the spine lives in, so the spine still reaches `http://ingest:8090`): what it fetches cannot reach reel, memegen, xhook or the web page. Adding that network recreates cortexdb, and so the spine, the first time it is deployed. yt-dlp runs only the YouTube, TikTok and Instagram extractors, never `generic`. One job at a time: a second is
+at start everything left from an earlier run. It is on a network of its own (`ingest-net`, shared only with letta, whose namespace the spine lives in, so the spine still reaches `http://ingest:8090`): what it fetches cannot reach reel, memegen, xhook or the web page. Adding that network recreates letta, and so the spine, the first time it is deployed. yt-dlp runs only the YouTube, TikTok and Instagram extractors, never `generic`. One job at a time: a second is
 answered 429. Compose does not restrict egress at the network level (as for
 `reel`): what keeps it from fetching anything but video pages is the address
 allowlist in `deploy/ingest/policy.py`, which `python3 -m unittest discover -s
@@ -242,8 +243,8 @@ the `langfuse` profile, with its UI on `127.0.0.1:3140` only.
 deploy/langfuse/init.sh
 docker compose -f deploy/compose.yaml --profile langfuse up -d \
   otel-collector langfuse-web langfuse-worker langfuse-postgres langfuse-clickhouse langfuse-redis langfuse-minio
-# name the services: a bare up or down with the profile takes the spine and cortexdb along too
-# then TRACES_OTLP_URL=http://otel-collector:4318 in secrets/spine.env, and up -d cortexdb spine
+# name the services: a bare up or down with the profile takes the spine and letta along too
+# then TRACES_OTLP_URL=http://otel-collector:4318 in secrets/spine.env, and up -d letta spine
 ```
 
 ## The X webhook

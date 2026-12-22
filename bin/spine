@@ -298,14 +298,14 @@ log "agent turns: ${TEENY_AGENT_TURN_SECS}s"
   else
     log "captcha: no SURPLUS_API_KEY in $env_file; keeping the key the core already stores, if any"
   fi
-  if [ -n "${CORTEX_API_URL:-}" ]; then
-    result="$(oh memory_engine_set "$(jq -cn --arg u "$CORTEX_API_URL" --arg k "${CORTEX_API_KEY:-}" \
-      '{engine: "cortexdb", endpoint: $u} + (if $k != "" then {api_key: $k} else {} end)')")" ||
-      die "memory: the core did not take cortexdb at $CORTEX_API_URL"
+  if [ -n "${LETTA_API_URL:-}" ]; then
+    result="$(oh memory_engine_set "$(jq -cn --arg u "$LETTA_API_URL" --arg k "${LETTA_API_KEY:-}" \
+      '{engine: "letta", endpoint: $u} + (if $k != "" then {api_key: $k} else {} end)')")" ||
+      die "memory: the core did not take letta at $LETTA_API_URL"
     status="$(jq -r '.status // "unknown"' <<<"$result")"
-    log "memory: cortexdb at $CORTEX_API_URL ($status)"
+    log "memory: letta at $LETTA_API_URL ($status)"
   else
-    log "memory: not configured (no CORTEX_API_URL in $env_file)"
+    log "memory: not configured (no LETTA_API_URL in $env_file)"
   fi
 ) || boot_failed "configuring the core failed"
 

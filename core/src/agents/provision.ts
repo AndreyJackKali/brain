@@ -70,7 +70,7 @@ export class AgentCatalog {
     return dir;
   }
 
-  /** `memoryTools`: teeny-cortexdb and teeny-guardrails are both in the Gateway's config, so an agent's "memory" tool is real. */
+  /** `memoryTools`: teeny-letta and teeny-guardrails are both in the Gateway's config, so an agent's "memory" tool is real. */
   entries(memoryTools = false): Record<string, AgentEntry> {
     const out: Record<string, AgentEntry> = {};
     const models = effectiveModels([...this.defs.values()]);

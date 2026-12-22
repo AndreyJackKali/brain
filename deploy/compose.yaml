@@ -32,17 +32,17 @@ services:
       # "nothing recalled"), so the share of turns that went without recall
       # can be counted from the log (docs/architecture.md, 4a).
       RUST_LOG: info,openhuman_core::memory::lifecycle::prefetch=debug
-    # The spine lives in CortexDB's network namespace, so it reaches its
-    # memory at http://127.0.0.1:3141 (CORTEX_API_URL in secrets/spine.env):
+    # The spine lives in Letta's network namespace, so it reaches its
+    # memory at http://127.0.0.1:8283 (LETTA_API_URL in secrets/spine.env):
     # the core sends a credential over plain http only to a loopback address,
-    # and CortexDB binds loopback only, so nothing else on the compose
+    # and Letta binds loopback only, so nothing else on the compose
     # network can reach it. The two share /etc/hosts too, so the ladder's
-    # host entry is on the cortexdb service. Recreate the spine whenever
-    # cortexdb is recreated (`up -d` does; a bare `docker restart cortexdb`
+    # host entry is on the letta service. Recreate the spine whenever
+    # letta is recreated (`up -d` does; a bare `docker restart letta`
     # leaves the spine without a network).
-    network_mode: "service:cortexdb"
+    network_mode: "service:letta"
     depends_on:
-      cortexdb:
+      letta:
         condition: service_healthy
         required: false
     volumes:
@@ -65,86 +65,62 @@ services:
     mem_limit: 16g
     memswap_limit: 16g
 
-  # Teeny's long-term memory: the core's memory engine (bin/spine points it
-  # here with `memory_engine_set` when secrets/spine.env has CORTEX_API_URL).
-  # Its own store in the cortexdb-data volume; no published port, only the
-  # spine talks to it. Its models are Surplus Intelligence's (one account,
-  # one key: SURPLUS_API_KEY), written into secrets/cortex.env with the
-  # model keys (deploy/cortex.env.example says how).
+  # Teeny's long-term memory: a self-hosted Letta (the MemGPT server), which
+  # the core's memory engine reads and writes (bin/spine points it here with
+  # `memory_engine_set` when secrets/spine.env has LETTA_API_URL). One Letta
+  # agent holds every learning as a passage of its archival memory; it is
+  # never sent a message, so the only model Letta calls is the embedding one
+  # (venice-embed-1 on Surplus Intelligence, pinned on the agent when the core
+  # makes it: core/src/memory/letta.ts). Its Postgres is the letta-data volume.
   #
-  # Two model tiers. Writing (CORTEX_LLM_*, CORTEX_ENRICHMENT_*: turning new
-  # memories into facts, in the background) is most of the tokens and nobody
-  # waits on it, so it runs on glm-5.3-flash, the cheapest model that keeps
-  # CortexDB's strict JSON (16/16 on a strict json_schema probe, 2026-11-14;
-  # about 44% cheaper a call than gpt-6-luna once its reasoning tokens are
-  # counted, but ~15s a call). Reading (CORTEX_ANSWER_*, CORTEX_VERIFIER_*:
-  # recall, which a tick waits on) stays on gpt-6-luna (~3s). Override either
-  # tier with CORTEX_WRITE_MODEL / CORTEX_READ_MODEL; CORTEX_MODEL, if set,
-  # still sets both, as it did before.
+  # 0.16.8 is the last release of that server: upstream retired it, and later
+  # tags of this image (`latest` too) are an agent harness with another API.
+  # So it is pinned by digest, and nothing should bump it.
   #
-  # The embedding pair (model and dims) is pinned on the first memory and
-  # cannot change after it without re-embedding everything stored.
-  cortexdb:
-    image: cortexdb/cortexdb:v0.10.4
+  # deploy/letta/start.sh runs it in place of the image's own script: Letta
+  # and Postgres on loopback only, no Redis. Loopback here is the spine's too,
+  # and the mind has a shell there, so both take a password: Letta can run
+  # tools, which CortexDB before it could not.
+  letta:
+    image: letta/letta:0.16.8@sha256:aa66c3eeee13d2dfc40c650d709b550237ee31bfc91942a52fa488a13fa8c102
     restart: unless-stopped
+    entrypoint: ["/opt/teeny/start.sh"]
     # default (reel, memegen, xhook), ingest-net (the ingest service, which
     # shares nothing else) and langfuse-net (the otel-collector the Gateway
     # traces its turns to): the spine lives in this namespace, so it reaches all three.
     networks: [default, ingest-net, langfuse-net]
+    # OPENAI_API_KEY (Surplus's, for the embeddings), LETTA_SERVER_PASSWORD
+    # and POSTGRES_PASSWORD (deploy/letta.env.example). start.sh refuses to
+    # run without the passwords.
     env_file:
-      - path: ../secrets/cortex.env
+      - path: ../secrets/letta.env
         required: false
     environment:
-      # Loopback only, inside the namespace it shares with the spine (above):
-      # no other container reaches it, so it needs no key of its own.
-      CORTEX_V1_API_ADDR: 127.0.0.1:3141
-      CORTEX_INSECURE_NO_AUTH: "1"
-      CORTEX_CHANNEL: docker
-      CORTEX_LLM_URL: https://api.surplusintelligence.ai/v1
-      CORTEX_LLM_MODEL: ${CORTEX_WRITE_MODEL:-${CORTEX_MODEL:-glm-5.3-flash}}
-      CORTEX_ENRICHMENT_URL: https://api.surplusintelligence.ai/v1
-      CORTEX_ENRICHMENT_MODEL: ${CORTEX_WRITE_MODEL:-${CORTEX_MODEL:-glm-5.3-flash}}
-      CORTEX_ENRICHMENT_DELAY_SECONDS: "0"
-      CORTEX_ANSWER_URL: https://api.surplusintelligence.ai/v1
-      CORTEX_ANSWER_PROVIDER: openai
-      CORTEX_ANSWER_MODEL: ${CORTEX_READ_MODEL:-${CORTEX_MODEL:-gpt-6-luna}}
-      CORTEX_VERIFIER_URL: https://api.surplusintelligence.ai/v1
-      CORTEX_VERIFIER_MODEL: ${CORTEX_READ_MODEL:-${CORTEX_MODEL:-gpt-6-luna}}
-      CORTEX_EMBEDDING_URL: https://api.surplusintelligence.ai/v1
-      CORTEX_EMBEDDING_MODEL: venice-embed-1
-      CORTEX_EMBEDDING_DIMS: "1024"
-      CORTEX_EMBEDDING_HTTP_TIMEOUT_SECS: "30"
-      # Two retries a second apart, then two seconds (the image's default is
-      # one retry after 250 ms). On 2026-11-20..23 the seller answered 503
-      # no_healthy_sellers in bursts: a flapping seller often answers the
-      # second try, and while it is down for hours the backlog no longer
-      # retries it twice a second (about 46,000 failed calls). A query's
-      # embedding still fits the turn's 5 s recall wait after one retry.
-      # There is no second source: the model is pinned (see above), so
-      # bin/health raises an alarm instead (memory_alarm).
-      CORTEX_EMBEDDING_RETRY_ATTEMPTS: "2"
-      CORTEX_EMBEDDING_RETRY_BASE_DELAY_MS: "1000"
-      CORTEX_LLM_MAX_IN_FLIGHT: "16"
-      CORTEX_V1_LAYERS_AUTO: "1"
-      CORTEX_FACT_VALIDITY_FILTER: "1"
-      RUST_LOG: cortexdb=info,cortex_api=info,cortex_embedding=warn
+      # Every route but the health check wants LETTA_SERVER_PASSWORD.
+      LETTA_SERVER_SECURE: "true"
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3141/v1/admin/ready"]
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8283/v1/health/"]
       interval: 30s
       timeout: 5s
-      start_period: 60s
+      start_period: 90s
+      start_interval: 2s
       retries: 5
+    # Postgres shuts down cleanly after the server does.
+    stop_grace_period: 30s
+    # About 500 MB in use (2026-12-22).
+    mem_limit: 4g
     # The spine's host entries live here: it shares this namespace.
     extra_hosts:
       - "${LADDER:-ladder}:host-gateway"
     volumes:
-      - cortexdb-data:/data
+      - letta-data:/var/lib/postgresql/data
+      - ./letta/start.sh:/opt/teeny/start.sh:ro
 
   # X's webhook (bin/x-webhook): mentions, replies and quotes pushed by X as
   # they happen, so nothing is searched or billed per post. The host vhost
   # routes https://teeny.enamakel.com/api/webhooks/x to 127.0.0.1:3110, and
   # the Cloudflare Tunnel routes the same path on its own name to xhook:3110
-  # over `edge`, its only network: cortexdb and the spine are not on it.
+  # over `edge`, its only network: letta and the spine are not on it.
   # Same image and checkout as the spine; it only writes x_mentions in
   # state/hands.db. It screens nothing: it has its own network namespace, so
   # the core on 127.0.0.1:7788 (and with it the safety judge) is out of its
@@ -379,9 +355,9 @@ services:
     mem_limit: 2g
     pids_limit: 256
     # Its own network, so what it fetches can never reach reel, memegen, xhook
-    # or the web page: it shares a network only with cortexdb, whose namespace
+    # or the web page: it shares a network only with letta, whose namespace
     # the spine lives in (the spine reaches it at http://ingest:8090), and
-    # cortexdb and the core listen on loopback only.
+    # letta and the core listen on loopback only.
     networks: [ingest-net]
     env_file:
       - path: ../secrets/ingest.env
@@ -437,7 +413,7 @@ services:
   #   docker compose -f deploy/compose.yaml --profile langfuse up -d
   # Two networks. langfuse-data is internal (no route off the box): the
   # datastores and the worker live only there, publish nothing, and reach
-  # nothing outside. langfuse-net carries the spine (through cortexdb), the
+  # nothing outside. langfuse-net carries the spine (through letta), the
   # collector and langfuse-web, whose UI is published on loopback only
   # (127.0.0.1:${LANGFUSE_PORT:-3140}); reach it over an SSH tunnel. Versions follow
   # Langfuse's own docker-compose.yml at the same tag.
@@ -597,16 +573,16 @@ networks:
     ipam:
       config:
         - subnet: 10.231.42.0/28
-  # Only the ingest service and cortexdb (so the spine) are on it.
+  # Only the ingest service and letta (so the spine) are on it.
   ingest-net:
-  # The trace path: cortexdb (so the spine), otel-collector and langfuse-web.
+  # The trace path: letta (so the spine), otel-collector and langfuse-web.
   langfuse-net:
   # Langfuse's datastores and worker: internal, so nothing on it reaches off the box.
   langfuse-data:
     internal: true
 
 volumes:
-  cortexdb-data:
+  letta-data:
   reel-storage:
   ingest-storage:
   langfuse-postgres:

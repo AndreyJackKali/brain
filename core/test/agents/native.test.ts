@@ -1,11 +1,11 @@
 // The agents generated for playbooks that run natively: one per `run = "native"` playbook, a shell and nothing
-// else, in the act agent's voice, with CortexDB recall like any agent that talks to people.
+// else, in the act agent's voice, with Letta recall like any agent that talks to people.
 import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { agentEntry, loadAgentDefs, toolPolicy } from "../../src/agents/definitions.js";
-import { buildCortexPluginConfig } from "../../src/memory/plugin.js";
+import { buildLettaPluginConfig } from "../../src/memory/plugin.js";
 import { loadNativeDefs, nativeAddendum, nativeMaxToolCalls } from "../../src/agents/native.js";
 import { AgentCatalog } from "../../src/agents/provision.js";
 import { buildGatewayConfig } from "../../src/gateway/config.js";
@@ -47,15 +47,15 @@ describe("the agents of native playbooks", () => {
     }
   });
 
-  it("gets CortexDB recall like the act agent, at its budget", () => {
+  it("gets Letta recall like the act agent, at its budget", () => {
     const act = loadAgentDefs(BRAIN).find((d) => d.id === "act")!;
     for (const def of defs) {
       expect(def.omitMemoryContext).toBe(act.omitMemoryContext);
       expect(def.memoryBlockMaxTokens).toBe(act.memoryBlockMaxTokens);
     }
     const root = mkdtempSync(join(tmpdir(), "native-recall-"));
-    // recall is the teeny-cortexdb plugin's: its config is built from every def, and captures the playbooks that talk to people
-    const built = buildCortexPluginConfig({ defs, stateDir: join(root, "state"), secretsDir: join(root, "secrets"), env: { CORTEX_API_URL: "http://127.0.0.1:3141" } }) as {
+    // recall is the teeny-letta plugin's: its config is built from every def, and captures the playbooks that talk to people
+    const built = buildLettaPluginConfig({ defs, stateDir: join(root, "state"), secretsDir: join(root, "secrets"), env: { LETTA_API_URL: "http://127.0.0.1:8283" } }) as {
       recall: { agents: Record<string, { budgetTokens: number }> };
       capture: { agents: string[] };
     };

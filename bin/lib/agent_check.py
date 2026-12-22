@@ -14,7 +14,7 @@ needs; exits non-zero with the reason otherwise:
 - an agent that recalls no memory (`omit_memory_context`, true unless the
   definition says otherwise) keeps its turns out of memory too
   (`omit_memory_log = true`), and an agent that recalls never sets it: a
-  helper's turns in CortexDB are recalled by nobody and crowd the mind's
+  helper's turns in Letta are recalled by nobody and crowd the mind's
   recall (1,236 of them on the box, 2026-11-23);
 - only the agents written to act from cron (SCHEDULED) may set
   `scheduled_actions`, and those must set it, name their tools explicitly

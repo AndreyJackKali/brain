@@ -14,14 +14,15 @@ GitHub, mail or the wallet until then.
 
 ```sh
 mkdir -p secrets && chmod 700 secrets
-cp deploy/spine.env.example secrets/spine.env    # the model; CortexDB if wanted
+cp deploy/spine.env.example secrets/spine.env    # the model; Letta if wanted
 cp deploy/teeny.env.example secrets/teeny.env    # the hands' keys; DRY_RUN=1
+# secrets/letta.env: the commands at the top of deploy/letta.env.example (the letta service needs it to start)
 chmod 600 secrets/*.env
-TEENY_UID=$(id -u) TEENY_GID=$(id -g) docker compose -f deploy/compose.yaml up -d --build spine cortexdb xhook
+TEENY_UID=$(id -u) TEENY_GID=$(id -g) docker compose -f deploy/compose.yaml up -d --build spine letta xhook
 docker compose -f deploy/compose.yaml logs -f spine      # "[spine] ready" once seeded
 ```
 
-That starts `spine` (the core), `cortexdb` (its memory) and `xhook` (the X
+That starts `spine` (the core), `letta` (its memory) and `xhook` (the X
 webhook on `127.0.0.1:3110`). The `web` redirect and the `tunnel` (profile
 `tunnel`) only matter on the box that answers X's webhook; the site itself is `web/`, run
 with `npm run dev` and published to GitHub Pages by CI. Run anything below inside the container with
@@ -165,7 +166,7 @@ Everything secret lives in `secrets/`. That folder is gitignored and outside
 the brain. Two env files feed two different readers:
 
 ```
-secrets/spine.env ──► bin/spine, at every boot ──► the core (model endpoint, CortexDB;
+secrets/spine.env ──► bin/spine, at every boot ──► the core (model endpoint, Letta;
                                                     the API key goes into its encrypted store)
 secrets/teeny.env ──► each hand, read by the hand itself ──► X, GitHub, mail, wallet, ...
                       (the model never sees it)
@@ -184,7 +185,7 @@ secrets/core.token, secrets/openhuman.key ◄── written by the spine on firs
 | `SPINE_MODEL` | The model id every workload uses. |
 | `SPINE_CONTEXT_WINDOW` | Optional. Otherwise it's read from the endpoint's `/models`. The core trims prompts to this. |
 | `SPINE_NATIVE_TOOLS` | Optional, default `1`: agents get native OpenAI `tools`. `0` falls back to the core's JSON-in-tag text protocol, for a model that cannot take `tools`. On Surplus the text protocol fails: the server reads each `<tool_call>` body as the tool's name. |
-| `CORTEX_API_URL`, `CORTEX_API_KEY` | Optional memory engine. |
+| `LETTA_API_URL`, `LETTA_API_KEY` | Optional memory engine. |
 
 ### `secrets/teeny.env`
 

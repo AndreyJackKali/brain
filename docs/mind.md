@@ -157,7 +157,7 @@ teeny-guardrails runs `bin/x-thread <conversation id>` before each such turn
 (`policy.threadContext`, keyed on the session key) and puts in front of it
 the thread as the ledgers know it (everyone's posts, oldest first, with what
 Teeny replied under each), who the people in it are to Teeny, the words its
-replies have worn out and what it said on X lately; teeny-cortexdb recalls
+replies have worn out and what it said on X lately; teeny-letta recalls
 memory into the same turn. The agent's prompt is SOUL.md and
 `brain/agents/x-reply.md`, nothing else. Its answer goes out through `hands/x
 reply` (the guard, the voice check, the posting rules, DRY_RUN); a refusal

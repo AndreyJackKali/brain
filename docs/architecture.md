@@ -6,7 +6,7 @@ Teeny is three things:
 |---|---|---|
 | **Spine** | `core/`, the TypeScript core, run as `bin/teeny-core serve` (Node 24). It answers the same `openhuman.*` JSON-RPC every script and hand calls (`bin/oh`, `hand.core`), keeps the settings, the wallet signer (`core/src/wallet`), cron and memory, and supervises an **OpenClaw Gateway** (the pinned `openclaw` npm package) that runs the agents' turns, the browser and the scheduled automations. [`core/README.md`](../core/README.md) lists the files. | `core/` |
 | **Hands** | Small executables, one per outside capability. Every hard rule (gap, caps, filter, dry run) is enforced inside a hand, never in a prompt. | `hands/` |
-| **Brain** | Identity, known facts, the memory page, skills, agent definitions, playbooks and the schedule. Memory is OpenHuman's CortexDB engine. All of OpenHuman's own state is in one SQLite file. | `brain/` |
+| **Brain** | Identity, known facts, the memory page, skills, agent definitions, playbooks and the schedule. Memory is a self-hosted Letta (the MemGPT server). All of OpenHuman's own state is in one SQLite file. | `brain/` |
 
 Beside them are `bin/`, the scripts that wire the three together; `evals/`,
 what Teeny may not change about itself; and `web/`, the landing page.
@@ -159,9 +159,9 @@ The core generates its configuration and nobody edits it by hand
 | `gateway.controlUi`, `discovery.mdns` | off | No UI, no advertising. |
 | `update.checkOnStart` | `false` | The Gateway never phones home for updates. |
 | `cron.skipMissedJobs` | `true` | A slot missed while it was down is skipped, not replayed (`bin/lib/catch_up.py` decides what is made up). |
-| `plugins` | allowlist: the browser, `teeny-guardrails`, `teeny-cortexdb`, `teeny-lanes` when `brain/lanes.toml` has lanes, and `diagnostics-otel` when turns are traced | The guardrails plugin is what holds every tool call of every agent to its definition (`core/plugins/teeny-guardrails`). |
+| `plugins` | allowlist: the browser, `teeny-guardrails`, `teeny-letta`, `teeny-lanes` when `brain/lanes.toml` has lanes, and `diagnostics-otel` when turns are traced | The guardrails plugin is what holds every tool call of every agent to its definition (`core/plugins/teeny-guardrails`). |
 | `diagnostics.otel` | absent, or traces to `TRACES_OTLP_URL` with no headers | Every turn traced to the private Langfuse (`deploy/langfuse/README.md`). The endpoint must be https, loopback, or plain http to the `otel-collector` service by name, and the file holds no export credential: the otel-collector has Langfuse's key, the Gateway never does. The exporter is OpenClaw's official `diagnostics-otel`, which the core installs into the Gateway's state before it starts (`core/src/gateway/otel.ts`). |
-| `plugins.slots.memory` | `teeny-cortexdb` when CortexDB is configured, else `none`; `memory-core` is always off | OpenClaw's own memory plugin would run a dreaming job outside `brain/cron.toml`. Teeny's memory is CortexDB, and the plugin that owns the slot (`core/plugins/teeny-cortexdb`, derived from `@cortexdb/openclaw` 0.1.4, Apache-2.0) is the one place a turn recalls from it, captures into it, and gets the `memory_*` tools. Its config has the URL, scope and budgets and never a key (that stays sealed in `state/memory-engine.json`). It is in the config only once an engine is stored (`memory_engine_set`) or `CORTEX_API_URL` is set; a lab without CortexDB runs with the slot `none`. |
+| `plugins.slots.memory` | `teeny-letta` when Letta is configured, else `none`; `memory-core` is always off | OpenClaw's own memory plugin would run a dreaming job outside `brain/cron.toml`. Teeny's memory is Letta, and the plugin that owns the slot (`core/plugins/teeny-letta`, derived from `@cortexdb/openclaw` 0.1.4, Apache-2.0) is the one place a turn recalls from it, captures into it, and gets the `memory_*` tools. Its config has the URL, scope and budgets and never a key (that stays sealed in `state/memory-engine.json`). It is in the config only once an engine is stored (`memory_engine_set`) or `LETTA_API_URL` is set; a lab without Letta runs with the slot `none`. |
 
 #### Model lanes (`brain/lanes.toml`, `core/plugins/teeny-lanes`)
 
@@ -205,7 +205,7 @@ workspace under `state/openclaw/workspaces/` (`core/src/agents`).
 | Brain and state | `OPENHUMAN_WORKSPACE=/srv/teeny/brain` (no `config.toml` inside it), `state/` for the core's own files (`state/openclaw/`, the wallet in `state/wallet/`, the settings store), `secrets/` for the token and keys. |
 | RPC auth | `OPENHUMAN_CORE_TOKEN` from `secrets/core.token`. `bin/oh` reads it, and so does every script. |
 | Model | The Gateway's `local-openai` provider, an OpenAI-compatible endpoint: `LADDER_URL` (as `LOCAL_OPENAI_URL`), reached through the core's model meter on `127.0.0.1:18790` (`core/src/gateway/meter.ts`: a pass-through that keys each call's prompt cache by its stable prefix, records Surplus's charge as the provider-billed `usage.cost`, and, with tracing on, sends one `surplus.charge` generation per call to Langfuse), the key stored over `config_update_local_ai_settings`, and `local-openai/$SPINE_MODEL` as the default. The windows `bin/spine` registers (`inference_update_model_settings`) become each model's `contextWindow`; threads fold at 100k tokens, keeping the last 40k. Before that, OpenClaw's own pruning (`agents.defaults.contextPruning`, checked before every model call) trims each tool result older than the last three assistant turns to its first and last 1,500 characters once a thread passes 30% of the window, and past 50% clears the oldest to a placeholder; the transcript keeps every original. Each model says it takes a prompt cache key, the switch OpenClaw needs for that, and the meter replaces the key anyway. |
-| Memory | `core/src/memory`: CortexDB over `memory_engine_set`, as before (§4a). |
+| Memory | `core/src/memory`: Letta over `memory_engine_set` (§4a). |
 | Wallet | `core/src/wallet`: the signer, the spend ledger and the caps in `[wallet_policy]`, written at every boot by `bin/lib/wallet_config.py` from `secrets/teeny.env`. The master key file `secrets/openhuman.key` seals the recovery phrase (`enc2`). `bin/teeny-core giveaway-tx create\|close` builds a Tiny Drops round's transactions. Money moves only here, after the caps say yes. |
 | Cron | OpenClaw automations. Shell jobs run `sh -c` with a minimal environment from the action dir `OPENHUMAN_ACTION_DIR=/srv/teeny`, under the `[cron] shell_timeout_secs` the core reads from its config. `bin/crons` and the health tools read through `bin/lib/cron_store.py`. |
 | Browser | OpenClaw's browser plugin on the image's Chromium (`TEENY_CHROME_PATH`). `deploy/browser-allow.txt` and `browser-deny.txt` are enforced by the guardrails plugin; `bin/spine` still exports `OPENHUMAN_BROWSER_ALLOW_ALL` and `OPENHUMAN_BROWSER_DENY_FILE` for it. |
@@ -337,7 +337,7 @@ are built otherwise, §4b):
   touches either after that.
 - Its thread. `bin/act` drafts every playbook on one thread, `teeny:act`, so
   a draft sees the drafts before it. The memory plugin recalls memory into the
-  system context before the turn (`teeny-cortexdb`, `before_prompt_build`) and
+  system context before the turn (`teeny-letta`, `before_prompt_build`) and
   captures the finished turn of the agents on its allowlist after it. The evals draft
   each sample on a fresh `eval:<uuid>` thread and stay blind to it.
 - Recall and the memory block: `[memory.recall] budget_tokens = 3000` before
@@ -345,7 +345,8 @@ are built otherwise, §4b):
   `teeny`, 1500 for `act`). `[memory] recall_each_turn_ms = 5000` makes each
   turn wait up to 5 s for the pack recalled for its own message (at 3 s, 34%
   of recalls on the box came back after the turn had gone on without them:
-  median 1.7 s, p90 4.2 s, 2026-11-21..23). Each turn logs whether its
+  median 1.7 s, p90 4.2 s, 2026-11-21..23, on CortexDB; Letta's take about
+  0.6 s, nearly all of it embedding the query). Each turn logs whether its
   pack came in time (`[memory:recall] current message recalled in time`,
   `deadline: recall not ready in time`, `nothing recalled`; the spine's
   `RUST_LOG` in `deploy/compose.yaml`), so `docker logs` counts the turns
@@ -355,6 +356,15 @@ are built otherwise, §4b):
   logs its whole batch as "the user", and beliefs built from that read "the
   user energy level 56". Every `memory_learn` from tick and reflect carries
   its date, since the core dates only conversation hits.
+- The store: one agent in a self-hosted Letta 0.16.8 (the `letta` service),
+  named `teeny-learnings`. A learning is a passage of its archival memory;
+  recall is Letta's vector search over them. The agent is never sent a
+  message, so no model runs in Letta and it extracts no facts of its own: what
+  is stored is what was written. The embedding model (`venice-embed-1`) is
+  pinned on the agent when it is made. Letta replaced CortexDB on 2026-12-22
+  and started empty. 0.16.8 is the last release of Letta's memory server;
+  upstream's current product is an agent harness, so do not follow the
+  image's `latest`.
 
 A thread folds at **100k tokens** (`[context] compaction_trigger_tokens`,
 `bin/lib/core_sections/context.py`): the core seals the generation and opens
