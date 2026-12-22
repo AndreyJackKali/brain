@@ -114,6 +114,9 @@ const WRITE_TIMEOUT_MS = 30_000;
 /** The characters Letta takes in an agent's name. */
 const AGENT_NAME = /^[\p{L}\p{N} _'-]+$/u;
 
+/** The last write this process began, whichever client began it. */
+let writes: Promise<unknown> = Promise.resolve();
+
 export class LettaClient {
   private readonly endpoint: string;
   private readonly scope: string;
@@ -228,7 +231,14 @@ export class LettaClient {
   }
 
   /** Keeps one learning. The same words again are the same learning, seen now: the older copy goes. */
-  async storeLearning(input: { text: string; learningKind: string; confidence: number; now?: Date }): Promise<{ id: string }> {
+  storeLearning(input: { text: string; learningKind: string; confidence: number; now?: Date }): Promise<{ id: string }> {
+    // One at a time: of two at once, neither would find the other's copy.
+    const done = writes.then(() => this.write(input));
+    writes = done.catch(() => undefined);
+    return done;
+  }
+
+  private async write(input: { text: string; learningKind: string; confidence: number; now?: Date }): Promise<{ id: string }> {
     const search = searchable(input.text);
     const older: string[] = [];
     let cursor: string | undefined;

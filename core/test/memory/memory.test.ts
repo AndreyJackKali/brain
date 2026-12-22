@@ -135,6 +135,21 @@ describe("memory_learn, memory_items_list, memory_forget", () => {
     expect(letta.passages).toHaveLength(131);
   });
 
+  it("keeps one copy when the same words are learned at the same moment, by two clients too", async () => {
+    const clients = [1, 2].map(() => new LettaClient({ endpoint: letta.url }));
+    letta.delayMs = 5;
+    const learn = (i: number) => (clients[i % 2] as LettaClient).storeLearning({ text: "at once", learningKind: "other", confidence: 0.5 });
+    await Promise.all([0, 1, 2, 3].map(learn));
+    expect(letta.passages.map((p) => p.text)).toEqual(["at once"]);
+    // one that fails does not hold up the next
+    letta.down = true;
+    const failed = learn(0);
+    await expect(failed).rejects.toThrow(/503/);
+    letta.down = false;
+    await learn(1);
+    expect(letta.passages).toHaveLength(1);
+  });
+
   it("does not lose the copy it has when the new one cannot be written", async () => {
     await configure();
     await ok("memory_learn", { text: "precious" });
