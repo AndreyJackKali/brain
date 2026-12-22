@@ -230,7 +230,8 @@ def _inbox_pass() -> tuple[str, int]:
     # X mentions are bin/x-replies' when X_REPLIES is on (bin/lib/x_replies.py):
     # each is answered in its own conversation's session, never from this block.
     offered = [] if stimuli.x_replies() else _offered(conn)
-    mail = _mail(conn)
+    # MAIL_INBOUND off is mail paused by the operator: what already waits stays put.
+    mail = _mail(conn) if hand.flag("MAIL_INBOUND", False) else []
     text = render(len(offered), len(offered) >= X_SCAN, candidates(offered), len(mail), mail[:MAIL_SHOWN])
     return text, len(offered) + len(mail)
 

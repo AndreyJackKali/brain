@@ -54,7 +54,7 @@ class Scratch(unittest.TestCase):
         os.environ["TEENY_ROOT"] = self.tmp.name
         os.environ["TEENY_NOW"] = "1789369200"
         # X_REPLIES=0: the inbox pass as it was, with X mentions in it; XRepliesOwnX turns it on.
-        (Path(self.tmp.name) / "secrets" / "teeny.env").write_text("MIND=1\nX_REPLIES=0\n")
+        (Path(self.tmp.name) / "secrets" / "teeny.env").write_text("MIND=1\nX_REPLIES=0\nMAIL_INBOUND=1\n")
         os.environ.pop("DRY_RUN", None)
         hand._ENV_CACHE = None
 
@@ -166,8 +166,18 @@ class TickLeavesTheDrain(unittest.TestCase):
 class XRepliesOwnX(Scratch):
     def setUp(self):
         super().setUp()
+        (Path(self.tmp.name) / "secrets" / "teeny.env").write_text("MIND=1\nMAIL_INBOUND=1\n")
+        hand._ENV_CACHE = None
+
+    def test_mail_already_waiting_stays_out_while_mail_is_paused(self):
+        """2026-12-22: with MAIL_INBOUND off, a wake still got the old mail and
+        was told to answer it."""
+        stimuli.add("mail", "message", "m1", "a question for you", who="bo@example.com")
         (Path(self.tmp.name) / "secrets" / "teeny.env").write_text("MIND=1\n")
         hand._ENV_CACHE = None
+        text = reply_pass.build()
+        self.assertNotIn("m1", text)
+        self.assertNotIn("Mail waiting", text)
 
     def test_the_inbox_pass_leaves_x_mentions_to_bin_x_replies_and_keeps_the_mail(self):
         self.mention(5)
