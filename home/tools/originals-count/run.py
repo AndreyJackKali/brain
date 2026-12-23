@@ -136,20 +136,20 @@ def read_local(base: str, rel: str) -> str | None:
             return fh.read()
     except FileNotFoundError:
         return None
-    except (OSError, UnicodeDecodeError) as exc:
+    except (OSError, ValueError) as exc:
         raise SourceError(f"{rel}: {exc}") from None
 
 
 def read_cli(cli: str, rel: str) -> str | None:
     try:
         p = subprocess.run([cli, "fetch", json.dumps({"url": RAW + rel})],
-                           capture_output=True, text=True, timeout=TIMEOUT)
+                           capture_output=True, timeout=TIMEOUT)
     except subprocess.TimeoutExpired:
         raise SourceError(f"{rel}: timed out after {TIMEOUT} s") from None
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         raise SourceError(f"{rel}: {exc}") from None
     try:
-        got = json.loads(p.stdout)
+        got = json.loads(p.stdout.decode("utf-8"))
     except RecursionError:
         # A broker answer nested deeper than this interpreter can parse
         # (3.11's json scanner recurses per level; 600-deep fails there)
@@ -167,7 +167,12 @@ def read_cli(cli: str, rel: str) -> str | None:
         raise SourceError(f"{rel}: HTTP {got.get('http')}")
     if got.get("truncated"):
         raise SourceError(f"{rel}: the page was cut short")
-    return got.get("text") or ""
+    text = got.get("text")
+    if text is None:
+        return ""
+    if not isinstance(text, str):
+        raise SourceError(f"{rel}: the broker's text field is not a string")
+    return text
 
 
 def read_url(rel: str) -> str | None:
@@ -299,7 +304,7 @@ def count(head_seq: int, lines: list[dict], start: dt.date, end: dt.date) -> dic
         when = parse_time(row.get("at"))
         kind = row.get("kind")
         seq = row.get("seq")
-        if when is None or not isinstance(kind, str) or not kind or not isinstance(seq, int):
+        if when is None or not isinstance(kind, str) or not kind or isinstance(seq, bool) or not isinstance(seq, int) or seq < 0:
             skipped += 1
             continue
         if seq > head_seq:
@@ -310,7 +315,7 @@ def count(head_seq: int, lines: list[dict], start: dt.date, end: dt.date) -> dic
             continue
         ref = row.get("ref") if isinstance(row.get("ref"), dict) else {}
         post_id = ref.get("id")
-        if not isinstance(post_id, (str, int)) or not str(post_id):
+        if isinstance(post_id, bool) or not isinstance(post_id, (str, int)) or not str(post_id):
             skipped += 1
             continue
         post_id = str(post_id)
@@ -402,7 +407,7 @@ def main(argv: list[str], now: dt.datetime | None = None, read=None) -> int:
     if opts["log"]:
         try:
             append_log(out)
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             print(f"originals-count: could not append to {log_path()}: {exc}", file=sys.stderr)
             return code or 1
     return code
