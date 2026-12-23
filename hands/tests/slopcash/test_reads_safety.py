@@ -59,11 +59,13 @@ class ReadsSafetyTest(Scratch):
 
     def test_revisions_sort_treats_bool_revision_as_invalid(self):
         self.slop.route("GET", "/api/v1/project-revisions", {"revisions": [
-            {"projectId": PROJECT, "revision": True, "createdAt": "t0"},
-            {"projectId": PROJECT, "revision": 2, "createdAt": "t2"},
+            {"projectId": PROJECT, "revision": True, "createdAt": "t_bool"},
+            {"projectId": PROJECT, "revision": 1, "createdAt": "t_one"},
+            {"projectId": PROJECT, "revision": 0, "createdAt": "t_zero"},
         ]})
         out = reads.revisions(PROJECT)
-        self.assertEqual([r["revision"] for r in out["revisions"]], [2, True])
+        self.assertEqual([r["created_at"] for r in out["revisions"]], ["t_one", "t_zero", "t_bool"])
+        self.assertIs(out["revisions"][-1]["revision"], True)
 
 
 if __name__ == "__main__":
