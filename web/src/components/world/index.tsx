@@ -22,7 +22,7 @@ const load = (key: string) => { try { return localStorage.getItem(key) } catch {
 const save = (key: string, value: unknown) => { try { localStorage.setItem(key, JSON.stringify(value)) } catch {} }
 
 /** The topics read before, less anything that isn't one. */
-function readSeen(raw: string | null): TopicId[] {
+export function readSeen(raw: string | null): TopicId[] {
   try {
     const ids: unknown = JSON.parse(raw ?? '[]')
     return Array.isArray(ids) ? TOPICS.map((t) => t.id).filter((id) => ids.includes(id)) : []
@@ -31,10 +31,25 @@ function readSeen(raw: string | null): TopicId[] {
   }
 }
 
+/** Normalizes a touch-stick pointer position to the unit circle; returns zero when the box has no area. */
+export function computeStick(
+  clientX: number,
+  clientY: number,
+  box: Pick<DOMRectReadOnly, 'left' | 'top' | 'width' | 'height'>,
+): { x: number; y: number } {
+  if (box.width <= 0 || box.height <= 0) return { x: 0, y: 0 }
+  let x = (clientX - box.left - box.width / 2) / (box.width / 2)
+  let y = (clientY - box.top - box.height / 2) / (box.height / 2)
+  const l = Math.hypot(x, y)
+  if (l > 1) { x /= l; y /= l }
+  return { x, y }
+}
+
 /** The whole site: my world, the few words over it, and everything about me beside it. */
 export function WorldStage({ snapshot }: { snapshot: HomeSnapshot }) {
   const canvas = useRef<HTMLCanvasElement>(null)
   const world = useRef<World | null>(null)
+  const pendingTopic = useRef<TopicId | null>(null)
   const bubbles = useRef<HTMLDivElement>(null)
   const job = useRef<HTMLParagraphElement>(null)
   const teeny = useRef<HTMLParagraphElement>(null)
@@ -73,6 +88,11 @@ export function WorldStage({ snapshot }: { snapshot: HomeSnapshot }) {
           setHud((h) => ({ ...h, ...change }))
         })
         setHud((h) => ({ ...h, seen: saved.seen }))
+        if (pendingTopic.current) {
+          const initialTopic = pendingTopic.current
+          pendingTopic.current = null
+          world.current.read(initialTopic)
+        }
         setState('ready')
       } catch (error) {
         console.error(error)
@@ -101,8 +121,13 @@ export function WorldStage({ snapshot }: { snapshot: HomeSnapshot }) {
 
   // With no world running the page still opens and shuts by itself.
   const read = useCallback((id: TopicId | null) => {
-    if (world.current) world.current.read(id)
-    else setHud((h) => ({ ...h, topic: id }))
+    if (world.current) {
+      pendingTopic.current = null
+      world.current.read(id)
+    } else {
+      pendingTopic.current = id
+      setHud((h) => ({ ...h, topic: id }))
+    }
   }, [])
   const shut = useCallback(() => read(null), [read])
 
@@ -327,13 +352,9 @@ function TouchControls({ world }: { world: React.RefObject<World | null> }) {
   const [knob, setKnob] = useState({ x: 0, y: 0 })
   const move = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!e.currentTarget.hasPointerCapture(e.pointerId)) return
-    const box = e.currentTarget.getBoundingClientRect()
-    let x = (e.clientX - box.left - box.width / 2) / (box.width / 2)
-    let y = (e.clientY - box.top - box.height / 2) / (box.height / 2)
-    const l = Math.hypot(x, y)
-    if (l > 1) { x /= l; y /= l }
-    setKnob({ x, y })
-    world.current?.stick(x, y)
+    const next = computeStick(e.clientX, e.clientY, e.currentTarget.getBoundingClientRect())
+    setKnob(next)
+    world.current?.stick(next.x, next.y)
   }
   const stop = () => {
     setKnob({ x: 0, y: 0 })
