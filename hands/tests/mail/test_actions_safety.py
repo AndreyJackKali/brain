@@ -18,10 +18,10 @@ class MailActionsSafetyTest(support.Scratch):
     def test_label_rejects_falsy_non_list_add_or_remove(self):
         for bad in (False, 0, "", {}):
             with self.subTest(bad=bad):
-                with self.assertRaises(hand.HandError):
-                    actions.label({"message_id": "<m1@x>", "add": bad})
-                with self.assertRaises(hand.HandError):
-                    actions.label({"message_id": "<m1@x>", "remove": bad})
+                with self.assertRaisesRegex(hand.HandError, '"add" must be a list of labels'):
+                    actions.label({"message_id": "<m1@x>", "add": bad, "remove": ["triage"]})
+                with self.assertRaisesRegex(hand.HandError, '"remove" must be a list of labels'):
+                    actions.label({"message_id": "<m1@x>", "add": ["triage"], "remove": bad})
 
     def test_rate_limited_handles_non_finite_and_negative_retry_after(self):
         for ra in (math.nan, math.inf, -math.inf, -5.0, True):

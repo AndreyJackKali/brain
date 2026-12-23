@@ -215,11 +215,15 @@ def queue(status: str | None = None, limit: int = 50) -> Mapping[str, Any]:
 def mark(message_id: str, status: str, note: str | None = None) -> Mapping[str, Any]:
     if status not in MARKS:
         raise hand.HandError(f"status must be one of {', '.join(MARKS)}")
-    conn = db()
-    changed = conn.execute(
-        "UPDATE mail_messages SET status = ?, note = ?, updated_at = ? WHERE message_id = ?",
-        (status, note, hand.now(), message_id),
-    ).rowcount
+    with hand.lock("mail-ingest"), hand.lock("mail-send"):
+        conn = db()
+        try:
+            changed = conn.execute(
+                "UPDATE mail_messages SET status = ?, note = ?, updated_at = ? WHERE message_id = ?",
+                (status, note, hand.now(), message_id),
+            ).rowcount
+        finally:
+            conn.close()
     if not changed:
         raise hand.Refused("unknown message", id=message_id)
     return {"id": message_id, "status": status}
