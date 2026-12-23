@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import unittest
 
-from teeny_hands import hand
-from teeny_hands.wallet import pay, reads
-
 from . import support
+
+from teeny_hands import hand  # noqa: E402
+from teeny_hands.wallet import pay, reads  # noqa: E402
 
 STRANGER = "8" * 44
 
