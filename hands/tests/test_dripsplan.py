@@ -495,6 +495,32 @@ class DripsplanTest(unittest.TestCase):
         self.assertEqual(got.returncode, 0, got.stderr)
         self.assertIn("2 entries", got.stdout)
 
+    def test_emit_reads_the_config_once_instead_of_reopening_it(self):
+        import contextlib
+        import io
+
+        # A pipe can only be read once: main("emit", ...) used to read and
+        # validate it, print the banner, and then call plan() which opened it
+        # a second time outside the ConfigError handler and crashed on EOF.
+        rfd, wfd = os.pipe()
+        try:
+            os.write(wfd, GOOD.encode("utf-8"))
+            os.close(wfd)
+            wfd = -1
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = config.main(["emit", f"/dev/fd/{rfd}"])
+        finally:
+            if wfd != -1:
+                os.close(wfd)
+            os.close(rfd)
+        self.assertEqual(code, 0, err.getvalue())
+        lines = out.getvalue().splitlines()
+        self.assertEqual(len(lines), 2)
+        doc = json.loads(lines[1])
+        self.assertEqual(doc["steps"][1]["recipients"][0]["to"],
+                         "tiny-terminal/refusal-ledger")
+
 
 if __name__ == "__main__":
     unittest.main()
