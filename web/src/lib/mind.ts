@@ -52,10 +52,30 @@ export interface MindFeed {
   reflections: Reflection[]
 }
 
+function isFiniteCount(v: unknown): boolean {
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0
+}
+
+function isValidMindPayload(body: unknown): body is MindFeed {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return false
+  const rec = body as Record<string, unknown>
+  if (typeof rec.generatedAt !== 'string' || Number.isNaN(Date.parse(rec.generatedAt))) return false
+  if (!Array.isArray(rec.reflections)) return false
+  const st = rec.status
+  if (!st || typeof st !== 'object' || Array.isArray(st)) return false
+  const status = st as Record<string, unknown>
+  if (status.mode !== 'langgraph' && status.mode !== 'simple') return false
+  if (typeof status.dryRun !== 'boolean' || typeof status.model !== 'string') return false
+  const q = status.queue
+  if (!q || typeof q !== 'object' || Array.isArray(q)) return false
+  const queue = q as Record<string, unknown>
+  return isFiniteCount(queue.pending) && isFiniteCount(queue.done) && isFiniteCount(queue.failed)
+}
+
 /** The live feed is GET /mind on the bot. Unreachable, it is empty and says so. */
 export async function loadMind(): Promise<MindFeed> {
   const feed = await readApi<MindFeed>('/mind', {
-    check: (body) => Array.isArray((body as MindFeed).reflections),
+    check: isValidMindPayload,
   })
   if (!feed) {
     return {
