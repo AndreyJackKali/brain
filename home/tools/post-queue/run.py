@@ -140,7 +140,7 @@ def load_queue(path):
     try:
         with open(path, "r", encoding="utf-8") as f:
             lines = f.read().splitlines()
-    except OSError as e:
+    except (OSError, UnicodeDecodeError) as e:
         print(f"post-queue: cannot read {path}: {e}", file=sys.stderr)
         raise SystemExit(2)
     entries = []
