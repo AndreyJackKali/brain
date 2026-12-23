@@ -43,14 +43,22 @@ function Button({
   className,
   variant = "default",
   size = "default",
+  nativeButton,
+  render,
   ...props
 }: ButtonPrimitive.Props & VariantProps<typeof buttonVariants>) {
+  const baseClassName = buttonVariants({ variant, size })
   return (
     <ButtonPrimitive
       data-slot="button"
       // Rendered as a link (or anything else), it is not a native button and must not claim to be one.
-      nativeButton={props.nativeButton ?? !props.render}
-      className={cn(buttonVariants({ variant, size, className }))}
+      nativeButton={nativeButton ?? !render}
+      render={render}
+      className={
+        typeof className === "function"
+          ? (state) => cn(baseClassName, className(state))
+          : cn(baseClassName, className)
+      }
       {...props}
     />
   )
