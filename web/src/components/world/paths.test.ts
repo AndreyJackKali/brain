@@ -12,12 +12,14 @@ describe('findPath', () => {
 
   it('stops at the nearest clear cell when the target sits inside the shaft or void', () => {
     // [0, 3] is inside the central shaft (SHAFT_RADIUS 3.1 + WIDE 0.46), but snaps to a clear cell nearby.
+    expect(canStand(0, 3, 0.46)).toBe(false)
     const toShaft = findPath([0, 6], [0, 3])
     expect(toShaft.length).toBeGreaterThan(0)
     for (const [x, z] of toShaft) expect(canStand(x, z, 0.46)).toBe(true)
 
-    // [0, 9] is just over the southern edge of the core platform, within snap reach.
-    const toEdge = findPath([0, 6], [0, 9])
+    // [5, 9] sits over the void off the southern edge of the core platform (clear of the x=0 bridge), within snap reach.
+    expect(canStand(5, 9, 0.46)).toBe(false)
+    const toEdge = findPath([0, 6], [5, 9])
     expect(toEdge.length).toBeGreaterThan(0)
     for (const [x, z] of toEdge) expect(canStand(x, z, 0.46)).toBe(true)
   })
