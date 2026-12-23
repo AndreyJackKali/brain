@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import re
 import sys
 from pathlib import Path
@@ -182,7 +183,9 @@ def pick(log: Path, last_sampler: str | None, last_state: str | None) -> dict:
             return []
 
     metrics = lines("metrics.jsonl")
-    loss = {m["step"]: m["test/nll"] for m in metrics if "test/nll" in m and "step" in m}
+    # A run that diverged logs NaN, which min() would keep whenever it came first.
+    loss = {m["step"]: m["test/nll"] for m in metrics
+            if "step" in m and isinstance(m.get("test/nll"), (int, float)) and not isinstance(m["test/nll"], bool) and math.isfinite(m["test/nll"])}
     saved = [c for c in lines("checkpoints.jsonl") if c.get("sampler_path")]
     scored = [(loss[step_of(c)], c) for c in saved if step_of(c) in loss]
     best_loss, best = min(scored, key=lambda s: s[0]) if scored else (None, None)
