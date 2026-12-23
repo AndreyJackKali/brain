@@ -20,7 +20,10 @@ const SIZE = 256
 function tileNoise(seed: number) {
   const random = seeded(seed)
   const table = Float32Array.from({ length: 4096 }, random)
-  const at = (x: number, y: number, n: number) => table[(((y % n) + n) % n) * 61 + (((x % n) + n) % n)]
+  const at = (x: number, y: number, n: number) => {
+    const span = Math.max(1, Math.floor(n))
+    return table[((((y % span) + span) % span) * 61 + (((x % span) + span) % span)) & 4095]
+  }
   return (u: number, v: number, n: number) => {
     const x = u * n
     const y = v * n
@@ -144,29 +147,31 @@ export function glyphs(): THREE.Texture {
   const cell = 64
   const canvas = document.createElement('canvas')
   canvas.width = canvas.height = cell * 8
-  const g = canvas.getContext('2d')!
-  g.fillStyle = '#000'
-  g.fillRect(0, 0, canvas.width, canvas.height)
-  g.strokeStyle = '#fff'
-  g.lineWidth = 6
-  g.lineCap = 'square'
-  for (let i = 0; i < 64; i++) {
-    g.save()
-    g.beginPath()
-    g.rect((i % 8) * cell, Math.floor(i / 8) * cell, cell, cell)
-    g.clip()
-    g.translate((i % 8) * cell + 16, Math.floor(i / 8) * cell + 11)
-    const px = () => Math.floor(random() * 3) * 16
-    const py = () => Math.floor(random() * 4) * 14
-    // A letter is a long stroke across, one down, and a tick or two.
-    const y = py()
-    const x = px()
-    g.beginPath()
-    g.moveTo(0, y); g.lineTo(32, y)
-    g.moveTo(x, Math.min(y, 14)); g.lineTo(random() < 0.4 ? px() : x, 42)
-    for (let k = 0; k < 1 + random() * 2; k++) { g.moveTo(px(), py()); g.lineTo(px(), py()) }
-    g.stroke()
-    g.restore()
+  const g = canvas.getContext('2d')
+  if (g) {
+    g.fillStyle = '#000'
+    g.fillRect(0, 0, canvas.width, canvas.height)
+    g.strokeStyle = '#fff'
+    g.lineWidth = 6
+    g.lineCap = 'square'
+    for (let i = 0; i < 64; i++) {
+      g.save()
+      g.beginPath()
+      g.rect((i % 8) * cell, Math.floor(i / 8) * cell, cell, cell)
+      g.clip()
+      g.translate((i % 8) * cell + 16, Math.floor(i / 8) * cell + 11)
+      const px = () => Math.floor(random() * 3) * 16
+      const py = () => Math.floor(random() * 4) * 14
+      // A letter is a long stroke across, one down, and a tick or two.
+      const y = py()
+      const x = px()
+      g.beginPath()
+      g.moveTo(0, y); g.lineTo(32, y)
+      g.moveTo(x, Math.min(y, 14)); g.lineTo(random() < 0.4 ? px() : x, 42)
+      for (let k = 0; k < 1 + random() * 2; k++) { g.moveTo(px(), py()); g.lineTo(px(), py()) }
+      g.stroke()
+      g.restore()
+    }
   }
   const t = new THREE.CanvasTexture(canvas)
   t.minFilter = THREE.LinearFilter
@@ -183,10 +188,16 @@ function board(w: number, h: number, paint: (g: CanvasRenderingContext2D, w: num
   const texture = new THREE.CanvasTexture(canvas)
   texture.colorSpace = THREE.SRGBColorSpace
   texture.anisotropy = 8
-  const g = canvas.getContext('2d')!
+  const g = canvas.getContext('2d')
   const repaint = (next = paint) => {
+    if (!g) return
     g.clearRect(0, 0, w, h)
-    next(g, w, h)
+    g.save()
+    try {
+      next(g, w, h)
+    } finally {
+      g.restore()
+    }
     texture.needsUpdate = true
   }
   repaint()
@@ -233,6 +244,7 @@ export const writing = (lines: [string, string][], f: Fonts, back = '#071512') =
   (g: CanvasRenderingContext2D, w: number, h: number) => {
     shell(g, w, h, back, '#7dffb0')
     g.font = `600 76px ${f.mono}`
+    g.textAlign = 'left'
     g.textBaseline = 'middle'
     lines.forEach(([text, color], i) => {
       g.fillStyle = color
