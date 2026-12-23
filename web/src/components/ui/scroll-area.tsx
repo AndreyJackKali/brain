@@ -4,6 +4,15 @@ import * as React from "react"
 import { ScrollArea as ScrollAreaPrimitive } from "@base-ui/react/scroll-area"
 import { cn } from "cn"
 
+function mergeClassName<S>(
+  base: string,
+  className: string | ((state: S) => string | undefined) | undefined
+): string | ((state: S) => string) {
+  return typeof className === "function"
+    ? (state) => cn(base, className(state))
+    : cn(base, className)
+}
+
 function ScrollArea({
   className,
   children,
@@ -12,7 +21,7 @@ function ScrollArea({
   return (
     <ScrollAreaPrimitive.Root
       data-slot="scroll-area"
-      className={cn("relative", className)}
+      className={mergeClassName("relative", className)}
       {...props}
     >
       <ScrollAreaPrimitive.Viewport
@@ -35,9 +44,8 @@ function ScrollBar({
   return (
     <ScrollAreaPrimitive.Scrollbar
       data-slot="scroll-area-scrollbar"
-      data-orientation={orientation}
       orientation={orientation}
-      className={cn(
+      className={mergeClassName(
         "flex touch-none p-px transition-colors select-none data-horizontal:h-2.5 data-horizontal:flex-col data-horizontal:border-t data-horizontal:border-t-transparent data-vertical:h-full data-vertical:w-2.5 data-vertical:border-l data-vertical:border-l-transparent",
         className
       )}
