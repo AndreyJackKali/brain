@@ -60,7 +60,9 @@ _last_request = [0.0]
 def _base() -> str:
     value = hand.setting("CHAN_API_BASE", API_BASE) or API_BASE
     parts = urllib.parse.urlsplit(value)
-    if parts.scheme != "https" and (parts.hostname or "").lower() not in _LOCAL:
+    scheme = parts.scheme.lower()
+    host = (parts.hostname or "").lower()
+    if not ((scheme == "https" and host) or (scheme == "http" and host in _LOCAL)):
         raise hand.HandError("CHAN_API_BASE must be https")
     return value
 
