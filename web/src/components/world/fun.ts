@@ -177,7 +177,8 @@ export function createFun({ scene, materials, hero, sound, say, award, done, wit
       list.push({
         x: drop.x, z: drop.z, reach: 1.7, prompt: 'put it down',
         act() {
-          last = drop!.to
+          if (!drop) return
+          last = drop.to
           drop = null
           hero.carry(false)
           delivered++
@@ -190,7 +191,15 @@ export function createFun({ scene, materials, hero, sound, say, award, done, wit
     }
     for (const b of beds) {
       if (b.state === 'growing' || b.state === 'flower') continue
-      list.push({ x: b.x, z: b.z, reach: 2.1, prompt: b.state === 'bare' ? 'plant something' : 'water it', act() { b.state = tend(b.state); b.clock = 0; sound.thud() } })
+      list.push({
+        x: b.x, z: b.z, reach: 2.1, prompt: b.state === 'bare' ? 'plant something' : 'water it',
+        act() {
+          if (b.state === 'growing' || b.state === 'flower') return
+          b.state = tend(b.state)
+          b.clock = 0
+          sound.thud()
+        },
+      })
     }
     return list
   }
@@ -215,6 +224,8 @@ export function createFun({ scene, materials, hero, sound, say, award, done, wit
       running = -1
       jam = null
       sitting = false
+      beam.visible = false
+      rings.forEach(({ ring }) => { ring.visible = false })
       hero.carry(false)
     },
     /** Everything back to how it was, for going round again. */
@@ -222,10 +233,17 @@ export function createFun({ scene, materials, hero, sound, say, award, done, wit
       this.dropEverything()
       taken.clear()
       delivered = 0
-      beds.forEach((b) => { b.state = 'bare' })
+      restart = 0
+      stuck = 0
+      last = null
+      best = Infinity
+      under = -1
+      beds.forEach((b) => { b.state = 'bare'; b.clock = 0; b.plant.visible = false })
+      pads.forEach((p) => { p.glow = 0; p.material.emissiveIntensity = 0.25 })
       Object.assign(ball, { x: BALL_START[0], z: BALL_START[1], vx: 0, vz: 0 })
     },
     tick(dt: number, clock: number, px: number, pz: number, speed: number, playing: boolean) {
+      if (!Number.isFinite(dt) || dt < 0 || !Number.isFinite(clock) || !Number.isFinite(px) || !Number.isFinite(pz) || !Number.isFinite(speed)) return
       const here = platformAt(px, pz)?.id ?? null
 
       SPARKS.forEach(([x, z], i) => {
