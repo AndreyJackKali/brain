@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { PresenceKind } from '@/lib/presence'
-import { PresenceIcon, XIcon } from './brand'
+import { FomoIcon, PresenceIcon, XIcon } from './brand'
 
 describe('brand icons', () => {
   it('ignores unknown and Object.prototype presence kinds instead of crashing', () => {
@@ -11,10 +11,20 @@ describe('brand icons', () => {
     expect(renderToStaticMarkup(<PresenceIcon kind="x" />)).toContain('<svg')
   })
 
-  it('keeps decorative icons aria-hidden but exposes icons that carry an accessible label', () => {
-    expect(renderToStaticMarkup(<XIcon />)).toContain('aria-hidden="true"')
-    const labeled = renderToStaticMarkup(<XIcon aria-label="X" />)
-    expect(labeled).toContain('aria-label="X"')
-    expect(labeled).not.toContain('aria-hidden="true"')
+  it('keeps decorative icons aria-hidden, exposes labeled icons, and respects explicit overrides', () => {
+    for (const Icon of [XIcon, FomoIcon]) {
+      expect(renderToStaticMarkup(<Icon />)).toContain('aria-hidden="true"')
+
+      const byLabel = renderToStaticMarkup(<Icon aria-label="Profile" />)
+      expect(byLabel).toContain('aria-label="Profile"')
+      expect(byLabel).not.toContain('aria-hidden="true"')
+
+      const byLabelledBy = renderToStaticMarkup(<Icon aria-labelledby="heading-1" />)
+      expect(byLabelledBy).toContain('aria-labelledby="heading-1"')
+      expect(byLabelledBy).not.toContain('aria-hidden="true"')
+
+      expect(renderToStaticMarkup(<Icon aria-label="Profile" aria-hidden={true} />)).toContain('aria-hidden="true"')
+      expect(renderToStaticMarkup(<Icon aria-hidden={false} />)).toContain('aria-hidden="false"')
+    }
   })
 })
