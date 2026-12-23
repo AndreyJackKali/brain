@@ -19,6 +19,7 @@ import argparse
 import datetime
 import hashlib
 import json
+import math
 import os
 import sys
 from pathlib import Path
@@ -44,11 +45,23 @@ def _reject_constant(token):
     raise ValueError(f"non-JSON constant: {token}")
 
 
+def _parse_finite_float(token):
+    value = float(token)
+    if not math.isfinite(value):
+        raise ValueError(f"non-finite float: {token}")
+    return value
+
+
 def parse(raw, where, *, allow_bom=False):
     if allow_bom and raw.startswith(b"\xef\xbb\xbf"):
         raw = raw[3:]
     try:
-        return json.loads(raw.decode("utf-8"), object_pairs_hook=unique, parse_constant=_reject_constant)
+        return json.loads(
+            raw.decode("utf-8"),
+            object_pairs_hook=unique,
+            parse_constant=_reject_constant,
+            parse_float=_parse_finite_float,
+        )
     except (ValueError, RecursionError) as exc:
         raise Unreadable(f"{where} is not usable JSON ({type(exc).__name__})") from None
 

@@ -200,11 +200,23 @@ class VoiceDataGateTest(unittest.TestCase):
         self.assertEqual((code, out["pass"], out["total"]), (0, True, 10))
 
     def test_non_standard_json_nan_or_infinity_is_refused(self):
-        (self.home / "data.jsonl").write_text('{"id": "r0", "score": NaN}\n', encoding="utf-8")
-        (self.home / "labels.json").write_text('{"r0": "own"}', encoding="utf-8")
+        for payload in (
+            '{"id": "r0", "score": NaN}\n',
+            '{"id": "r0", "score": Infinity}\n',
+            '{"id": "r0", "score": 1e400}\n{"id": "r1", "score": 1e401}\n',
+            '{"id": "r0", "score": -1e400}\n',
+        ):
+            with self.subTest(payload=payload):
+                (self.home / "data.jsonl").write_text(payload, encoding="utf-8")
+                (self.home / "labels.json").write_text('{"r0": "own", "r1": "own"}', encoding="utf-8")
+                code, out = self.run_tool()
+                self.assertEqual((code, out["pass"]), (2, False))
+                self.assertIn("error", out)
+        # Finite large scientific floats remain valid and distinct.
+        (self.home / "data.jsonl").write_text('{"id": "r0", "score": 1e30}\n{"id": "r1", "score": 1e31}\n', encoding="utf-8")
+        (self.home / "labels.json").write_text('{"r0": "own", "r1": "own"}', encoding="utf-8")
         code, out = self.run_tool()
-        self.assertEqual((code, out["pass"]), (2, False))
-        self.assertIn("error", out)
+        self.assertEqual((code, out["pass"], out["duplicates"]), (0, True, 0))
 
     def test_log_append_starts_a_new_line_after_unterminated_existing_log(self):
         log_path = self.home / "work" / "voice-data-gate.jsonl"
