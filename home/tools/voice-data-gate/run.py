@@ -90,13 +90,11 @@ def check(data, manifest, min_own, train=None):
     counts = dict.fromkeys(LABELS, 0)
     missing = unknown = total = overlap = 0
     ids, texts, contents = set(), set(), set()
-    if data.startswith(b"\xef\xbb\xbf"):
-        data = data[3:]
-    # Lines are split as hands/tinker splits them.
+    # Lines are split as hands/tinker splits them (a bare BOM line is not blank).
     for number, line in enumerate(data.splitlines(), 1):
         if not line.strip():
             continue
-        record = parse(line, f"line {number}")
+        record = parse(line, f"line {number}", allow_bom=(number == 1))
         if not isinstance(record, dict):
             raise Unreadable(f"line {number} is not an object")
         total += 1

@@ -195,9 +195,11 @@ class VoiceDataGateTest(unittest.TestCase):
         (self.home / "labels.json").write_bytes(b"\xef\xbb\xbf" + json.dumps(labels).encode("utf-8"))
         code, out = self.run_tool()
         self.assertEqual((code, out["pass"], out["total"]), (0, True, 10))
+        # A bare BOM line is refused by hands/tinker's stage() as non-JSON, so the gate refuses it too.
         (self.home / "data.jsonl").write_bytes(b"\xef\xbb\xbf\n" + "".join(json.dumps(r) + "\n" for r in records).encode("utf-8"))
         code, out = self.run_tool()
-        self.assertEqual((code, out["pass"], out["total"]), (0, True, 10))
+        self.assertEqual((code, out["pass"]), (2, False))
+        self.assertIn("error", out)
 
     def test_non_standard_json_nan_or_infinity_is_refused(self):
         for payload in (
