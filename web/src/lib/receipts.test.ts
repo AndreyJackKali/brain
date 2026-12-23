@@ -146,7 +146,7 @@ describe("receipt edge cases", () => {
   it("handles BOM head.json and does not treat an empty day file as a read failure", async () => {
     vi.stubGlobal("fetch", vi.fn(async (url: string | URL) => {
       const s = String(url)
-      if (s.endsWith("/head.json")) return new Response('\uFEFF{"seq":3}', { status: 200 })
+      if (s.endsWith("/head.json")) return { ok: true, status: 200, text: async () => '\uFEFF{"seq":3}' } as unknown as Response
       if (s.includes("/git/trees/")) {
         return Response.json({
           tree: [
