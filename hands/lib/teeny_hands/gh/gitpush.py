@@ -65,9 +65,9 @@ def _git(cwd: Path, *args: str, token: str | None = None, user: str | None = Non
 
 
 def remote_url(owner: str, name: str) -> str:
-    if not isinstance(owner, str) or not _SEGMENT.fullmatch(owner) or ".." in owner:
+    if not isinstance(owner, str) or not _SEGMENT.fullmatch(owner):
         raise hand.HandError("invalid repository owner")
-    if not isinstance(name, str) or not _SEGMENT.fullmatch(name) or ".." in name:
+    if not isinstance(name, str) or not _SEGMENT.fullmatch(name):
         raise hand.HandError("invalid repository name")
     base = hand.setting("GITHUB_GIT_BASE", GITHUB_GIT_BASE) or GITHUB_GIT_BASE
     if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in base) or "?" in base or "#" in base:

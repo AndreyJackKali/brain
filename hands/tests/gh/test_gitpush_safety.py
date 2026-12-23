@@ -32,12 +32,15 @@ class GitPushSafetyTest(unittest.TestCase):
 
         with mock.patch.object(hand, "setting", return_value="https://github.com"):
             self.assertEqual(gitpush.remote_url("teeny", "repo"), "https://github.com/teeny/repo.git")
+            self.assertEqual(gitpush.remote_url("teeny", "a..b"), "https://github.com/teeny/a..b.git")
             for bad_owner, bad_name in (
                 ("../other", "repo"),
                 ("teeny", "../secret"),
                 ("-flag", "repo"),
-                ("teeny", "a..b"),
                 ("teeny/sub", "repo"),
+                (".", "repo"),
+                ("..", "repo"),
+                ("teeny", ".."),
                 ("", "repo"),
             ):
                 with self.subTest(owner=bad_owner, name=bad_name):
