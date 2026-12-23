@@ -17,7 +17,7 @@ export function seeded(seed: number) {
 const SIZE = 256
 
 /** Smooth noise that wraps at the edges of the tile. */
-function tileNoise(seed: number) {
+export function tileNoise(seed: number) {
   const random = seeded(seed)
   const table = Float32Array.from({ length: 4096 }, random)
   const at = (x: number, y: number, n: number) => {
