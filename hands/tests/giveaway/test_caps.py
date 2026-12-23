@@ -39,7 +39,7 @@ class CapsLoadTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             caps.to_atomic("0.0000001", "x")
         good = {k: v for k, v in CAPS.items() if k in caps.CAP_KEYS}
-        for bad_whole in ("1_0", "+2", "٢"):
+        for bad_whole in ("1_0", "+2", "٢", "9" * 5000):
             with self.assertRaises(caps.CapsError, msg=bad_whole):
                 caps.load({**good, "GIVEAWAY_ROUNDS_PER_WEEK": bad_whole})
 

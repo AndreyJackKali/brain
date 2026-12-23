@@ -126,7 +126,10 @@ def _whole(env: Mapping[str, str], key: str, ceiling: int) -> int:
         raise CapsError(f"{key} is not set")
     if not (raw.isascii() and raw.isdigit()):
         raise CapsError(f"{key} is not a whole number")
-    value = int(raw)
+    try:
+        value = int(raw)
+    except ValueError:
+        raise CapsError(f"{key} is above its ceiling of {ceiling}") from None
     if value <= 0:
         raise CapsError(f"{key} must be above zero")
     if value > ceiling:
