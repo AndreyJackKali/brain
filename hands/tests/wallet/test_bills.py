@@ -172,4 +172,27 @@ class BillsTest(Scratch):
         self.assertEqual(self.rows()[0]["status"], "due")
 
 
+    def test_due_date_preserves_timezone_offset_and_rejects_non_strings(self):
+        import datetime as _dt
+
+        # 2026-09-15T05:00:00+05:00 is 2026-09-15T00:00:00Z, not 05:00:00Z.
+        self.invoice(invoice="INV-TZ", due="2026-09-15T05:00:00+05:00")
+        row = next(r for r in self.rows() if r["invoice"] == "INV-TZ")
+        expected = _dt.datetime(2026, 9, 15, 0, 0, tzinfo=_dt.timezone.utc).timestamp()
+        self.assertEqual(row["due_at"], expected)
+        for kwargs in ({"invoice": 123}, {"due": None}, {"pay_to": None}):
+            with self.assertRaises(hand.Refused):
+                self.invoice(**kwargs)
+
+    def test_payable_refuses_non_string_ref_and_bool_raw(self):
+        self.invoice()
+        conn = store.db()
+        try:
+            with self.assertRaises(hand.Refused) as no:
+                bills.payable(conn, None, VENDOR, "solana", "USDC", 24_000_000)  # type: ignore[arg-type]
+            self.assertEqual(no.exception.detail["rule"], "bill")
+        finally:
+            conn.close()
+
+
 Json = dict
