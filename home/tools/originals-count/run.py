@@ -111,7 +111,10 @@ def parse_args(argv: list[str], today: dt.date) -> dict:
         opts[name] = value
     if not opts["days"].isascii() or not opts["days"].isdigit():
         raise Usage(f"days must be a whole number, not {opts['days']!r}")
-    days = int(opts["days"])
+    try:
+        days = int(opts["days"])
+    except ValueError:
+        raise Usage(f"days must be a whole number, not {opts['days']!r}") from None
     if not MIN_DAYS <= days <= MAX_DAYS:
         raise Usage(f"days must be {MIN_DAYS} to {MAX_DAYS}, not {days}")
     until = opts["until"]
@@ -290,10 +293,10 @@ def x_id_date(post_id) -> dt.date | None:
     raw = str(post_id)
     if not raw or not raw.isascii() or not raw.isdigit():
         return None
-    value = int(raw)
-    if value <= 0:
-        return None
     try:
+        value = int(raw)
+        if value <= 0:
+            return None
         ms = (value >> 22) + X_EPOCH_MS
         return dt.datetime.fromtimestamp(ms / 1000, dt.timezone.utc).date()
     except (ValueError, OverflowError, OSError):

@@ -86,5 +86,23 @@ class OriginalsCountEdgeTest(unittest.TestCase):
                     os.environ["TEENY_CLI"] = old
 
 
+
+    def test_huge_ascii_digit_strings_do_not_crash_int_limit(self):
+        huge = "9" * 5000
+        with self.assertRaises(mod.Usage):
+            mod.parse_args(["--days", huge], dt.date(2026, 12, 23))
+        self.assertIsNone(mod.x_id_date(huge))
+        day = dt.date(2026, 12, 23)
+        line = {
+            "seq": 1,
+            "at": "2026-12-23T01:00:00Z",
+            "kind": "x.quote",
+            "ref": {"id": "2000000000000000000", "quote_of": huge},
+        }
+        self.assertEqual(mod.quoted_days([line], day, day, day), set())
+        out = mod.count(1, [line], day, day)
+        self.assertEqual(out["days"][0]["quotes"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()
