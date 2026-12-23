@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -29,7 +30,7 @@ class WalletSalesSafetyTest(support.Scratch):
                 sales.prices(bad_shape)
 
     def test_request_in_guards_types_ascii_zero_and_url_fragments(self):
-        for bad in (123, ["request 1"], "request 0", "#0", "request ١٢", "https://example.com/page#42", "item#12"):
+        for bad in (123, ["request 1"], "request 0", "#0", "request ١٢", "request 1٢", "request ١2", "#1٢", "https://example.com/page#42", "item#12"):
             with self.subTest(memo=bad):
                 self.assertIsNone(sales.request_in(bad))  # type: ignore[arg-type]
         self.assertEqual(sales.request_in("Request#44"), 44)
@@ -61,6 +62,23 @@ class WalletSalesSafetyTest(support.Scratch):
                 self.assertEqual(ctx3.exception.detail["rule"], "refund_amount")
         finally:
             conn.close()
+
+    def test_match_reraises_non_missing_table_operational_error(self):
+        real_tx = hand.transaction
+        calls = {"n": 0}
+
+        def flaky_tx(conn):
+            calls["n"] += 1
+            raise sqlite3.OperationalError("database is locked")
+
+        with (
+            mock.patch.object(hand, "flag", return_value=True),
+            mock.patch.object(sales.accounts, "scan", return_value={}),
+            mock.patch.object(hand, "transaction", side_effect=flaky_tx),
+        ):
+            with self.assertRaisesRegex(sqlite3.OperationalError, "database is locked"):
+                sales.match()
+        self.assertEqual(calls["n"], 1)
 
     def test_payments_rejects_invalid_max_rows(self):
         for bad in (0, -1, 1001, True, False, "10"):

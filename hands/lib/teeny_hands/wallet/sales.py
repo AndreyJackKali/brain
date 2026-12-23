@@ -41,7 +41,7 @@ Json = dict[str, Any]
 
 PRICES_FILE = Path(__file__).resolve().parents[4] / "evals" / "prices.toml"
 #: The request number in a memo: "request 12", "req #12", "#12". The first one wins.
-MEMO_REQUEST = re.compile(r"(?:\brequest\s*#?\s*|\breq\s*#?\s*|(?<![A-Za-z0-9_])#)(\d{1,9})\b", re.IGNORECASE | re.ASCII)
+MEMO_REQUEST = re.compile(r"(?:\brequest\s*#?\s*|\breq\s*#?\s*|(?<!\w)#)([0-9]{1,9})\b", re.IGNORECASE)
 #: request_payments statuses. `paid` holds the request's place; the refund
 #: ones follow a request Teeny could not build.
 STATUSES = ("paid", "under_price", "refund_due", "refunded", "refund_in_doubt")
@@ -171,7 +171,9 @@ def match() -> Json:
                     f"UPDATE request_payments SET status = 'refund_due', note = 'the request was not built', updated_at = ?"
                     f" WHERE status = 'paid' AND request_id IN (SELECT id FROM build_requests WHERE status IN ({marks}))",
                     (hand.now(), *NOT_BUILT)).rowcount
-        except sqlite3.OperationalError:  # no build_requests table yet
+        except sqlite3.OperationalError as exc:
+            if str(exc) != "no such table: build_requests":
+                raise
             due = 0
     finally:
         conn.close()
@@ -216,7 +218,9 @@ def refundable(conn, ref: str, to: str, asset: str, raw: int) -> Json:
     found = re.fullmatch(r"request-payment:(\d{1,12})", ref, re.ASCII) if isinstance(ref, str) else None
     try:
         row = conn.execute("SELECT * FROM request_payments WHERE id = ?", (int(found.group(1)),)).fetchone() if found else None
-    except sqlite3.OperationalError:  # no request_payments yet: nothing is due
+    except sqlite3.OperationalError as exc:
+        if str(exc) != "no such table: request_payments":
+            raise
         row = None
     if row is None or row["status"] != "refund_due":
         raise hand.Refused("that is not a refund that is due", rule="refund")
