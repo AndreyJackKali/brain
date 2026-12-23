@@ -277,7 +277,7 @@ def next_score(entry, at):
     """Releases, then entries stale within 24h, then oldest; legacy priority
     remains the final tie-breaker so old queue files and commands still work."""
     expires = parse_time(entry.get("expires"))
-    stale = expires is not None and expires <= at + STALE_WINDOW
+    stale = expires is not None and (expires - at) <= STALE_WINDOW
     return (
         0 if entry.get("kind", "thought") == "release" else 1,
         0 if stale else 1,
@@ -370,16 +370,24 @@ def cmd_refused(flags, pos, at):
     if entry.get("status") == "expired":
         save_queue(path, entries)
         return fail(f"entry {entry_id!r} expired before the refusal was recorded")
+    retry_at = None
+    try:
+        if reason == "cap":
+            retry_at = fmt_time(next_utc_day(at))
+        elif reason == "gap":
+            retry_at = fmt_time(at + GAP_RETRY)
+    except OverflowError:
+        return fail(f"cannot schedule {reason} retry from --now time {fmt_time(at)!r}")
     entry.setdefault("refusals", []).append({"reason": reason, "at": fmt_time(at)})
     entry["refusal_count"] = len(entry["refusals"])
     if reason == "cap":
         entry["status"] = "waiting"
-        entry["next_try"] = fmt_time(next_utc_day(at))
+        entry["next_try"] = retry_at
         record_result(entry, "carried", at, "no-slot")
     else:
         record_result(entry, "refused", at, reason)
         if reason == "gap":
-            entry["next_try"] = fmt_time(at + GAP_RETRY)
+            entry["next_try"] = retry_at
         elif reason == "voice":
             entry["status"] = "needs-rewrite"
             entry["next_try"] = None
