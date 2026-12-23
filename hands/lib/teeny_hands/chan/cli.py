@@ -21,6 +21,9 @@ from . import reads
 
 def _bounded(low: int, high: int, what: str):
     def parse(value: str) -> int:
+        digits = value[1:] if low < 0 and value.startswith("-") else value
+        if not digits or not digits.isascii() or not digits.isdigit():
+            raise argparse.ArgumentTypeError(f"{what} is {low}..{high}")
         number = int(value)
         if not low <= number <= high:
             raise argparse.ArgumentTypeError(f"{what} is {low}..{high}")
