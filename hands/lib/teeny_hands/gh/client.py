@@ -193,10 +193,25 @@ class GitHubApi:
         asked = where(path)
         try:
             with urllib.request.build_opener(_NoRedirect).open(request, timeout=TIMEOUT_SECONDS) as response:
-                text = response.read(MAX_RESPONSE_BYTES + 1)
-                if len(text) > MAX_RESPONSE_BYTES:
-                    failure = GitHubError(f"GitHub answer for {method} {asked} is over {MAX_RESPONSE_BYTES} bytes",
-                                          None, method, asked)
+                chunks: list[bytes] = []
+                total = 0
+                while True:
+                    need = MAX_RESPONSE_BYTES + 1 - total
+                    chunk = response.read(min(65536, need))
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                    total += len(chunk)
+                    if total > MAX_RESPONSE_BYTES:
+                        failure = GitHubError(f"GitHub answer for {method} {asked} is over {MAX_RESPONSE_BYTES} bytes",
+                                              None, method, asked)
+                        break
+                if failure is None:
+                    text = b"".join(chunks)
+                    remaining = getattr(response, "length", None)
+                    if isinstance(remaining, int) and not isinstance(remaining, bool) and remaining > 0:
+                        failure = GitHubError(f"GitHub closed the connection early for {method} {asked}",
+                                              None, method, asked)
         except urllib.error.HTTPError as exc:
             try:
                 error_body = exc.read(MAX_ERROR_BYTES)

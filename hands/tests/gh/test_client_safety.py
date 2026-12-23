@@ -57,16 +57,34 @@ class GitHubClientSafetyTest(unittest.TestCase):
             self.assertEqual(ctx.exception.status, 302)
             self.assertIs(bo.call_args.args[0], client._NoRedirect)
 
-        # 2. Oversized response refused without reading unbounded memory
+        # 2. Oversized response refused with bounded read() arguments (never read())
         big_resp = mock.MagicMock()
         big_resp.__enter__.return_value = big_resp
-        big_resp.read.return_value = b"x" * (client.MAX_RESPONSE_BYTES + 1)
+        big_resp.length = None
+        big_resp.read.side_effect = lambda n=-1: b"x" * (n if n and n > 0 else client.MAX_RESPONSE_BYTES + 10)
         fake_opener.open.side_effect = None
         fake_opener.open.return_value = big_resp
         with mock.patch.object(urllib.request, "build_opener", return_value=fake_opener):
             with self.assertRaises(client.GitHubError) as ctx:
                 api.call("GET", "/user")
             self.assertIn("over", str(ctx.exception))
+        self.assertTrue(big_resp.read.called)
+        for call in big_resp.read.call_args_list:
+            self.assertEqual(len(call.args), 1)
+            self.assertGreater(call.args[0], 0)
+            self.assertLessEqual(call.args[0], 65536)
+
+        # 2b. Truncated response (EOF with positive remaining Content-Length) raises GitHubError, never returns {}
+        short_resp = mock.MagicMock()
+        short_resp.__enter__.return_value = short_resp
+        short_resp.length = 42
+        short_resp.read.return_value = b""
+        fake_opener.open.side_effect = None
+        fake_opener.open.return_value = short_resp
+        with mock.patch.object(urllib.request, "build_opener", return_value=fake_opener):
+            with self.assertRaises(client.GitHubError) as ctx:
+                api.call("GET", "/user")
+            self.assertIn("closed", str(ctx.exception))
 
         # 3. http.client.HTTPException caught cleanly as GitHubError without URL leak
         fake_opener.open.side_effect = http.client.BadStatusLine("bad")
@@ -78,7 +96,8 @@ class GitHubClientSafetyTest(unittest.TestCase):
         # 4. RecursionError from json.loads caught as GitHubError
         ok_resp = mock.MagicMock()
         ok_resp.__enter__.return_value = ok_resp
-        ok_resp.read.return_value = b"[]"
+        ok_resp.length = 0
+        ok_resp.read.side_effect = [b"[]", b""]
         fake_opener.open.side_effect = None
         fake_opener.open.return_value = ok_resp
         with mock.patch.object(urllib.request, "build_opener", return_value=fake_opener),              mock.patch.object(json, "loads", side_effect=RecursionError("deep")):
