@@ -480,6 +480,21 @@ class DripsplanTest(unittest.TestCase):
         self.assertIn("refusal-ledger", plan.stdout)
         self.assertIn("csvstat", plan.stdout)
 
+    def test_a_config_saved_with_a_utf8_bom_reads_cleanly(self):
+        yaml_doc = config.validate(config.read_text("\ufeff" + GOOD, "bom.yaml"))
+        self.assertEqual(yaml_doc["entries"], ["tiny-terminal/refusal-ledger", "tiny-terminal/csvstat"])
+        self.assertEqual(yaml_doc["weights"], [70, 30])
+
+        json_text = '\ufeff{"entries": ["tiny-terminal/refusal-ledger"], "weights": [100]}'
+        json_doc = config.validate(config.read_text(json_text, "bom.json"))
+        self.assertEqual(json_doc["entries"], ["tiny-terminal/refusal-ledger"])
+        self.assertEqual(json_doc["weights"], [100])
+
+        path = self.write("bom.yaml", "\ufeff" + GOOD)
+        got = self.cli("validate", path)
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertIn("2 entries", got.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
