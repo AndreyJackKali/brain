@@ -8,7 +8,8 @@ export const CAGE_RADIUS = 92
 export const CAGE_CENTRE = new THREE.Vector3(0, -2, 2)
 
 function struts(radius: number, detail: number, thick: number, material: THREE.Material) {
-  const p = new THREE.IcosahedronGeometry(radius, detail).getAttribute('position')
+  const source = new THREE.IcosahedronGeometry(radius, detail)
+  const p = source.getAttribute('position')
   const edges = new Map<string, [THREE.Vector3, THREE.Vector3]>()
   const name = (v: THREE.Vector3) => `${v.x.toFixed(1)},${v.y.toFixed(1)},${v.z.toFixed(1)}`
   const joints = new Map<string, THREE.Vector3>()
@@ -20,6 +21,7 @@ function struts(radius: number, detail: number, thick: number, material: THREE.M
       edges.set([name(a), name(b)].sort().join('|'), [a, b])
     })
   }
+  source.dispose()
   const bars = new THREE.InstancedMesh(new THREE.CylinderGeometry(thick, thick, 1, 6), material, edges.size)
   const m = new THREE.Matrix4()
   const q = new THREE.Quaternion()
