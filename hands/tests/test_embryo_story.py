@@ -45,7 +45,9 @@ class EmbryoStoryEdgeTest(unittest.TestCase):
             self.assertFalse(seen[0].endswith("\ufeffFirst beat here."))
             self.assertIn("First beat here.", seen[0])
 
-            for bad_path in (str(Path(tmp) / "missing.txt"), str(p) + "\x00bad"):
+            bad_utf8 = Path(tmp) / "bad_utf8.txt"
+            bad_utf8.write_bytes(b"\xff\xfeinvalid\n")
+            for bad_path in (str(Path(tmp) / "missing.txt"), str(bad_utf8), str(p) + "\x00bad"):
                 err = io.StringIO()
                 with redirect_stderr(err), self.assertRaises(SystemExit) as ctx:
                     story.main(["--beats", bad_path])
