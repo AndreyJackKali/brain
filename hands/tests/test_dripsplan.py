@@ -522,5 +522,19 @@ class DripsplanTest(unittest.TestCase):
                          "tiny-terminal/refusal-ledger")
 
 
+
+    def test_deeply_nested_json_or_yaml_list_raises_config_error_not_recursion_error(self):
+        deep_json = "[" * 20000 + "]" * 20000
+        with self.assertRaises(config.ConfigError):
+            config.read_text(deep_json, "deep.json")
+        deep_yaml = "entries: " + "[" * 2000 + "]" * 2000 + "\n"
+        with self.assertRaises(config.ConfigError):
+            config.read_text(deep_yaml, "deep.yaml")
+
+    def test_nul_byte_path_raises_config_error_not_value_error(self):
+        with self.assertRaises(config.ConfigError):
+            config.read("bad\x00path.yaml")
+
+
 if __name__ == "__main__":
     unittest.main()
