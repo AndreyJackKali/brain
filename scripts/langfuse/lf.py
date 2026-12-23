@@ -181,10 +181,11 @@ def solve(a: list[list[float]], b: list[float]) -> list[float]:
         return [0.0] * n
     k = len(active)
     m = [[a[i][j] for j in active] + [b[i]] for i in active]
+    scale = max(abs(a[r][c]) for r in active for c in active)
     for i in range(k):
         piv = max(range(i, k), key=lambda r: abs(m[r][i]))
         m[i], m[piv] = m[piv], m[i]
-        if m[i][i] == 0:
+        if abs(m[i][i]) <= 1e-12 * scale:
             return [0.0] * n  # rank-deficient active columns
         for r in range(k):
             if r != i:

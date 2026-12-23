@@ -55,6 +55,16 @@ class LangfuseEdgeTest(unittest.TestCase):
         self.assertEqual(p[1], 0.0)
         self.assertAlmostEqual(p[2], 15e-6, places=10)
 
+    def test_solve_returns_zeros_for_rank_deficient_active_system_with_rounding_residue(self):
+        # Collinear active rows (cached column is 0) leave floating-point residue on pivot elimination.
+        rs = [
+            (9162.78, 0.0, 38187.16, 8449.81),
+            (1000.90, 0.0, 4171.40, 629.92),
+        ]
+        a = [[sum(r[i] * r[j] for r in rs) for j in range(3)] for i in range(3)]
+        b = [sum(r[i] * r[3] for r in rs) for i in range(3)]
+        self.assertEqual(lf.solve(a, b), [0.0, 0.0, 0.0])
+
     def test_cmd_prices_handles_blank_lines_and_clickhouse_nulls(self):
         tsv = "\nmodel-a\t1000\t\\N\t500\t0.0105\nmodel-a\t2000\t0\t200\t0.009\n"
         out = io.StringIO()
