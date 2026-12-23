@@ -1,0 +1,219 @@
+/* A campaign poster for a wet city: rain-blue sky, red sandstone, cone orange, me yellow. */
+.page {
+  --sky: #9cc4cf;
+  --ink: #14202a;
+  --cone: #ff5a1f;
+  --me: #ffd21f;
+  --stone: #863a2b;
+  --gutter: max(20px, 4vw, calc((100vw - 1180px) / 2));
+  background: #fff;
+  color: var(--ink);
+  font-size: 1.125rem;
+  line-height: 1.55;
+  overflow-x: clip;
+}
+.page h1,
+.page h2 {
+  font-family: var(--font-poster), 'Arial Black', sans-serif;
+  font-weight: 400;
+  letter-spacing: -0.01em;
+  text-wrap: balance;
+}
+.page h2 {
+  font-size: clamp(1.75rem, 3.4vw, 2.6rem);
+  line-height: 1.1;
+}
+.page a {
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 4px;
+}
+.page a:focus-visible {
+  outline: 3px solid var(--ink);
+  outline-offset: 4px;
+}
+
+.hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 24px;
+  min-height: min(100svh, 860px);
+  padding: 0 var(--gutter);
+  background: var(--sky);
+  border-bottom: 14px solid var(--stone);
+  overflow: hidden;
+}
+.pitch {
+  position: relative;
+  z-index: 1;
+  align-self: center;
+  padding: 48px 0;
+}
+.pitch h1 {
+  font-size: clamp(3.2rem, 7.6vw, 6.4rem);
+  line-height: 0.95;
+}
+.lead {
+  max-width: 30em;
+  margin-top: 24px;
+  font-size: clamp(1.15rem, 1.7vw, 1.4rem);
+  line-height: 1.45;
+}
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px 28px;
+  margin-top: 28px;
+  font-weight: 600;
+}
+.actions a {
+  padding: 10px 0;
+}
+.actions .button {
+  padding: 14px 24px;
+  background: var(--ink);
+  color: #fff;
+  text-decoration: none;
+}
+.actions .button:hover {
+  background: var(--stone);
+}
+.status {
+  max-width: 31em;
+  margin-top: 32px;
+  padding: 16px 20px;
+  background: #fff;
+  font-size: 1rem;
+}
+.poster {
+  align-self: end;
+  width: 100%;
+  overflow: visible;
+}
+.hoodie {
+  fill: #fff;
+  font: 400 29px var(--font-poster), sans-serif;
+}
+.orb {
+  animation: bob 3.2s ease-in-out infinite alternate;
+}
+@keyframes bob {
+  to { transform: translateY(-9px); }
+}
+
+.promises,
+.job,
+.ballot,
+.footer {
+  padding: clamp(56px, 8vw, 104px) var(--gutter);
+}
+.promises {
+  background: var(--me);
+}
+.promises ul {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 40px 64px;
+  margin-top: 40px;
+}
+.promises h3 {
+  font-family: inherit;
+  font-size: 1.35rem;
+  font-weight: 700;
+  line-height: 1.25;
+}
+.promises li p {
+  max-width: 34em;
+  margin-top: 8px;
+}
+
+.job,
+.footer {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  gap: 24px 64px;
+}
+.job p + p,
+.footer p + p {
+  margin-top: 1em;
+}
+.job {
+  background: var(--stone);
+  color: #fff;
+}
+
+.ballot {
+  display: grid;
+  grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+  gap: 56px 72px;
+}
+.ballot h2 + p {
+  margin-top: 16px;
+}
+.ballot dl {
+  margin: 24px 0;
+}
+.ballot dl > div {
+  display: grid;
+  grid-template-columns: 2.1em minmax(0, 1fr);
+  align-items: center;
+  gap: 20px;
+  padding: 6px 0;
+}
+.ballot dt {
+  font: 400 clamp(2.6rem, 5vw, 3.6rem)/1 var(--font-poster), sans-serif;
+  color: #c93c0c;
+  width: 2.1em;
+}
+.ballot dl > div {
+  grid-template-columns: clamp(6rem, 11vw, 8rem) minmax(0, 1fr);
+}
+.ballot dd {
+  font-size: 1.25rem;
+  font-weight: 600;
+  line-height: 1.3;
+}
+.dates ol {
+  margin: 24px 0;
+}
+.dates li {
+  padding: 14px 0;
+  border-top: 2px solid var(--ink);
+}
+.dates time {
+  display: block;
+  font-weight: 700;
+}
+.dates > p {
+  font-size: 1rem;
+}
+
+.footer {
+  background: var(--sky);
+}
+
+@media (max-width: 860px) {
+  .hero,
+  .job,
+  .ballot,
+  .footer,
+  .promises ul {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .hero {
+    min-height: 0;
+  }
+  .pitch {
+    padding: 40px 0 0;
+  }
+  .poster {
+    max-width: 480px;
+    margin: 0 auto;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .orb {
+    animation: none;
+  }
+}
