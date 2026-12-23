@@ -219,10 +219,13 @@ export function slotStart(slot: Slot): number {
   return (h * 60 + m - (slot.tz === 'IST' ? IST : 0) + DAY) % DAY
 }
 
+const mod = (n: number, m: number) => ((n % m) + m) % m
+
 /** The booked job running at this moment, if there is one. The latest to start wins. */
 export function slotAt(ms: number): Slot | null {
-  const now = (ms / 60000) % DAY
-  const since = (s: Slot) => (now - slotStart(s) + DAY) % DAY
+  if (!Number.isFinite(ms)) return null
+  const now = mod(ms / 60000, DAY)
+  const since = (s: Slot) => mod(now - slotStart(s), DAY)
   return SLOTS.filter((s) => since(s) < s.lasts).sort((a, b) => since(a) - since(b))[0] ?? null
 }
 
@@ -239,11 +242,12 @@ const PER_ROUND = BEAT.filter((id) => id === 'skills').length
 
 /** What I'm doing at a moment. The same moment gives the same answer to everyone. */
 export function shiftAt(ms: number): Shift {
-  const turn = Math.floor(ms / 1000 / TURN_SECONDS)
-  const slot = slotAt(ms)
+  const safeMs = Number.isFinite(ms) ? ms : 0
+  const turn = Math.floor(safeMs / 1000 / TURN_SECONDS)
+  const slot = slotAt(safeMs)
   // A booked job gets two turns in three: the five-minute checks don't stop for it. A dream does stop them.
-  const booked = slot && (slot.duty === 'dream' || turn % 3 !== 2)
-  const at = turn % BEAT.length
+  const booked = slot && (slot.duty === 'dream' || mod(turn, 3) !== 2)
+  const at = mod(turn, BEAT.length)
   const id = booked ? slot.duty : BEAT[at]
   const duty = DUTIES[id]
   // Booked work is one long job, not a new one every turn.
@@ -251,6 +255,6 @@ export function shiftAt(ms: number): Shift {
   if (id !== 'skills') return { key, id, duty, doing: duty.doing, screen: duty.screen }
   // One tool a visit, in order, so sooner or later it is all of them.
   const visit = Math.floor(turn / BEAT.length) * PER_ROUND + BEAT.slice(0, at).filter((d) => d === 'skills').length
-  const tool = INSTALLED[visit % INSTALLED.length]
+  const tool = INSTALLED[mod(visit, INSTALLED.length)]
   return { key, id, duty, doing: `checking ${tool.path}`, screen: [tool.path, `> ${tool.what}`] }
 }

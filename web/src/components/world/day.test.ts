@@ -61,6 +61,21 @@ describe('my day', () => {
     for (const d of Object.values(DUTIES)) expect(d.thoughts.length && d.say.length).toBeTruthy()
     for (const r of ROUNDS) expect(DUTIES[r.duty]).toBeTruthy()
   })
+
+  it('handles negative and non-finite timestamps without crashing or negative modulo drift', () => {
+    const preEpoch = Date.parse('1969-12-31T20:40:00Z') // 02:10 IST -> dream
+    expect(slotAt(preEpoch)?.duty).toBe('dream')
+    expect(shiftAt(preEpoch).id).toBe('dream')
+    for (let i = 1; i <= BEAT.length * 2; i++) {
+      const s = shiftAt(-i * TURN_SECONDS * 1000)
+      expect(DUTIES[s.id]).toBeTruthy()
+      expect(s.doing).toBeTruthy()
+    }
+    expect(slotAt(Number.NaN)).toBeNull()
+    expect(slotAt(Number.POSITIVE_INFINITY)).toBeNull()
+    expect(DUTIES[shiftAt(Number.NaN).id]).toBeTruthy()
+    expect(DUTIES[shiftAt(Number.NEGATIVE_INFINITY).id]).toBeTruthy()
+  })
 })
 
 describe('getting to work', () => {
