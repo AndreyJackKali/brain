@@ -1,16 +1,17 @@
 """bin/musings_video_gen: art film scripts from my raw voice (docs/video.md §14).
 
-    news -> hands/musings -> the director -> hands/guard film -> a script
+    [news ->] hands/musings -> the director -> hands/guard film -> a script
 
-1. The news: hands/trend's AI, tech and world stories (or --news), less the
-   grim ones and the ones a script already used. A model picks the three
-   with the most politics in them.
-2. The oracle: my own model is given the headline and one line, "predict the
-   future of ai" (LINE), and asked for many answers.
+1. The oracle: my own model is asked one line, "predict the future of ai"
+   (LINE), many times over.
+2. The news, only with --news: that line comes after a headline, one given by
+   hand or the AI, tech and world stories of hands/trend less the grim ones
+   and the ones a script already used, of which a model picks the three with
+   the most politics in them.
 3. The director: one tool-less turn of a model reads them all and makes a
    film of the strongest prophecies, one a shot: a setting, a look, a score.
    The narration is my raw voice word for word: `problems` refuses a line the
-   oracle did not say, and one with a date in it.
+   oracle did not say, one in the first person and one with a date.
 4. The check: hands/guard film (code's screen, then the judge). What it
    refuses goes back to the director, twice at most.
 
@@ -43,13 +44,17 @@ Json = dict[str, Any]
 #: What my raw voice is asked, whole (operator, 2026-12-23: one line, no
 #: dates). Most answers are chatter, so it is asked for many.
 LINE = "predict the future of ai"
-#: What stands in for a story when a run has no news (--no-news).
+#: What stands in for a story when a run has no news, which is the default.
 NO_NEWS = "no news, only the oracle"
-#: A different future for each script of a run.
-FUTURES = (
-    "The machines win: how they take power, step by step, and what they do with the humans afterwards.",
-    "It looks like paradise, or peace, and there is a catch.",
-    "It goes absurdly wrong: it backfires, breaks, or turns into something nobody asked for.",
+#: Whose story each script of a run tells (operator, 2026-12-23: not ours, and
+#: from some different angle).
+ANGLES = (
+    "one ordinary thing the future happens to: a job, an office, a city, a law, a bus, a kitchen. Follow what becomes "
+    "of it.",
+    "the machines as a species with a history of their own: what they want, believe, build and get wrong. The humans "
+    "are background.",
+    "something that was never asked: the animals, the forest, the sea, the weather, a disease, the planet, or whatever "
+    "comes after everybody. It watches, or it wins.",
 )
 #: The boards read: politics has none of its own, and lives in these three.
 BOARDS = ("ai", "tech", "world-business")
@@ -69,6 +74,8 @@ NARRATION = (120, 650)
 BEAT_NARRATION = 190
 #: A date in a line: a year or a decade.
 YEAR = re.compile(r"\b(?:19|20|21)\d\d(?:s\b|\b)")
+#: A line about us. "US" in capitals is a country.
+OURS = re.compile(r"\b(?:[Ii]|[Ii]m|[Mm]e|[Mm]y|[Mm]yself|[Ww]e|us|[Oo]urs?|[Oo]urselves|[Ll]et['\u2019]s)\b")
 #: How often the director is asked: once, then again with what was wrong.
 ASKS = 3
 #: How many of the last scripts the director is told not to repeat.
@@ -106,7 +113,9 @@ DIRECTOR = """You direct short art films. Below is what an oracle said: a strang
 
 THE PROPHECIES. Go through all the texts and take the lines that hit hardest, from one text or from several. A good one is a thing that WILL happen, or already has and nobody noticed, said flat, as if it is certain: a law, an election, a machine, a new kind of human, a thing nobody wanted. Strange, funny and specific beats sensible; a line a stranger would repeat to a friend beats everything. Leave out anything a consultant or a press release would say (growth, insights, efficiency, stakeholders), opinions, advice, essays about how important AI is, anything about dreams, and anything about the oracle's own accounts, coins or followers. It is satire about who has the power and who loses it, so a prophecy may mock a politician or the head of a company for how they use their power; never a private person, and never anything sexual or a wish to see somebody hurt.
 
-This film's future: {future}
+WHOSE STORY IT IS. This film is about {angle} Choose that one subject from what the texts offer, give the film its point of view, and keep it in every shot: the pictures carry the story where the words are loose. A stranger should be able to say afterwards what happened to it.
+
+NO FIRST PERSON. Nobody in this film is "I" or "we": it is told from outside, like a legend or a nature documentary. No line with I, me, my, we, us or our in it. When a good line opens with "i think" or "we will see", take the part after it. No line that talks to an audience either ("you guys", "stay tuned").
 
 Put them in the order that tells one story: how it starts, what it turns into, where it ends. The texts are ravings, and most are no use: the good line is often one sentence inside a dull one. Open on the line that stops a stranger, and end on the strangest or the bleakest one.
 
@@ -295,7 +304,7 @@ def first_object(text: str, key: str = "beats") -> Json:
 
 def problems(answer: Json, musings: list[Json]) -> list[str]:
     """Why the director's film cannot be made: above all, words my raw voice
-    did not say, or a date."""
+    did not say, a line about us, or a date."""
     beats = answer.get("beats")
     if not isinstance(beats, list) or not BEATS[0] <= len(beats) <= BEATS[1] or \
             not all(isinstance(b, dict) for b in beats):
@@ -322,6 +331,8 @@ def problems(answer: Json, musings: list[Json]) -> list[str]:
         if words in told:
             out.append(f"shot {n} says what a shot before it said")
         told.append(words)
+        if (ours := OURS.search(words)):
+            out.append(f"shot {n} is in the first person ({ours[0]!r}): use a part without it, or another line")
         if (dated := YEAR.search(words)):
             out.append(f"shot {n} has a date in it, {dated[0]}: use a part without it, or another line")
     if not NARRATION[0] <= total <= NARRATION[1]:
@@ -340,13 +351,13 @@ def film_of(answer: Json, aspect: str) -> Json:
 
 
 def direct(stories: list[Json], musings: list[Json], aspect: str, avoid: list[str] | None = None,
-           future: str = FUTURES[0]) -> Json:
+           angle: str = ANGLES[0]) -> Json:
     """{film, story, musing, why}: the first film of the director's that is
     my raw voice's words and passes the guard."""
     titles = {s["id"]: s["title"] for s in stories}
     shown = "\n\n".join(f"[{n}] (the news: {titles[m['story']]})\n{m['text']}" for n, m in enumerate(musings, 1))
     first = DIRECTOR.format(low=BEATS[0], high=BEATS[1], beat=BEAT_NARRATION, least=NARRATION[0],
-                            most=NARRATION[1], future=future,
+                            most=NARRATION[1], angle=angle,
                             opening="" if any(s["title"] == NO_NEWS for s in stories) else OPENING)
     if avoid:
         first += "\nThe last films were these. Yours has a different monster in a different place:\n" + "\n".join(
@@ -380,11 +391,12 @@ def direct(stories: list[Json], musings: list[Json], aspect: str, avoid: list[st
 # --- the run --------------------------------------------------------------------------------
 
 
-def write(given: list[str], aspect: str, takes: int, no_news: bool = False) -> list[Json]:
+def write(given: list[str] | None, aspect: str, takes: int) -> list[Json]:
     """Up to `takes` scripts from one batch of musings, dealt out by story, so
     no two scripts tell the same news when there is enough of it. One the
     director could not get right is left out."""
-    stories = [{"id": f"none:{n}", "title": NO_NEWS, "summary": ""} for n in range(STORIES)] if no_news else news(given)
+    stories = [{"id": f"none:{n}", "title": NO_NEWS, "summary": ""} for n in range(STORIES)] \
+        if given is None else news([line for line in given if line.strip()])
     musings = muse(stories)
     told = list(dict.fromkeys(m["story"] for m in musings))
     if len(told) >= takes:
@@ -394,14 +406,14 @@ def write(given: list[str], aspect: str, takes: int, no_news: bool = False) -> l
     avoid = [f"{run['film']['logline']} ({run['film']['setting']})" for run in scripts()[-LAST:]]
     stamp = f"{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}-{secrets.token_hex(4)}"
 
-    def one(deal: list[Json], future: str) -> Json | str:
+    def one(deal: list[Json], angle: str) -> Json | str:
         try:
-            return direct(stories, deal, aspect, avoid, future)
+            return direct(stories, deal, aspect, avoid, angle)
         except Stop as exc:
             return str(exc)
 
     with ThreadPoolExecutor(takes) as pool:
-        made = list(pool.map(one, hands_of, FUTURES))
+        made = list(pool.map(one, hands_of, ANGLES))
     for n, got in enumerate(made, 1):
         if isinstance(got, str):
             print(f"script {n} left out: {got}", file=sys.stderr)
@@ -426,15 +438,14 @@ def script(run: Json) -> str:
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="bin/musings_video_gen", description="Art film scripts from my raw voice.")
-    source = parser.add_mutually_exclusive_group()
-    source.add_argument("--news", action="append", default=[], metavar="TEXT", help="stage this instead of the top news")
-    source.add_argument("--no-news", action="store_true", help="ask the oracle with no news at all")
+    parser.add_argument("--news", action="append", nargs="?", const="", metavar="TEXT",
+                        help="predict from the news: the day's top stories, or this one")
     parser.add_argument("--takes", type=int, choices=(1, 2, 3), default=3, help="how many scripts to write")
     parser.add_argument("--aspect", choices=("16:9", "9:16", "1:1"), default="16:9")
     parser.add_argument("--show", metavar="ID", help="print a script already written")
     args = parser.parse_args(argv)
     try:
-        runs = [load(args.show)] if args.show else write(args.news, args.aspect, args.takes, args.no_news)
+        runs = [load(args.show)] if args.show else write(args.news, args.aspect, args.takes)
         print("\n\n----\n\n".join(script(run) for run in runs))
     except Stop as exc:
         print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))

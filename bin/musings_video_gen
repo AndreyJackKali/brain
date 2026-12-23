@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Art film scripts from my raw voice: today's news goes to my own model
-# (hands/musings), what it says back is the narration word for word, and a
+# Art film scripts from my raw voice: my own model (hands/musings) is asked
+# to predict the future of ai, after a headline with --news. What it says back is the narration word for word, and a
 # director turns it into a setting and shots.
 #
-#   bin/musings_video_gen [--news TEXT]... | [--no-news] [--takes 1|2|3] [--aspect 16:9|9:16|1:1]
-#                                         write up to three scripts and print them
+#   bin/musings_video_gen [--news [TEXT]]... [--takes 1|2|3] [--aspect 16:9|9:16|1:1]
+#                                         write up to three scripts and print them;
+#                                         --news alone takes the day's top stories
 #   bin/musings_video_gen --show ID       print a script again
 #
 # Scripts only: it draws, renders and posts nothing. They are kept in

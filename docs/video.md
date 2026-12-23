@@ -690,31 +690,34 @@ script, and the news in its context. The script comes first: this writes
 scripts to read and stops there. Nothing is drawn, rendered or posted.
 
 ```
-bin/musings_video_gen [--news TEXT]... [--takes 1|2|3]   write up to three scripts
-bin/musings_video_gen --no-news [--takes 1|2|3]          the same, with no news at all
+bin/musings_video_gen [--takes 1|2|3]                    write up to three scripts
+bin/musings_video_gen --news [TEXT]                      the same, from the day's news or this headline
 bin/musings_video_gen --show ID                          print one again
 ```
 
-1. **News.** Political and tech (operator, 2026-12-23): the AI, tech and
+1. **News, only with `--news`** (operator, 2026-12-23: none by default).
+   Political and tech (operator, 2026-12-23): the AI, tech and
    world-business boards of `hands/trend top`, less grim stories and any a
    script has used. A model picks the three with the most politics in them.
    `--news` gives a story instead.
-2. **The oracle.** `hands/musings` is given the headline and one line, "predict
-   the future of ai" (operator, 2026-12-23: one line, no dates). Most answers
+2. **The oracle.** `hands/musings` is asked one line, "predict the future of
+   ai", after the headline if there is one (operator, 2026-12-23: one line, no dates). Most answers
    are chatter, so it is asked for 32 a story (96 of the day's
    `MUSINGS_PER_DAY`). Answers under 30 characters, or with sex in them, are
    left out: it puts real people in those.
 3. **Director.** One tool-less turn of a model (`MUSINGS_DIRECTOR_MODEL`,
    `kimi-k3`) a script takes the strongest prophecies, one a shot, from any of
    the answers, and stages them: a world, a score, three to five shots. Each script of a run gets a story of its own and
-   a different future (`FUTURES`): the machines win, a paradise with a catch,
-   or it goes absurdly wrong. The pictures are extreme (operator, 2026-12-23):
+   an angle (`ANGLES`), because the films are not about us: one ordinary
+   thing the future happens to, the machines as a species, or something that
+   was never asked. The pictures are extreme (operator, 2026-12-23):
    each one a colossal grotesque thing made of the idea under the words,
    rendered dead straight. Teeny is not in them. A prophecy may name someone
    in power, as satire; the director is told to draw nobody
    real. That is an instruction, not a check: code only keeps `figures` empty.
    **The narration is my raw voice word for word**: code refuses a line the
-   oracle did not say, and one with a date in it.
+   oracle did not say, one in the first person (I, we, our), and one with a
+   date in it.
 4. **Check.** `hands/guard film`, as every film. A refusal goes back to the
    director, who gets three tries in all.
 

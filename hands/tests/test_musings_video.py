@@ -79,7 +79,7 @@ class Case(unittest.TestCase):
 
 class ScriptTest(Case):
     def test_it_writes_scripts_from_the_news_and_nothing_else(self):
-        code, out = self.run_it("--takes", "1")
+        code, out = self.run_it("--takes", "1", "--news")
         self.assertEqual(code, 0, out)
         for _, words in SHOTS:
             self.assertIn(words, out)
@@ -90,7 +90,7 @@ class ScriptTest(Case):
         wrong = copy.deepcopy(ANSWER)
         wrong["beats"][1]["narration"] = "the humans will merely march in a parade."
         self.answers = [wrong, ANSWER]
-        code, out = self.run_it("--takes", "1")
+        code, out = self.run_it("--takes", "1", "--news")
         self.assertEqual(code, 0, out)
         self.assertIn("is not text 1's exact words", self.asked)
         self.assertNotIn("merely", out)
@@ -106,7 +106,7 @@ class ScriptTest(Case):
 
     def test_a_film_the_guard_never_passes_is_no_script(self):
         self.verdicts = [{"ok": False, "reason": "b1 shows a coin"}]
-        code, out = self.run_it("--takes", "1")
+        code, out = self.run_it("--takes", "1", "--news")
         self.assertEqual((code, self.names().count("guard")), (1, mv.ASKS))
         self.assertIn("b1 shows a coin", out)
         self.assertEqual(mv.scripts(), [])
@@ -118,7 +118,7 @@ class ScriptTest(Case):
             self.assertEqual(set(texts), {SAID}, line)
 
     def test_grim_and_used_news_is_left_out(self):
-        self.assertEqual(self.run_it("--takes", "1")[0], 0)
+        self.assertEqual(self.run_it("--takes", "1", "--news")[0], 0)
         self.stories = [{"id": i, "title": t, "topic": "tech"} for i, t in
                         (("g", "Beloved actor dies at 96"), ("a1", STORY["title"]), ("b2", "A bridge opens"))]
         self.assertEqual([s["id"] for s in mv.news([])], ["digg:b2"])
@@ -142,7 +142,7 @@ class ScriptTest(Case):
         self.assertIn("shot 1 has no narration", mv.problems({**ANSWER, "beats": beats}, TEXTS))
 
     def test_the_guard_reads_the_style_too(self):
-        self.run_it("--takes", "1")
+        self.run_it("--takes", "1", "--news")
         self.assertIn(ANSWER["style"], guard_film.shape(self.checked)[0]["beats"][0]["action"])
         self.assertEqual(mv.scripts()[0]["film"]["beats"][0]["action"], ACTION)
 
@@ -160,14 +160,23 @@ class ScriptTest(Case):
             self.assertEqual(len(mv.write([], "16:9", 2)), 1)
         self.assertIn("b2 shows a coin", err.getvalue())
 
-    def test_with_no_news_the_oracle_gets_the_one_line_alone(self):
+    def test_by_default_the_oracle_gets_the_one_line_alone(self):
         # Asked three times over, LATER comes after three SAIDs.
         self.answers = [{**ANSWER, "beats": [*ANSWER["beats"][:2], {**ANSWER["beats"][2], "text": 4}]}]
-        code, out = self.run_it("--no-news", "--takes", "1")
+        code, out = self.run_it("--takes", "1")
         self.assertEqual(code, 0, out)
         self.assertEqual({c[1] for c in self.calls if c[0] == "musings"}, {"predict the future of ai"})
         self.assertNotIn("trend", self.names())
         self.assertNotIn("the headline itself", self.asked)
+
+    def test_a_line_in_the_first_person_is_refused(self):
+        def told(words):
+            beats = [{**ANSWER["beats"][0], "narration": words}, *ANSWER["beats"][1:]]
+            return " ".join(mv.problems({**ANSWER, "beats": beats}, [{"text": words}, {"text": LATER}]))
+        for words in ("i think ai is a disease.", "I'm the oracle.", "it is coming for us all.", "let\u2019s begin."):
+            self.assertIn("first person", told(words), words)
+        for words in ("the US lets ai run the mine.", "ai will create a new class of diseases."):
+            self.assertNotIn("first person", told(words), words)
 
     def test_a_shot_that_shows_teeny_is_refused(self):
         answer = {"beats": [{"text": 1, "narration": "x", "action": "A press the size of a hill. Teeny waters a fern."}] * 3}
@@ -181,10 +190,10 @@ class ScriptTest(Case):
                 mock.patch.object(mv, "save"):
             mv.write([], "16:9", 3)
         self.assertEqual(sorted(sorted(stories) for stories, _ in dealt), [["a"], ["b"], ["c"]])
-        self.assertEqual({future for _, future in dealt}, set(mv.FUTURES))
+        self.assertEqual({future for _, future in dealt}, set(mv.ANGLES))
 
     def test_the_director_is_told_the_last_films_not_to_repeat(self):
-        self.run_it("--takes", "1")
+        self.run_it("--takes", "1", "--news")
         self.run_it("--takes", "1", "--news", "a bridge opens")
         self.assertIn("- the moon takes a night job (a blue paper hall)", self.asked)
 
