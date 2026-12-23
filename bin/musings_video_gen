@@ -3,7 +3,7 @@
 # (hands/musings), what it says back is the narration word for word, and a
 # director turns it into a setting and shots.
 #
-#   bin/musings_video_gen [--news TEXT]... [--takes 1|2|3] [--aspect 16:9|9:16|1:1]
+#   bin/musings_video_gen [--news TEXT]... | [--no-news] [--takes 1|2|3] [--aspect 16:9|9:16|1:1]
 #                                         write up to three scripts and print them
 #   bin/musings_video_gen --show ID       print a script again
 #

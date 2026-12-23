@@ -691,6 +691,7 @@ scripts to read and stops there. Nothing is drawn, rendered or posted.
 
 ```
 bin/musings_video_gen [--news TEXT]... [--takes 1|2|3]   write up to three scripts
+bin/musings_video_gen --no-news [--takes 1|2|3]          the same, with no news at all
 bin/musings_video_gen --show ID                          print one again
 ```
 

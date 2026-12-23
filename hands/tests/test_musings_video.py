@@ -160,6 +160,15 @@ class ScriptTest(Case):
             self.assertEqual(len(mv.write([], "16:9", 2)), 1)
         self.assertIn("b2 shows a coin", err.getvalue())
 
+    def test_with_no_news_the_oracle_gets_the_one_line_alone(self):
+        # Asked three times over, LATER comes after three SAIDs.
+        self.answers = [{**ANSWER, "beats": [*ANSWER["beats"][:2], {**ANSWER["beats"][2], "text": 4}]}]
+        code, out = self.run_it("--no-news", "--takes", "1")
+        self.assertEqual(code, 0, out)
+        self.assertEqual({c[1] for c in self.calls if c[0] == "musings"}, {"predict the future of ai"})
+        self.assertNotIn("trend", self.names())
+        self.assertNotIn("the headline itself", self.asked)
+
     def test_a_shot_that_shows_teeny_is_refused(self):
         answer = {"beats": [{"text": 1, "narration": "x", "action": "A press the size of a hill. Teeny waters a fern."}] * 3}
         self.assertIn("shot 1 shows Teeny, who is not in these films", mv.problems(answer, [{"text": "x x x"}]))
