@@ -164,12 +164,14 @@ function print({ font, word, ink }: Hoodie) {
   const canvas = document.createElement('canvas')
   canvas.width = 256
   canvas.height = 96
-  const g = canvas.getContext('2d')!
-  g.font = `700 88px ${font}`
-  g.textAlign = 'center'
-  g.textBaseline = 'middle'
-  g.fillStyle = ink
-  g.fillText(word, 128, 52, 250)
+  const g = canvas.getContext('2d')
+  if (g) {
+    g.font = `700 88px ${font}`
+    g.textAlign = 'center'
+    g.textBaseline = 'middle'
+    g.fillStyle = ink
+    g.fillText(word, 128, 52, 250)
+  }
   const map = new THREE.CanvasTexture(canvas)
   map.colorSpace = THREE.SRGBColorSpace
   map.anisotropy = 8
@@ -255,20 +257,22 @@ export function buildTeeny(materials: Materials, tint = YELLOW, wears?: Hoodie):
   return {
     root, trunk,
     pose(time, speed, air, mood) {
+      if (!Number.isFinite(time) || !Number.isFinite(speed) || !Number.isFinite(air)) return
       const step = time * 11
-      const go = Math.min(1, speed)
+      const go = Math.max(0, Math.min(1, speed))
+      const lift = Math.max(0, air)
       const breathe = Math.sin(time * 2.2) * 0.012
       const squash = Math.abs(Math.sin(step)) * 0.08 * go
       trunk.position.y = Math.abs(Math.sin(step)) * 0.13 * go
       trunk.rotation.z = Math.sin(step) * 0.13 * go
       trunk.rotation.y = Math.sin(step) * 0.16 * go
       trunk.rotation.x = 0.12 * go
-      const stretch = air * 0.12
+      const stretch = lift * 0.12
       trunk.scale.set(1 - squash * 0.4 - stretch * 0.5 - breathe, 1 + squash + stretch + breathe, 1 - squash * 0.4 - stretch * 0.5 - breathe)
-      floatBlob(ball, 1.86, time, go, air)
+      floatBlob(ball, 1.86, time, go, lift)
       arms.forEach((arm, i) => {
         const s = i ? 1 : -1
-        arm.rotation.z = s * ((wears ? 0.5 : 0.3) + air * 1.3 + go * 0.28)
+        arm.rotation.z = s * ((wears ? 0.5 : 0.3) + lift * 1.3 + go * 0.28)
         arm.rotation.x = Math.sin(step) * 0.9 * go * s
       })
       const blink = time % 3.7 > 3.58 ? 0.08 : 1
@@ -416,19 +420,22 @@ export class Crowd {
       const worker: Worker = {
         root, trunk, livery, carry, blobAt: 1.84,
         pose(time, speed, look, { dance = 0, air = 0, sitting = false } = {}) {
+          if (!Number.isFinite(time) || !Number.isFinite(speed) || !Number.isFinite(look) || !Number.isFinite(dance) || !Number.isFinite(air)) return
           const step = time * 9
-          const go = Math.min(1, speed)
-          trunk.position.y = (sitting ? -0.2 : 0) + Math.abs(Math.sin(step)) * 0.06 * go + Math.sin(time * 2) * 0.008 + Math.abs(Math.sin(time * 5)) * 0.16 * dance
-          trunk.rotation.set(sitting ? -0.14 : 0.06 * go, look, Math.sin(step) * 0.07 * go + Math.sin(time * 5) * 0.14 * dance)
-          legs.forEach((l, i) => { l.rotation.x = sitting ? -1.4 : Math.sin(step + i * Math.PI) * 0.75 * go + air * (i ? 0.5 : -0.5) })
+          const go = Math.max(0, Math.min(1, speed))
+          const hop = Math.max(0, air)
+          const groove = Math.max(0, Math.min(1, dance))
+          trunk.position.y = (sitting ? -0.2 : 0) + Math.abs(Math.sin(step)) * 0.06 * go + Math.sin(time * 2) * 0.008 + Math.abs(Math.sin(time * 5)) * 0.16 * groove
+          trunk.rotation.set(sitting ? -0.14 : 0.06 * go, look, Math.sin(step) * 0.07 * go + Math.sin(time * 5) * 0.14 * groove)
+          legs.forEach((l, i) => { l.rotation.x = sitting ? -1.4 : Math.sin(step + i * Math.PI) * 0.75 * go + hop * (i ? 0.5 : -0.5) })
           arms.forEach((a, i) => {
             const s = i ? 1 : -1
             if (worker.carry) {
               a.rotation.set(-1.15 + (worker.carry === 'tablet' ? Math.sin(time * 6 + i * 2) * 0.07 : 0), 0, s * -0.18)
-            } else a.rotation.set(Math.sin(step + i * Math.PI + Math.PI) * 0.7 * go, 0, s * (0.22 + air * 1.6 + dance * (1.9 + Math.sin(time * 10 + i) * 0.35)))
+            } else a.rotation.set(Math.sin(step + i * Math.PI + Math.PI) * 0.7 * go, 0, s * (0.22 + hop * 1.6 + groove * (1.9 + Math.sin(time * 10 + i) * 0.35)))
           })
           held.scale.setScalar(worker.carry ? 1 : 0)
-          floatBlob(blob, worker.blobAt, time, go, air)
+          floatBlob(blob, worker.blobAt, time, go, hop)
         },
       }
       this.workers.push(worker)
@@ -546,10 +553,11 @@ export function buildHero(materials: Materials): Hero {
       hatOn?.traverse((o) => { if (o instanceof THREE.Mesh) o.geometry.dispose() })
       hatOn?.removeFromParent()
       hatOn = null
-      me.blobAt = 1.84 + (hat ? HAT_LIFT[hat] : 0)
-      if (!hat) return
+      const validHat = hat && Object.hasOwn(HAT, hat) ? hat : null
+      me.blobAt = 1.84 + (validHat ? HAT_LIFT[validHat] : 0)
+      if (!validHat) return
       const b = new Batch()
-      HAT[hat](b)
+      HAT[validHat](b)
       hatOn = b.build(materials)
       hatOn.position.y = TOP
       me.trunk.add(hatOn)
