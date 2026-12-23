@@ -31,6 +31,7 @@ import fcntl
 import json
 import os
 import re
+import secrets
 import subprocess
 import sys
 import time
@@ -335,7 +336,7 @@ def write(given: list[str], aspect: str, takes: int) -> list[Json]:
     musings = muse(stories)
     hands_of = [deal for deal in (musings[n::takes] for n in range(takes)) if deal]
     avoid = [f"{run['film']['logline']} ({run['film']['setting']})" for run in scripts()[-LAST:]]
-    stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
+    stamp = f"{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}-{secrets.token_hex(2)}"
 
     def one(deal: list[Json]) -> Json | str:
         try:
@@ -364,13 +365,18 @@ def script(run: Json) -> str:
     return "\n".join(out)
 
 
+def shots(film: Json) -> list[tuple[str, str]]:
+    """What makes a film that film: each shot's words and picture."""
+    return [(" ".join(b["narration"].split()), " ".join(b["action"].split())) for b in film["beats"]]
+
+
 def begun(run: Json) -> int | None:
     """The film this script already claimed, by the manifest hands/film
     keeps (media/films.py), so a render killed half way is never bought again."""
     for path in (ROOT / "state" / "media" / "film").glob("f*/manifest.json"):
         try:
             manifest = json.loads(path.read_text())
-            if manifest["film"]["logline"] == run["film"]["logline"] and manifest["story"] == run["story"]:
+            if shots(manifest["film"]) == shots(run["film"]) and manifest["film"].get("style") == run["film"]["style"]:
                 return int(manifest["id"])
         except (OSError, ValueError, KeyError, TypeError):
             continue
@@ -387,6 +393,9 @@ def render(run: Json) -> Json:
         except OSError:
             raise Stop("a film is being rendered now") from None
         film_id = begun(run)
+        if film_id and config.dry_run():
+            # hands/film run has no rehearsal: it would go on buying.
+            return {**run, "dry_run": {"would_carry_on": film_id}}
         # The hand holds the lock too, so it outlives a render that is killed.
         if film_id:
             code, got = hand("film", "run", str(film_id), timeout=RENDER_SECS, keep=lock.fileno())

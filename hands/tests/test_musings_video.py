@@ -46,6 +46,10 @@ class Case(unittest.TestCase):
         self.verdicts = [{"ok": True}]
         self.made = (0, {"id": 7, "status": "done", "cut": {"path": "state/media/film-7.mp4", "seconds": 30}})
         self.answers = [ANSWER]
+        self.dry = False
+        patcher = mock.patch.object(mv.config, "dry_run", lambda: self.dry)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         for name, value in (("ROOT", self.root), ("hand", self.hand), ("ask", self.ask)):
             patcher = mock.patch.object(mv, name, value)
             patcher.start()
@@ -139,12 +143,36 @@ class RenderTest(Case):
             self.assertEqual((code, json.loads(out)["video"]), (0, "state/media/film-7.mp4"))
         self.assertEqual([c for c in self.calls if c[0] == "film"], [("film", "make")])
 
-    def test_a_render_killed_half_way_is_carried_on_never_bought_again(self):
-        run_id = self.written()
-        run = mv.load(run_id)
+    def claimed(self, film):
         folder = self.root / "state" / "media" / "film" / "f7"
         folder.mkdir(parents=True)
-        (folder / "manifest.json").write_text(json.dumps({"id": 7, "film": run["film"], "story": run["story"]}))
+        (folder / "manifest.json").write_text(json.dumps({"id": 7, "film": film, "story": STORY}))
+
+    def test_another_script_with_the_same_story_and_logline_is_not_taken_for_this_one(self):
+        run_id = self.written()
+        other = copy.deepcopy(mv.load(run_id)["film"])
+        other["beats"][0]["action"] = "A different shot altogether, of a different moon in a different hall."
+        self.claimed(other)
+        self.run_it("--render", run_id)
+        self.assertEqual([c for c in self.calls if c[0] == "film"], [("film", "make")])
+
+    def test_a_dry_run_never_carries_on_a_film_that_would_buy(self):
+        run_id = self.written()
+        self.claimed(mv.load(run_id)["film"])
+        self.dry = True
+        code, out = self.run_it("--render", run_id)
+        self.assertEqual((code, json.loads(out)["dry_run"]), (0, {"would_carry_on": 7}))
+        self.assertNotIn("film", self.names())
+
+    def test_scripts_written_in_the_same_second_keep_their_own_files(self):
+        with mock.patch.object(mv.time, "strftime", return_value="20261223-090000"):
+            self.run_it("--takes", "1", "--news", "one thing")
+            self.run_it("--takes", "1", "--news", "another thing")
+        self.assertEqual(len(mv.scripts()), 2)
+
+    def test_a_render_killed_half_way_is_carried_on_never_bought_again(self):
+        run_id = self.written()
+        self.claimed(mv.load(run_id)["film"])
         self.run_it("--render", run_id)
         self.assertEqual([c for c in self.calls if c[0] == "film"], [("film", "run", "7")])
 
