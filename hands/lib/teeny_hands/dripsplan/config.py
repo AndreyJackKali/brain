@@ -64,7 +64,10 @@ def _value(text):
         inner = text[1:-1].strip()
         if not inner:
             return []
-        return [_value(part) for part in inner.split(",")]
+        try:
+            return [_value(part) for part in inner.split(",")]
+        except RecursionError:
+            raise ConfigError(["nested too deeply"]) from None
     scalar = _scalar(text)
     if _INT.match(scalar):
         return int(scalar)
@@ -206,8 +209,10 @@ def read(path):
             text = handle.read()
     except OSError as err:
         raise ConfigError([f"cannot read {path}: {err.strerror or err}"]) from err
-    except UnicodeDecodeError as err:
-        raise ConfigError([f"cannot read {path}: not valid UTF-8 text"]) from err
+    except ValueError as err:
+        if isinstance(err, UnicodeDecodeError):
+            raise ConfigError([f"cannot read {path}: not valid UTF-8 text"]) from err
+        raise ConfigError([f"cannot read {path}: {err}"]) from err
     return read_text(text, path)
 
 
@@ -225,6 +230,8 @@ def read_text(text, source="<config>"):
 
     try:
         doc = json.loads(text, object_pairs_hook=no_repeats)
+    except RecursionError:
+        raise ConfigError([f"{source}: nested too deeply"]) from None
     except ValueError:
         try:
             return _read_yaml(text)
