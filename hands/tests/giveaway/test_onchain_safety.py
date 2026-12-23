@@ -96,7 +96,8 @@ class SettleTest(SafetyCase):
                 with self.assertRaisesRegex(hand.HandError, "unreadably"):
                     self.impl.create_distribution(self.plan())
                 self.assertEqual(self.fake_core.calls, [])
-                self.assertEqual([a["state"] for a in self.attempts()], ["in_doubt"])
+                self.assertEqual(self.fake_core.calls, [])
+        self.assertEqual([a["state"] for a in self.attempts()], ["in_doubt"])
 
     def test_account_data_that_is_not_base64_is_a_hand_error(self):
         for data in ("abc", "AAA*A", "é"):
@@ -104,6 +105,30 @@ class SettleTest(SafetyCase):
                 self.answering("getAccountInfo", {"value": {"data": [data, "base64"]}})
                 with self.assertRaisesRegex(hand.HandError, "unreadably"):
                     self.impl.close_distribution(self.close_plan())
+
+
+    def test_post_expiry_reread_pins_min_context_slot_and_rejects_stale_node(self):
+        # First call returns no account; getBlockHeight reports 251 (> last_valid 250);
+        # second getAccountInfo MUST pass minContextSlot=251 and reject a lagging node
+        # reporting context.slot < 251 instead of marking the attempt dead.
+        self.lose(self.impl.create_distribution, self.plan())
+        self.rpc.height = 251
+        seen_params = []
+        orig = self.impl.rpc
+
+        def lagging(method, params):
+            if method == "getAccountInfo":
+                seen_params.append(params)
+                if len(seen_params) >= 2:
+                    return {"context": {"slot": 200}, "value": None}
+            return orig(method, params)
+
+        self.impl.rpc = lagging
+        with self.assertRaisesRegex(hand.HandError, "stale context slot"):
+            self.impl.create_distribution(self.plan())
+        self.assertEqual(seen_params[-1][1].get("minContextSlot"), 251)
+        self.assertEqual(self.fake_core.calls, [])
+        self.assertEqual([a["state"] for a in self.attempts()], ["in_doubt"])
 
 
 class BuildTest(SafetyCase):

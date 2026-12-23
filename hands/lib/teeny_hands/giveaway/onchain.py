@@ -435,13 +435,22 @@ class CoreChain:
 
     # --- settling an attempt from the chain -------------------------------------------------
 
-    def _distribution(self, address: str) -> Json | None:
+    def _distribution(self, address: str, *, min_slot: int | None = None) -> Json | None:
         """The distribution account at finalized commitment: parsed, or None
-        when the RPC says there is no account. An answer that does not say is
-        an error, never an absence: an absent create may be sent afresh."""
-        answer = self.rpc("getAccountInfo", [address, {"encoding": "base64", **FINALIZED}])
+        when the RPC says there is no account. An answer that does not say (or
+        comes from a lagging node below `min_slot`) is an error, never an
+        absence: an absent create may be sent afresh."""
+        cfg: dict[str, Any] = {"encoding": "base64", **FINALIZED}
+        if min_slot is not None:
+            cfg["minContextSlot"] = min_slot
+        answer = self.rpc("getAccountInfo", [address, cfg])
         if not isinstance(answer, Mapping) or "value" not in answer:
             raise hand.HandError(f"the giveaway RPC answered unreadably for {address}")
+        if min_slot is not None and "context" in answer:
+            context = answer["context"]
+            slot = context.get("slot") if isinstance(context, Mapping) else None
+            if type(slot) is not int or slot < min_slot:
+                raise hand.HandError(f"the giveaway RPC returned stale context slot {slot!r} < {min_slot} for {address}")
         value = answer["value"]
         if value is None:
             return None
@@ -457,9 +466,14 @@ class CoreChain:
             raise hand.HandError(f"{address} is not a merkle distribution; a person has to look")
         return parsed
 
-    def _expired(self, attempt: Mapping[str, Any]) -> bool:
+    def _expired_height(self, attempt: Mapping[str, Any]) -> int | None:
+        """The finalized block height once strictly past the attempt's
+        lastValidBlockHeight, else None. On Solana slot >= blockHeight always,
+        so this height is a safe lower bound for minContextSlot on a second read."""
         height = self.rpc("getBlockHeight", [FINALIZED])
-        return isinstance(height, int) and attempt["last_valid"] is not None and height > int(attempt["last_valid"])
+        if type(height) is int and attempt["last_valid"] is not None and height > int(attempt["last_valid"]):
+            return height
+        return None
 
     def _first_signature(self, address: str, newest: bool) -> str | None:
         try:
@@ -479,10 +493,11 @@ class CoreChain:
     def _settle_create(self, conn: Any, attempt: Mapping[str, Any], plan: Mapping[str, Any]) -> Mapping[str, Any] | None:
         what = f"round {plan['round_id']}'s distribution"
         state = self._distribution(attempt["distributor"])
-        expired = state is None and self._expired(attempt)
+        expired_height = self._expired_height(attempt) if state is None else None
+        expired = expired_height is not None
         if expired:
-            # It may have landed between the two reads; past its last height, this read is final.
-            state = self._distribution(attempt["distributor"])
+            # It may have landed between the two reads; pin minContextSlot so a lagging node cannot return stale None.
+            state = self._distribution(attempt["distributor"], min_slot=expired_height)
         if state is not None:
             mismatch = _mismatch(state, plan, ("authority", "mint", "total_amount", "clawback_ts",
                                                ("root", "merkle_root")))
@@ -500,10 +515,11 @@ class CoreChain:
     def _settle_close(self, conn: Any, attempt: Mapping[str, Any], plan: Mapping[str, Any]) -> Mapping[str, Any] | None:
         what = f"round {plan['round_id']}'s clawback"
         state = self._distribution(attempt["distributor"])
-        expired = state is not None and not state.get("closed") and self._expired(attempt)
+        expired_height = self._expired_height(attempt) if state is not None and not state.get("closed") else None
+        expired = expired_height is not None
         if expired:
-            # As for a create: it may have landed between the two reads.
-            state = self._distribution(attempt["distributor"])
+            # As for a create: pin minContextSlot so a lagging node cannot return stale open state.
+            state = self._distribution(attempt["distributor"], min_slot=expired_height)
         if state is None or state.get("closed"):
             tx = attempt["tx"] or self._first_signature(attempt["distributor"], newest=True)
             if not tx:
