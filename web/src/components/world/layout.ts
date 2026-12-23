@@ -109,6 +109,7 @@ const clamp01 = (t: number) => Math.min(1, Math.max(0, t))
  * centre that far in from every edge.
  */
 export function groundAt(x: number, z: number, pad = 0): number | null {
+  if (!Number.isFinite(x) || !Number.isFinite(z) || !Number.isFinite(pad) || pad < 0) return null
   for (const b of BRIDGES) {
     const along = b.axis === 'x' ? x : z
     const across = b.axis === 'x' ? z : x
@@ -132,6 +133,7 @@ export function platformAt(x: number, z: number): Platform | null {
 
 /** The platforms to walk through to get from one to another. The core is never a shortcut: its shaft is in the way. */
 export function route(from: PlatformId, to: PlatformId): PlatformId[] {
+  if (!Object.hasOwn(byId, from) || !Object.hasOwn(byId, to)) return []
   const queue: PlatformId[][] = [[from]]
   const seen = new Set<PlatformId>([from])
   while (queue.length) {
@@ -344,6 +346,7 @@ export const BLOCKS: Block[] = [
 
 /** Whether a body of this radius can stand here. */
 export function canStand(x: number, z: number, radius = 0.5, gateOpen = false): boolean {
+  if (!Number.isFinite(x) || !Number.isFinite(z) || !Number.isFinite(radius) || radius < 0) return false
   if (groundAt(x, z, radius * 0.6) === null) return false
   if (Math.hypot(x, z) < SHAFT_RADIUS + radius) return false
   if (!gateOpen && z < byId.gate.z - byId.gate.d / 2 + 1.2 + radius) return false
@@ -356,6 +359,7 @@ export function canStand(x: number, z: number, radius = 0.5, gateOpen = false): 
 
 /** Moves a body, sliding along whatever stops it. */
 export function slide(x: number, z: number, dx: number, dz: number, radius = 0.5, gateOpen = false): [number, number] {
+  if (!Number.isFinite(x) || !Number.isFinite(z) || !Number.isFinite(dx) || !Number.isFinite(dz)) return [x, z]
   if (canStand(x + dx, z + dz, radius, gateOpen)) return [x + dx, z + dz]
   if (dx && canStand(x + dx, z, radius, gateOpen)) return [x + dx, z]
   if (dz && canStand(x, z + dz, radius, gateOpen)) return [x, z + dz]
