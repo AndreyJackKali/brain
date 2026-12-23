@@ -22,10 +22,14 @@ def load_release():
 class MakeReleaseEdgeTest(unittest.TestCase):
     def test_png_skips_non_finite_loss_points_instead_of_crashing(self):
         release = load_release()
-        data = release.png({"books": [(0.0, float("nan")), (50.0, float("inf")), (100.0, 2.5)]}, 64, 32)
+        data = release.png(
+            {"books": [(0.0, float("nan")), (25.0, 3.0), (50.0, float("inf")), (100.0, 2.5)]},
+            160, 120,
+        )
         self.assertTrue(data.startswith(b"\x89PNG\r\n\x1a\n"))
-        only_nan = release.png({"books": [(0.0, float("nan"))]}, 64, 32)
+        only_nan = release.png({"books": [(0.0, float("nan"))]}, 160, 120)
         self.assertTrue(only_nan.startswith(b"\x89PNG\r\n\x1a\n"))
+        self.assertNotEqual(data, only_nan)
 
     def test_block_at_bans_added_tokens_and_list_shaped_vocab(self):
         release = load_release()
