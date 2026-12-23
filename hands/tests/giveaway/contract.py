@@ -10,15 +10,15 @@ import json
 import re
 from typing import Any
 
-BASE58_KEY = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
-BASE58_SIG = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{64,90}$")
-HEX32 = re.compile(r"^[0-9a-f]{64}$")
-X_ID = re.compile(r"^\d{1,25}$")
-HANDLE = re.compile(r"^[a-z0-9_]{1,15}$")
-DECIMAL = re.compile(r"^(0|[1-9]\d{0,24})(\.\d{1,18})?$")
-ATOMIC = re.compile(r"^(0|[1-9]\d{0,19})$")
-ISO_WITH_ZONE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$")
-POST_URL = re.compile(r"^https://(x|twitter)\.com/[A-Za-z0-9_]{1,15}/status/\d{1,25}$")
+BASE58_KEY = re.compile(r"\A[1-9A-HJ-NP-Za-km-z]{32,44}\Z")
+BASE58_SIG = re.compile(r"\A[1-9A-HJ-NP-Za-km-z]{64,90}\Z")
+HEX32 = re.compile(r"\A[0-9a-f]{64}\Z")
+X_ID = re.compile(r"\A\d{1,25}\Z")
+HANDLE = re.compile(r"\A[a-z0-9_]{1,15}\Z")
+DECIMAL = re.compile(r"\A(0|[1-9]\d{0,24})(\.\d{1,18})?\Z")
+ATOMIC = re.compile(r"\A(0|[1-9]\d{0,19})\Z")
+ISO_WITH_ZONE = re.compile(r"\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})\Z")
+POST_URL = re.compile(r"\Ahttps://(x|twitter)\.com/[A-Za-z0-9_]{1,15}/status/\d{1,25}\Z")
 U64_MAX = (1 << 64) - 1
 MAX_SAFE = 2**53 - 1
 STATUSES = ("open", "drawn", "settled", "clawed_back")
@@ -92,11 +92,19 @@ def _summary(value: Any) -> dict:
     return {"id": rid, "tag": tag, "status": _one_of(o, "status", STATUSES), "deadline": _iso(o, "deadline")}
 
 
-def parse_index(text: str) -> list[dict]:
+def _reject_constant(token: str) -> Any:
+    raise ValueError(f"non-JSON constant: {token}")
+
+
+def _loads_strict(text: str, where: str) -> Any:
     try:
-        parsed = json.loads(text)
-    except ValueError:
-        raise DropsError("index: not JSON") from None
+        return json.loads(text, parse_constant=_reject_constant)
+    except (ValueError, RecursionError):
+        raise DropsError(f"{where}: not JSON") from None
+
+
+def parse_index(text: str) -> list[dict]:
+    parsed = _loads_strict(text, "index")
     rounds = [_summary(r) for r in _array(_obj(parsed, "index"), "rounds", 10_000)]
     if len({r["id"] for r in rounds}) != len(rounds):
         raise DropsError("index: duplicate round id")
@@ -104,7 +112,9 @@ def parse_index(text: str) -> list[dict]:
 
 
 def to_atomic(tiny: str, decimals: int) -> int | None:
-    if not DECIMAL.search(tiny):
+    if isinstance(decimals, bool) or not isinstance(decimals, int) or decimals < 0:
+        return None
+    if not isinstance(tiny, str) or not DECIMAL.search(tiny):
         return None
     whole, _, frac = tiny.partition(".")
     if len(frac) > decimals:
@@ -113,10 +123,7 @@ def to_atomic(tiny: str, decimals: int) -> int | None:
 
 
 def parse_round(text: str) -> dict:
-    try:
-        parsed = json.loads(text)
-    except ValueError:
-        raise DropsError("round: not JSON") from None
+    parsed = _loads_strict(text, "round")
     o = _obj(parsed, "round")
     head = _summary(o)
     decimals = _int(o, "decimals", 0, 18)
