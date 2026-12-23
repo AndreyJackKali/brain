@@ -29,6 +29,8 @@ class MakeReleaseEdgeTest(unittest.TestCase):
         self.assertTrue(data.startswith(b"\x89PNG\r\n\x1a\n"))
         only_nan = release.png({"books": [(0.0, float("nan"))]}, 160, 120)
         self.assertTrue(only_nan.startswith(b"\x89PNG\r\n\x1a\n"))
+        expected = release.png({"books": [(25.0, 3.0), (100.0, 2.5)]}, 160, 120)
+        self.assertEqual(data, expected)
         self.assertNotEqual(data, only_nan)
 
     def test_block_at_bans_added_tokens_and_list_shaped_vocab(self):
