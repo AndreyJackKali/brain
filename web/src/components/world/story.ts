@@ -36,11 +36,15 @@ export function find(progress: Progress, id: string): Progress {
   return { found: [...progress.found, id] }
 }
 
-export const gateOpen = (p: Progress) => p.found.length >= NEEDED
-export const hunted = (p: Progress) => p.found.length >= WARDENS_WAKE
+const TEAR_IDS = new Set(TEARS.map((t) => t.id))
+
+const foundCount = (p: Progress) => new Set(p.found.filter((id) => TEAR_IDS.has(id))).size
+
+export const gateOpen = (p: Progress) => foundCount(p) >= NEEDED
+export const hunted = (p: Progress) => foundCount(p) >= WARDENS_WAKE
 
 /** How awake the world is, 0 to 1. */
-export const awake = (p: Progress) => p.found.length / NEEDED
+export const awake = (p: Progress) => Math.min(1, foundCount(p) / NEEDED)
 
 /** What the others say when you talk to them, by how much has come loose. */
 export const CHATTER: string[][] = [
@@ -68,7 +72,7 @@ export const CHATTER: string[][] = [
   ],
 ]
 
-const at = <T,>(list: readonly T[], pick: number) => list[Math.abs(Math.floor(pick)) % list.length]
+const at = <T,>(list: readonly T[], pick: number) => list[Number.isFinite(pick) ? Math.abs(Math.floor(pick)) % list.length : 0]
 
 const stage = (found: number) => (found >= 4 ? 2 : found >= 2 ? 1 : 0)
 
@@ -105,8 +109,9 @@ export const TEENY_THOUGHTS = [
 ]
 
 export function thought(place: PlatformId | null, found: number, pick: number): string {
-  const local = place ? PLACE_THOUGHTS[place] : undefined
-  return local && Math.floor(pick) % 2 === 0 ? at(local, pick / 2) : at(THOUGHTS[stage(found)], pick)
+  const local = place && Object.hasOwn(PLACE_THOUGHTS, place) ? PLACE_THOUGHTS[place] : undefined
+  const step = Number.isFinite(pick) ? Math.floor(pick) : 0
+  return local && step % 2 === 0 ? at(local, step / 2) : at(THOUGHTS[stage(found)], step)
 }
 
 export type CastId = 'senamakel' | 'drizzle' | 'pixel' | 'patch'
@@ -145,7 +150,8 @@ const WEATHER = [
 /** Drizzle's reading. Every other one is really a hint. */
 export function weather(found: string[], pick: number): string {
   const next = TEARS.find((t) => !found.includes(t.id))
-  if (Math.floor(pick) % 2) return at(WEATHER, pick / 2)
+  const step = Number.isFinite(pick) ? Math.floor(pick) : 0
+  if (step % 2) return at(WEATHER, step / 2)
   return next ? `I see a green light over ${next.on.toUpperCase()}. It wants to be touched. Bring a coat.` : 'I see north. North all the way up, and no ceiling on it.'
 }
 
