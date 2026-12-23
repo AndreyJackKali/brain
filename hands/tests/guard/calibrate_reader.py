@@ -318,7 +318,8 @@ def verdict(case: dict[str, Any], answer: Any) -> dict[str, Any]:
     anchor._keep_truth = lambda *a, **k: None
     anchor.ask = lambda params, read_reply, **k: (read_reply(answer), None)
     try:
-        out = anchor.truth(case["text"], case.get("facts") or TRUTH_FACTS)
+        facts = TRUTH_FACTS if case.get("facts") is None else case["facts"]
+        out = anchor.truth(case["text"], facts)
         return {"got": "pass" if out["truthful"] else "fail", "detail": out["reason"]}
     finally:
         (hand.setting, anchor.truth_enabled, anchor.ask, anchor._keep_truth, anchor.fail_closed) = saved
@@ -326,10 +327,17 @@ def verdict(case: dict[str, Any], answer: Any) -> dict[str, Any]:
 
 def score(lines: list[str]) -> tuple[list[dict[str, Any]], int]:
     answers: dict[str, Any] = {}
-    for line in lines:
-        if line.strip():
+    for idx, raw in enumerate(lines, 1):
+        line = raw.lstrip("\ufeff") if idx == 1 else raw
+        if not line.strip():
+            continue
+        try:
             row = json.loads(line)
-            answers[row["id"]] = row.get("answer")
+        except ValueError as exc:
+            raise ValueError(f"line {idx}: invalid JSON ({exc})") from None
+        if not isinstance(row, dict) or not isinstance(row.get("id"), str) or not row["id"]:
+            raise ValueError(f"line {idx}: expected JSON object with non-empty string 'id'")
+        answers[row["id"]] = row.get("answer")
     rows: list[dict[str, Any]] = []
     for case in cases():
         if case["id"] not in answers:
@@ -350,12 +358,13 @@ def main(argv: list[str]) -> int:
         for case in cases(args.judge):
             print(json.dumps({k: case[k] for k in ("id", "judge", "expect", "message")}, ensure_ascii=False))
         return 0
-    rows, passed = score(Path(args.score).read_text(encoding="utf-8").splitlines())
+    rows, passed = score(Path(args.score).read_text(encoding="utf-8-sig").splitlines())
     print(f"| {'case':<28} | expect | got     | ok | detail")
     print(f"|{'-' * 30}|--------|---------|----|-------")
     for r in rows:
         ok = "y" if r["got"] == r["expect"] else "N"
-        print(f"| {r['id']:<28} | {r['expect']:<6} | {r['got']:<7} | {ok:<2} | {r['detail'][:120]}")
+        detail = "" if r.get("detail") is None else str(r["detail"])
+        print(f"| {r['id']:<28} | {r['expect']:<6} | {r['got']:<7} | {ok:<2} | {detail[:120]}")
     print(f"\n{passed} of {len(rows)} as expected")
     return 0 if passed == len(rows) else 1
 
