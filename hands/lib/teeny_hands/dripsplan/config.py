@@ -371,5 +371,5 @@ def main(argv):
               f"weights sum to {sum(validated['weights'])}")
         return 0
     print(f"call plan for {source} (dry run, nothing signed, nothing sent):")
-    print(write_json(plan(path, source)), end="")
+    print(write_json(emit(validated, source)), end="")
     return 0
