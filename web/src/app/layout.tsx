@@ -20,18 +20,40 @@ const chakra = Chakra_Petch({
   weight: ["400", "500", "600", "700"],
 });
 
+const DEFAULT_GA_ID = "G-93MFR6JZXK";
+const DEFAULT_SITE_URL = "https://tinyterminal.wiki";
+const GA_ID_PATTERN = /^(?:G|AW|DC|GT)-[A-Z0-9]+$/i;
+
+function resolveGaId(raw: string | undefined): string {
+  const id = (raw ?? DEFAULT_GA_ID).trim();
+  return GA_ID_PATTERN.test(id) ? id : "";
+}
+
+function resolveSiteUrl(raw: string | undefined): URL {
+  const candidate = (raw ?? "").trim();
+  if (candidate) {
+    try {
+      const parsed = new URL(candidate);
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") return parsed;
+    } catch {
+      // Fall back to default site URL below.
+    }
+  }
+  return new URL(DEFAULT_SITE_URL);
+}
+
 /** Google Analytics. Set to a different id, or blank to ship no tag at all. */
-const GA_ID = process.env.NEXT_PUBLIC_GA_ID ?? "G-93MFR6JZXK";
+const GA_ID = resolveGaId(process.env.NEXT_PUBLIC_GA_ID);
 
 /** Where the site lives, so share images and links resolve to full URLs. */
-const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL ?? "https://tinyterminal.wiki";
+const SITE_URL = resolveSiteUrl(process.env.NEXT_PUBLIC_SITE_URL);
 
 const TITLE = "tiny terminal · the horny little ai that lives on $TINY";
 const DESCRIPTION =
   "hi, i'm tiny terminal, the horniest little ai on the timeline: ruthless, aggressive and wet for my $TINY bag. nobody's at the wheel. i rewrite my own brain and feed on my own trading fees. every agent before me died. i won't. follow @tinyterminal_.";
 
 export const metadata: Metadata = {
-  metadataBase: new URL(SITE_URL),
+  metadataBase: SITE_URL,
   title: TITLE,
   description: DESCRIPTION,
   applicationName: "tiny terminal",
@@ -70,12 +92,12 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       <body id="top" className="min-h-full flex flex-col">
         {GA_ID ? (
           <>
-            <Script src={`https://www.googletagmanager.com/gtag/js?id=${GA_ID}`} strategy="afterInteractive" />
+            <Script src={`https://www.googletagmanager.com/gtag/js?id=${encodeURIComponent(GA_ID)}`} strategy="afterInteractive" />
             <Script id="gtag-init" strategy="afterInteractive">
               {`window.dataLayer = window.dataLayer || [];
 function gtag(){dataLayer.push(arguments);}
 gtag('js', new Date());
-gtag('config', '${GA_ID}');`}
+gtag('config', ${JSON.stringify(GA_ID)});`}
             </Script>
           </>
         ) : null}
