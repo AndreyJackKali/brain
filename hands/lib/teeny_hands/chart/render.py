@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import math
+import os
 import struct
+import tempfile
 import uuid
 import zlib
 from pathlib import Path
@@ -36,6 +38,7 @@ _GLYPH_STRINGS = {
     "9": "01110 10001 10001 01111 00001 00010 01100",
     ".": "00000 00000 00000 00000 00000 01100 01100",
     "-": "00000 00000 00000 11111 00000 00000 00000",
+    "+": "00000 00100 00100 11111 00100 00100 00000",
     "h": "10001 10001 10001 11111 10001 10001 10001",
     "i": "01110 00100 00100 00100 00100 00100 01110",
     "g": "01111 10001 10001 01111 00001 00001 01110",
@@ -63,10 +66,12 @@ def _fmt(price: float) -> str:
     if not price or not math.isfinite(price):
         return "0"
     magnitude = math.floor(math.log10(abs(price)))
+    if magnitude >= 12:
+        return f"{price:.2e}"
     if magnitude >= 2:
         return f"{price:.2f}"
     digits = min(9, max(2, 5 - magnitude))
-    if price >= 10**-digits:
+    if abs(price) >= 10**-digits:
         return f"{price:.{digits}f}"
     return f"{price:.2e}"  # smaller than the digits reach: exponent form, never a false zero
 
@@ -128,9 +133,15 @@ def render(candles: list[tuple], path: Path) -> dict[str, Any]:
     Answers the numbers a post may quote: last_close, change_pct, high, low,
     Answers last_close, change_pct, high and low with enough significant digits that sub-cent prices survive.
     """
-    if not candles:
+    if isinstance(candles, (str, bytes, bytearray, dict)):
         raise hand.Refused("chart: no candles to draw")
-    parsed = [_parse_candle(row) for row in candles]
+    try:
+        raw_candles = list(candles)
+    except TypeError:
+        raise hand.Refused("chart: no candles to draw") from None
+    if not raw_candles:
+        raise hand.Refused("chart: no candles to draw")
+    parsed = [_parse_candle(row) for row in raw_candles]
     first_open = parsed[0][1]
     last_close = parsed[-1][4]
     if not first_open:
@@ -194,7 +205,25 @@ def render(candles: list[tuple], path: Path) -> dict[str, Any]:
     text(MARGIN_L, HEIGHT - MARGIN_B - 8, _fmt(low) + " low", TEXT)
     label = _fmt(high) + " high"
     text(WIDTH - MARGIN_L - 6 * len(label), MARGIN_T, label, TEXT)
-    Path(path).write_bytes(_png(pixels, WIDTH, HEIGHT))
+    target = Path(path)
+    if "\x00" in str(target):
+        raise hand.Refused("chart: invalid output path")
+    png_bytes = _png(pixels, WIDTH, HEIGHT)
+    tmp_path = None
+    try:
+        fd, tmp_path = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=target.parent)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(png_bytes)
+        os.replace(tmp_path, target)
+        tmp_path = None
+    except (OSError, ValueError) as exc:
+        raise hand.Refused(f"chart: could not write PNG: {exc}") from exc
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
     return {
         "path": str(path),
         "width": WIDTH,
