@@ -263,5 +263,35 @@ class ChartTest(unittest.TestCase):
         self.assertIn("bad arguments", done.stdout)
 
 
+
+    def test_fetch_refuses_non_http_api_base_and_bad_coin_or_days(self) -> None:
+        # CHART_API_BASE goes straight to urllib.request.urlopen, so a non-http
+        # scheme like file:// would read local files instead of talking HTTP.
+        secret = self.root / "local.json"
+        secret.write_text(json.dumps([[int(T0 * 1000), 1.0, 1.2, 0.9, 1.1]]))
+        for bad_base in (
+            f"file://{secret}",
+            "file://localhost/etc/passwd",
+            "ftp://example.com/api",
+            "http://",
+            "not-a-url",
+        ):
+            self.configure(CHART_API_BASE=bad_base)
+            with self.assertRaises(hand.HandError, msg=bad_base):
+                candles.fetch("tiny", 7)
+        self.configure()
+        # Direct callers must not inject path/query segments via coin or pass
+        # bool / non-positive days.
+        for bad_coin in ("", "../simple/price?x=", "tiny/usd", "tiny?x=1", "tiny#frag"):
+            with self.assertRaises(hand.HandError, msg=bad_coin):
+                candles.fetch(bad_coin, 7)
+        for bad_days in (True, False, 0, -7):
+            with self.assertRaises(hand.HandError, msg=repr(bad_days)):
+                candles.fetch("tiny", bad_days)
+        # Trailing slash on a valid HTTP base still works cleanly.
+        self.configure(CHART_API_BASE=self.fake.base + "/")
+        self.assertEqual(candles.fetch("tiny", 7)["candles"], 8)
+
+
 if __name__ == "__main__":
     unittest.main()
