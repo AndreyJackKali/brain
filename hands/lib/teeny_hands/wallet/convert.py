@@ -87,6 +87,8 @@ counts it. That row follows the conversion: `paid` when it is sent,
 
 from __future__ import annotations
 
+import http.client
+import math
 import time
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
@@ -104,6 +106,15 @@ PROVIDER_NAMES = {"lifi": "LI.FI", "debridge": "deBridge"}
 #: A quote this close to expiry is fetched again rather than executed.
 EXPIRY_MARGIN_MS = 10_000
 APPROVAL_WAIT_SECONDS = 120.0
+APPROVAL_POLL_SECONDS = 3.0
+#: The approval is waited on under the `wallet-pay` lock: no setting may hold it longer.
+APPROVAL_WAIT_MAX = 600.0
+APPROVAL_POLL_MAX = 60.0
+#: No chain's token amount is above a uint256 (78 digits).
+MAX_RAW = 2**256 - 1
+RAW_DIGITS = len(str(MAX_RAW))
+#: A USD estimate above this is not one of Teeny's conversions, whatever the quote says.
+MAX_ESTIMATE_USD = 10**12
 
 
 @dataclass(frozen=True)
@@ -156,7 +167,12 @@ def parse(kind: str, body: Any, cluster: str) -> Conversion:
         raise hand.Refused("a swap turns one asset into another", rule="asset")
     if body.get("amount") is None:
         raise hand.Refused("amount is the input, in the from asset", rule="amount")
-    raw = amount_raw(body["amount"], from_asset)
+    try:
+        raw = amount_raw(body["amount"], from_asset)
+    except ArithmeticError:  # an exponent Decimal cannot scale ("1e999999")
+        raise hand.Refused("the amount is more than any token has", rule="amount") from None
+    if raw > MAX_RAW:
+        raise hand.Refused("the amount is more than any token has", rule="amount")
     ref = body.get("ref")
     if ref is not None and (not isinstance(ref, str) or len(ref) > 100):
         raise hand.Refused("ref is a short note, at most 100 characters", rule="ref")
@@ -208,10 +224,12 @@ def _bad(reason: str) -> hand.Refused:
 
 
 def _int(value: Any, what: str) -> int:
-    try:
-        number = int(str(value))
-    except (TypeError, ValueError):
-        raise _bad(f"{what} is not a whole number") from None
+    # Plain ASCII digits only: int() would also read "1_000" and other scripts' digits.
+    text = str(value)
+    digits = text.removeprefix("-")
+    if not (digits.isascii() and digits.isdigit()) or len(digits) > RAW_DIGITS:
+        raise _bad(f"{what} is not a whole number")
+    number = int(text)
     if number < 0:
         raise _bad(f"{what} is negative")
     return number
@@ -225,8 +243,8 @@ def _usd(value: Any, what: str) -> int:
         amount = Decimal(str(value))
     except InvalidOperation:
         raise _bad(f"its USD estimate for {what} is not a number") from None
-    if not amount.is_finite() or amount < 0:
-        raise _bad(f"its USD estimate for {what} is not a number")
+    if not amount.is_finite() or not 0 <= amount <= MAX_ESTIMATE_USD:
+        raise _bad(f"its USD estimate for {what} is not a usable number")
     return int(amount * caps.MICRO)
 
 
@@ -266,11 +284,16 @@ def check_quote(
         raise bad("it has expired")
     if provider == "lifi":
         terms = lifi.check(c, envelope.get("quote"), cluster, the_caps, src_own, dst_own)
-        return Checked(
+        checked = Checked(
             quote_id, expires, terms.expected_raw, terms.min_raw, terms.in_market_micro, terms.out_micro,
             terms.fee_micro, terms.spender, None, "lifi", terms.tool,
         )
-    return _check_debridge(c, envelope, quote_id, expires, family, cluster, the_caps)
+    else:
+        checked = _check_debridge(c, envelope, quote_id, expires, family, cluster, the_caps)
+    if checked.in_market_micro <= 0:
+        # The loss is a share of this: valued at nothing, the input could all be lost and pass.
+        raise bad("it values the input at nothing, so what it would lose cannot be told")
+    return checked
 
 
 def _check_debridge(
@@ -301,6 +324,9 @@ def _check_debridge(
         min_raw = _int(token_out.get("recommendedAmount", token_out.get("amount")), "the recommended output")
     if min_raw <= 0:
         raise _bad("its output is zero")
+    if min_raw > expected:
+        # Counted as what comes out, it would hide a loss.
+        raise _bad("its minimum output is above its estimate")
 
     # What goes in, at market: USDC at par, anything else at deBridge's estimate.
     if c.from_asset == "USDC":
@@ -372,10 +398,20 @@ def _now_ms() -> int:
     return int(hand.now() * 1000)
 
 
+def _ask(core: Core, method: str, params: dict[str, Any], timeout: float) -> Any:
+    """One call to the core. An answer cut short or not JSON gets past
+    hand.core as another exception; here it is a CoreError like any call that
+    did not come back, so the conversion's row always says what became of it."""
+    try:
+        return core(method, params, timeout=timeout)
+    except (http.client.HTTPException, ValueError, AttributeError) as exc:
+        raise hand.CoreError(f"{method}: the core's answer could not be read ({type(exc).__name__})") from None
+
+
 def _quote(c: Conversion, provider: str, params: dict[str, Any], core: Core) -> Any:
     method = "web3_swap_quote" if c.kind == "swap" else "web3_bridge_quote"
     try:
-        return core(method, params, timeout=60)
+        return _ask(core, method, params, timeout=60)
     except hand.CoreError as exc:
         raise hand.HandError(f"{PROVIDER_NAMES[provider]} could not quote the {c.kind} ({exc})") from None
 
@@ -550,6 +586,16 @@ def _quoted(c: Conversion, checked: Checked) -> dict[str, Any]:
     return out
 
 
+def _seconds(name: str, default: float, high: float) -> float:
+    """A wait from secrets/teeny.env, within [0, high]; the default when it is
+    unset or unreadable (nan would never time out)."""
+    try:
+        value = float(hand.setting(name) or default)
+    except ValueError:
+        return default
+    return max(0.0, min(value, high)) if math.isfinite(value) else default
+
+
 def _approve(conn: Any, row_id: int, c: Conversion, provider: str, spender: str, core: Core) -> str:
     """An exact ERC-20 allowance for the input, to the provider's checked contract, and
     its confirmation. An approval moves no funds, so a failure here is a
@@ -558,7 +604,7 @@ def _approve(conn: Any, row_id: int, c: Conversion, provider: str, spender: str,
     token = network.usdc["mainnet"]
     calldata = chains.approve_calldata(spender, c.raw)
     try:
-        prepared = core("web3_dapp_call", {"contractAddress": token, "calldata": calldata, "valueRaw": "0", "evmNetwork": network.evm_network}, timeout=60)
+        prepared = _ask(core, "web3_dapp_call", {"contractAddress": token, "calldata": calldata, "valueRaw": "0", "evmNetwork": network.evm_network}, timeout=60)
         summary = prepared.get("quote") if isinstance(prepared, Mapping) else None
         if (
             not isinstance(summary, Mapping)
@@ -568,7 +614,7 @@ def _approve(conn: Any, row_id: int, c: Conversion, provider: str, spender: str,
             or not prepared.get("quoteId")
         ):
             raise hand.HandError("the core's approval did not match the one asked for")
-        done = core("web3_dapp_execute", {"quoteId": str(prepared["quoteId"]), "confirmed": True}, timeout=120)
+        done = _ask(core, "web3_dapp_execute", {"quoteId": str(prepared["quoteId"]), "confirmed": True}, timeout=120)
         approval_tx = done.get("transactionHash") if isinstance(done, Mapping) else None
         if not isinstance(approval_tx, str) or not approval_tx:
             raise hand.HandError("the approval answered without a transaction hash")
@@ -576,11 +622,11 @@ def _approve(conn: Any, row_id: int, c: Conversion, provider: str, spender: str,
         store.update_row(conn, "wallet_conversions", row_id, status="failed", error=f"approval: {exc}"[:300])
         raise hand.HandError(f"conversion {row_id}: the allowance for {PROVIDER_NAMES[provider]} could not be set ({exc}); nothing was swapped") from None
     store.update_row(conn, "wallet_conversions", row_id, approval_tx=approval_tx)
-    deadline = time.monotonic() + float(hand.setting("WALLET_APPROVAL_WAIT_SECONDS") or APPROVAL_WAIT_SECONDS)
-    poll = float(hand.setting("WALLET_APPROVAL_POLL_SECONDS") or 3)
+    deadline = time.monotonic() + _seconds("WALLET_APPROVAL_WAIT_SECONDS", APPROVAL_WAIT_SECONDS, APPROVAL_WAIT_MAX)
+    poll = _seconds("WALLET_APPROVAL_POLL_SECONDS", APPROVAL_POLL_SECONDS, APPROVAL_POLL_MAX)
     while True:
         try:
-            status = core("wallet_tx_status", {"chain": "evm", "hash": approval_tx, "evmNetwork": network.evm_network}, timeout=30)
+            status = _ask(core, "wallet_tx_status", {"chain": "evm", "hash": approval_tx, "evmNetwork": network.evm_network}, timeout=30)
         except hand.CoreError:
             status = None
         state = status.get("state") if isinstance(status, Mapping) else None
@@ -619,7 +665,7 @@ def _execute(
             summary.update(_quoted(c, checked))
     method = "web3_swap_execute" if c.kind == "swap" else "web3_bridge_execute"
     try:
-        result = core(method, {"quoteId": checked.quote_id, "confirmed": True}, timeout=120)
+        result = _ask(core, method, {"quoteId": checked.quote_id, "confirmed": True}, timeout=120)
     except hand.CoreError as exc:
         store.update_row(conn, "wallet_conversions", row_id, status="in_doubt", error=str(exc)[:300])
         raise hand.HandError(
