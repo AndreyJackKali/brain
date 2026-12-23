@@ -131,7 +131,7 @@ def _post(url: str, form: Mapping[str, str], authorization: str) -> tuple[int, J
         status = exc.code
         try:
             text = exc.read(MAX_TOKEN_RESPONSE + 1)
-        except OSError:
+        except (OSError, http.client.HTTPException):
             text = b""
         finally:
             exc.close()
@@ -245,7 +245,7 @@ def callback(returned_url: str, post: Post | None = None) -> Json:
         raise hand.Refused("that address has no code, or is not the authorization hands/x started") from None
     query = urllib.parse.parse_qs(parts.query)
     code, state = (query.get("code") or [""])[0], (query.get("state") or [""])[0]
-    if not code or not hmac.compare_digest(state, pending["state"]):
+    if not code or not hmac.compare_digest(state.encode("utf-8"), pending["state"].encode("utf-8")):
         raise hand.Refused("that address has no code, or is not the authorization hands/x started")
     status, answer = post(TOKEN_URL, {"grant_type": "authorization_code", "code": code,
                                       "redirect_uri": pending["redirect_uri"], "code_verifier": pending["verifier"],
