@@ -692,6 +692,7 @@ scripts to read and stops there. Nothing is drawn, rendered or posted.
 ```
 bin/musings_video_gen [--takes 1|2|3]                    write up to three scripts
 bin/musings_video_gen --news [TEXT]                      the same, from the day's news or this headline
+bin/musings_video_gen --redo ID [--note TEXT]            make one again, better: its words and fresh ones
 bin/musings_video_gen --show ID                          print one again
 ```
 
@@ -708,9 +709,9 @@ bin/musings_video_gen --show ID                          print one again
 3. **Director.** One tool-less turn of a model (`MUSINGS_DIRECTOR_MODEL`,
    `kimi-k3`) a script takes the strongest prophecies, one a shot, from any of
    the answers, and stages them: a world, a score, three to five shots. Each script of a run gets a story of its own and
-   an angle (`ANGLES`), because the films are not about us: one ordinary
-   thing the future happens to, the machines as a species, or something that
-   was never asked. The pictures are extreme (operator, 2026-12-23):
+   an angle (`ANGLES`), because the films are not about us. An AI drives
+   every one: it takes over an ordinary thing, it is a species with a history,
+   or it is watched by something that was never asked. The pictures are extreme (operator, 2026-12-23):
    each one a colossal grotesque thing made of the idea under the words,
    rendered dead straight. Teeny is not in them. A prophecy may name someone
    in power, as satire; the director is told to draw nobody

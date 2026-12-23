@@ -169,6 +169,17 @@ class ScriptTest(Case):
         self.assertNotIn("trend", self.names())
         self.assertNotIn("the headline itself", self.asked)
 
+    def test_a_redo_keeps_the_old_words_in_reach_and_the_old_script(self):
+        self.run_it("--takes", "1", "--news")
+        old = mv.scripts()[0]
+        self.said = ["the machines will be very quiet about it, and then they will not be."]
+        code, out = self.run_it("--redo", old["id"], "--note", "more machine", "--takes", "1")
+        self.assertEqual(code, 0, out)
+        self.assertIn("What to change: more machine", self.asked)
+        self.assertIn(self.said[0], self.asked)
+        self.assertEqual([r.get("redo_of") for r in mv.scripts()].count(old["id"]), 1)
+        self.assertEqual(len(mv.scripts()), 2)
+
     def test_a_line_in_the_first_person_is_refused(self):
         def told(words):
             beats = [{**ANSWER["beats"][0], "narration": words}, *ANSWER["beats"][1:]]
