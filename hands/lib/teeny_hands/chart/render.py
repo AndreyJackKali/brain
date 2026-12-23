@@ -211,7 +211,7 @@ def render(candles: list[tuple], path: Path) -> dict[str, Any]:
     png_bytes = _png(pixels, WIDTH, HEIGHT)
     tmp_path = None
     try:
-        fd, tmp_path = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=target.parent)
+        fd, tmp_path = tempfile.mkstemp(prefix=".chart.", suffix=".tmp", dir=target.parent)
         with os.fdopen(fd, "wb") as handle:
             handle.write(png_bytes)
         os.replace(tmp_path, target)

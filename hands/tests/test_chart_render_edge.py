@@ -5,6 +5,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
@@ -61,6 +62,27 @@ class ChartRenderAdditionalEdgeTest(unittest.TestCase):
         # No leftover temporary files in chart directory
         leftovers = [p.name for p in path.parent.iterdir() if p != path]
         self.assertEqual(leftovers, [])
+
+
+
+    def test_render_atomic_failure_preserves_existing_file_and_cleans_temp(self) -> None:
+        candles = [(1, 1.0, 2.0, 0.5, 1.5)]
+        path = render.path_for("tiny", 7)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"ORIGINAL_PNG")
+        with mock.patch.object(render.os, "replace", side_effect=OSError("disk full")):
+            with self.assertRaises(hand.Refused):
+                render.render(candles, path)
+        self.assertEqual(path.read_bytes(), b"ORIGINAL_PNG")
+        leftovers = [p.name for p in path.parent.iterdir() if p != path]
+        self.assertEqual(leftovers, [])
+
+    def test_render_supports_long_destination_filename(self) -> None:
+        candles = [(1, 1.0, 2.0, 0.5, 1.5)]
+        long_path = self.root / ("a" * 245 + ".png")
+        out = render.render(candles, long_path)
+        self.assertTrue(long_path.exists())
+        self.assertEqual(out["candles"], 1)
 
 
 if __name__ == "__main__":
