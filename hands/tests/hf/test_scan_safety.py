@@ -47,5 +47,28 @@ class HfScanSafetyTest(unittest.TestCase):
                 self.assertTrue(fh.closed)
 
 
+
+    def test_scan_files_consumes_generator_lazily_and_closes_each_handle_promptly(self):
+        opened_names: list[str] = []
+        handles: list[_TrackingBytesIO] = []
+        closed_before_next: list[bool] = []
+
+        def gen():
+            for name, data in (("one.txt", b"hello"), ("two.txt", b"token: hf_" + b"B" * 32), ("three.txt", b"never")):
+                if handles:
+                    closed_before_next.append(handles[-1].closed)
+                opened_names.append(name)
+                fh = _TrackingBytesIO(data)
+                handles.append(fh)
+                yield name, fh
+
+        with self.assertRaises(hand.Refused) as ctx:
+            scan.scan_files(gen(), limit=1024)
+        self.assertEqual(ctx.exception.detail["rule"], "secret")
+        self.assertEqual(opened_names, ["one.txt", "two.txt"])
+        self.assertEqual(closed_before_next, [True])
+        self.assertTrue(all(h.closed for h in handles))
+
+
 if __name__ == "__main__":
     unittest.main()

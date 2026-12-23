@@ -22,7 +22,8 @@ from __future__ import annotations
 import re
 import sys
 from pathlib import Path
-from typing import Any, Iterable
+from collections.abc import Collection, Iterable
+from typing import Any
 
 from .. import hand
 
@@ -86,26 +87,30 @@ def scan_stream(read: Any, what: str, shapes: re.Pattern[bytes], values: list[by
 def scan_files(opened: Iterable[tuple[str, Any]], limit: int) -> int:
     """Each (name, binary file) in OPENED, scanned whole; at most LIMIT
     bytes in all. Answers the bytes scanned."""
-    items = list(opened)
+    already_open = opened if isinstance(opened, Collection) else ()
+    close_iter = getattr(opened, "close", None)
     try:
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 0:
             raise hand.HandError("limit must be a non-negative integer")
         shapes, values = _shapes(), _values()
         total = 0
-        for name, fh in items:
-            def read(n: int, fh: Any = fh) -> bytes:
-                nonlocal total
-                need = min(n, limit - total + 1)
-                block = fh.read(need)
-                total += len(block)
-                if total > limit:
-                    raise hand.Refused(f"the training data is over {limit} bytes (HF_MAX_DATA_BYTES)", rule="size")
-                return block
+        for name, fh in opened:
+            with fh:
+                def read(n: int, fh: Any = fh) -> bytes:
+                    nonlocal total
+                    need = min(n, limit - total + 1)
+                    block = fh.read(need)
+                    total += len(block)
+                    if total > limit:
+                        raise hand.Refused(f"the training data is over {limit} bytes (HF_MAX_DATA_BYTES)", rule="size")
+                    return block
 
-            scan_stream(read, name, shapes, values)
+                scan_stream(read, name, shapes, values)
         return total
     finally:
-        for _, fh in items:
+        if callable(close_iter):
+            close_iter()
+        for _, fh in already_open:
             fh.close()
 
 
