@@ -126,8 +126,8 @@ def _poll(flow: str, capability: str, first_wait: float, timeout: int) -> str:
         except RestError as error:
             if error.status == 410:
                 raise hand.HandError("the sign-in expired or was already used (410); run the verb again") from None
-            code = client.error_code(error) or f"HTTP {error.status}"
-            raise hand.HandError(f"slop.cash identity poll failed: {code}") from None
+            status = f"HTTP {error.status}" if error.status is not None else "network error"
+            raise hand.HandError(f"slop.cash identity poll failed: {status}") from None
         got = got if isinstance(got, Mapping) else {}
         if got.get("status") == "complete":
             assertion = got.get("assertion")

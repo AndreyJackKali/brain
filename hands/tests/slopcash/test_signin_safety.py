@@ -69,11 +69,11 @@ class SignInSafetyTest(Scratch):
             signin.sign_in()
 
         self.signin()
-        self.idp.route("POST", "/v1/oauth/poll", {"error": "server_busy", "echo": FLOW_ID}, status=503)
+        self.idp.route("POST", "/v1/oauth/poll", {"error": f"bad_{FLOW_ID}_{POLL_CAPABILITY}"}, status=503)
         err2 = io.StringIO()
         with contextlib.redirect_stderr(err2), self.assertRaises(hand.HandError) as caught:
             signin.sign_in()
-        self.assertIn("server_busy", str(caught.exception))
+        self.assertIn("HTTP 503", str(caught.exception))
         self.assert_no_secret(str(caught.exception), err2.getvalue())
 
 
