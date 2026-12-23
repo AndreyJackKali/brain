@@ -135,22 +135,6 @@ class PromptTest(support.Scratch):
         self.assertNotIn("leather jacket", prompt)
 
 
-class StyleTest(support.Scratch):
-    """An art film's own look (docs/video.md §14)."""
-
-    ART = {**{k: v for k, v in FILM.items() if k != "look"}, "figures": [], "style": "a scratched linocut, ink blue",
-           "beats": [{"subject": "teeny", "action": TEENY_ACTION, "narration": f"line {n}"} for n in range(3)]}
-
-    def test_a_film_with_a_style_is_asked_for_in_it_and_one_without_is_a_comedy(self):
-        self.assertIn("Art style: a scratched linocut, ink blue.", film.beat_prompt(film.shape(self.ART)[0], 0, 10))
-        self.assertIn("cinematic comedy film", film.beat_prompt(film.shape(FILM)[0], 0, 10))
-
-    def test_the_style_is_screened_and_shown_to_the_judge(self):
-        self.assertEqual(film.screen(self.ART, STORY), [])
-        self.assertIn("style", " ".join(film.screen({**self.ART, "style": "nude studies in oil"}, STORY)))
-        self.assertIn("style", film.shape({**self.ART, "style": "x" * 201})[1])
-
-
 class JudgeTest(support.WithCore):
     def test_the_judge_is_asked_once_with_every_beat_and_the_narration(self):
         core = self.core(allowed())

@@ -235,14 +235,6 @@ class FilmTest(unittest.TestCase):
             self.assertEqual(later["images"][-1], first)
             self.assertIn("an earlier frame of this same film", later["prompt"])
 
-    def test_an_art_film_is_drawn_in_its_own_style_not_the_house_one(self):
-        film = {**FILM, "style": "a scratched linocut, ink blue"}
-        beat = {**film["beats"][2], "id": "b3"}
-        self.assertIn("a scratched linocut, ink blue", films.plate_prompt(film, beat))
-        self.assertNotIn(films.HOUSE_STYLE, films.plate_prompt(film, beat))
-        self.assertIn("Teeny is very small", films.plate_prompt(film, beat))
-        self.assertIn(films.HOUSE_STYLE, films.plate_prompt(FILM, beat))
-
     def test_later_stills_go_first_to_the_model_that_drew_the_first(self):
         self.api.image_fail = {"gpt-image-2-edit": SurplusError("Surplus answered 400: size is not taken", 400)}
         self.make()

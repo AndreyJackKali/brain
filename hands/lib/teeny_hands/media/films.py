@@ -86,10 +86,6 @@ HOLD_OVER_QUOTE = 1.25
 #: sketch).
 HOUSE_STYLE = ("Art style, the same in every frame of the film: a stylised 3D animated film, soft rounded shapes, "
                "clean simple materials, bright saturated colour and soft studio light, never photo-real.")
-#: An art film's own look in its place (the film's `style`).
-OWN_STYLE = ("Art style, the same in every frame of the film, Teeny included: {style}. Plainly a made image, never a "
-             "photograph. Teeny is very small, about a twelfth of the frame's height and off to one side: the "
-             "colossal thing fills the frame.")
 #: Said of the film's first still when it is shown to a later one.
 ANCHOR = ("Reference {n} is an earlier frame of this same film: match its art style, materials, light and colours "
           "exactly, and take nothing else from it (not its place, its pose or its framing).")
@@ -99,7 +95,6 @@ REDRAW = {"writing": "The last drawing had writing in it. Every book, sign, scre
           "off_model": "The last drawing got Teeny wrong. Teeny is exactly the character on its sheet: one small "
                        "yellow rounded robot."}
 SCORE_TAIL = "comic, cinematic, builds to a big finish"
-ART_SCORE_TAIL = "cinematic, dreamlike, instrumental"
 #: Each sound effect's length, and how far apart a beat's effects fall.
 SFX_SECONDS = narration.SFX_SECONDS
 PLATE_MAX_BYTES = 20 * 1024 * 1024
@@ -249,7 +244,7 @@ def narrate(conn, manifest: Json, api: Surplus) -> None:
 def score(conn, manifest: Json, api: Surplus) -> None:
     film = manifest["film"]
     seconds = max(audio.MUSIC_SECONDS[0], math.ceil(manifest["clock"]["length"]))
-    line = f"{film.get('score') or 'a pompous orchestral march'}, {ART_SCORE_TAIL if film.get('style') else SCORE_TAIL}"
+    line = f"{film.get('score') or 'a pompous orchestral march'}, {SCORE_TAIL}"
     manifest["score"] = _audio_step(conn, manifest, "score", line, _usd("FILM_MAX_USD_SCORE", "1.00"),
                                     lambda: audio.score(line, seconds, api=api), "score.mp3")
 
@@ -278,11 +273,9 @@ def plate_prompt(film: Json, beat: Json) -> str:
     so nobody could take it for a photograph."""
     looks = " ".join(f"{name}: {line}." for name, line in (film.get("look") or {}).items()) \
         if beat["subject"] == "figure" else ""
-    style = OWN_STYLE.format(style=film["style"].rstrip(".")) if film.get("style") else HOUSE_STYLE
-    return (f"A {film['aspect']} cinematic film still, the first frame of one shot of "
-            f"{'an art' if film.get('style') else 'a comedy'} film. {looks} "
+    return (f"A {film['aspect']} cinematic film still, the first frame of one shot of a comedy film. {looks} "
             f"Location: {film.get('setting') or 'an impossible, lavish set'}. The moment: {beat['action']} "
-            f"Obviously impossible and exaggerated. {style} No text, letters, numbers, captions, signs, logos "
+            f"Obviously impossible and exaggerated. {HOUSE_STYLE} No text, letters, numbers, captions, signs, logos "
             "or watermarks anywhere: every book, sign, screen and label is blank.").replace("  ", " ")
 
 

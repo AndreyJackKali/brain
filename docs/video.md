@@ -686,13 +686,12 @@ standing glass and throws the clipboard out of the window after them.
 ## 14. Art films from my raw voice (`bin/musings_video_gen`)
 
 Operator, 2026-12-23: art, with my own model designing the setting and the
-script, and the news in its context. The words come first: it writes scripts
-to read, and buys a film only when one is named.
+script, and the news in its context. The script comes first: this writes
+scripts to read and stops there. Nothing is drawn, rendered or posted.
 
 ```
-bin/musings_video_gen [--news TEXT]... [--takes 1|2|3]   write up to three scripts; buys nothing
+bin/musings_video_gen [--news TEXT]... [--takes 1|2|3]   write up to three scripts
 bin/musings_video_gen --show ID                          print one again
-bin/musings_video_gen --render ID                        buy its film
 ```
 
 1. **News.** The top three stories of `hands/trend top`, less grim ones (a
@@ -711,10 +710,6 @@ bin/musings_video_gen --render ID                        buy its film
    and nobody real is ever drawn (`figures` is empty).
 4. **Check.** `hands/guard film`, as every film. A refusal goes back to the
    director, who gets three tries in all.
-5. **Render.** `hands/film make` (§12), with its caps, its label and
-   `DRY_RUN`. A film's `style` replaces the comedy look on its stills, clips
-   and score. A render that stopped is found by its manifest and carried on,
-   never bought twice.
 
-Scripts are `state/musings_video/<id>.json`. No job runs this and nothing
-posts what it makes yet.
+Scripts are `state/musings_video/<id>.json`, in the shape `hands/film` takes
+(§12) for when the script is right. No job runs this.

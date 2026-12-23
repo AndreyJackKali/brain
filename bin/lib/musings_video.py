@@ -1,33 +1,26 @@
-"""bin/musings_video_gen: art films from my raw voice (docs/video.md §14).
+"""bin/musings_video_gen: art film scripts from my raw voice (docs/video.md §14).
 
-    news -> hands/musings -> the director -> hands/guard film -> hands/film
+    news -> hands/musings -> the director -> hands/guard film -> a script
 
 1. The news: hands/trend's top stories (or --news), less the grim ones and
-   the ones a plan already used.
+   the ones a script already used.
 2. The musings: my own model is told one story and asked for a dream or a
    myth about it (FRAMES). Asked for a "script" it answers one-liners; asked
    for a dream it tells a story with places in it (tried 2026-12-23).
-3. The director: one tool-less turn of a model reads them all, picks
-   the one with the strongest pictures and stages it: a setting, an art
-   style, a score and three to five beats. The narration is my raw voice
-   word for word: `problems` refuses a beat whose words are not in the
-   musing, in its order.
+3. The director: one tool-less turn of a model reads them all, picks the one
+   with the strongest pictures and stages it: a setting, a look, a score and
+   three to five shots. The narration is my raw voice word for word:
+   `problems` refuses a shot whose words are not in the musing, in its order.
 4. The check: hands/guard film (code's screen, then the judge). What it
    refuses goes back to the director, twice at most.
-5. The scripts are printed, up to three, for a person to read. Nothing is
-   bought until one is named: `--render ID` hands it to hands/film, with
-   its own money caps, label and DRY_RUN.
 
-It reads news and buys pictures through the hands alone, and posts nothing.
-Each step is written to state/musings_video/<id>.json as it lands, so a
-render that stopped is carried on from its film's manifest and a script is
-never paid for twice.
+It writes and prints scripts, state/musings_video/<id>.json, and stops there:
+nothing is drawn, rendered or posted.
 """
 
 from __future__ import annotations
 
 import argparse
-import fcntl
 import json
 import os
 import re
@@ -74,7 +67,6 @@ TURNS = 3
 #: pictures and was cut off mid-answer (2026-12-23).
 DIRECTOR_MODEL = "kimi-k3"
 TURN_SECS = 300
-RENDER_SECS = 7200
 #: News nobody should be told a crude dream about.
 GRIM = re.compile(r"\b(dies|died|dead|deaths?|dying|kill(s|ed|ing)?|murder\w*|shooting|shot|suicide|massacre|"
                   r"war|strikes?|bomb\w*|crash\w*|cancer|abus\w*|assault\w*|rape\w*|missing|hostages?|"
@@ -124,12 +116,11 @@ class Stop(Exception):
     """The run is over, and why."""
 
 
-def hand(name: str, *argv: str, body: Any = None, timeout: int = 180, keep: int | None = None) -> tuple[int, Json]:
+def hand(name: str, *argv: str, body: Any = None, timeout: int = 180) -> tuple[int, Json]:
     """One hand's answer, whatever its exit code."""
     try:
         done = subprocess.run([str(HANDS / name), *argv], input="" if body is None else json.dumps(body),
-                              capture_output=True, text=True, timeout=timeout,
-                              pass_fds=() if keep is None else (keep,))
+                              capture_output=True, text=True, timeout=timeout)
         answer = json.loads(done.stdout)
     except (subprocess.TimeoutExpired, OSError, ValueError) as exc:
         return 1, {"error": f"hands/{name}: {type(exc).__name__}"}
@@ -346,7 +337,7 @@ def write(given: list[str], aspect: str, takes: int) -> list[Json]:
 
     with ThreadPoolExecutor(takes) as pool:
         made = list(pool.map(one, hands_of))
-    runs = [{"id": f"{stamp}-{n}", "status": "written", **got} for n, got in enumerate(made, 1) if isinstance(got, dict)]
+    runs = [{"id": f"{stamp}-{n}", **got} for n, got in enumerate(made, 1) if isinstance(got, dict)]
     if not runs:
         raise Stop("; ".join(dict.fromkeys(str(got) for got in made)))
     for run in runs:
@@ -357,7 +348,7 @@ def write(given: list[str], aspect: str, takes: int) -> list[Json]:
 def script(run: Json) -> str:
     """A script to read."""
     film = run["film"]
-    out = [f"{run['id']}  ({run['status']})", f"news: {run['story']['title']}", f"film: {film['logline']}",
+    out = [run['id'], f"news: {run['story']['title']}", f"film: {film['logline']}",
            f"world: {film['setting']}", f"style: {film['style']}", f"score: {film['score']}"]
     for n, beat in enumerate(film["beats"], 1):
         out += ["", f"{n}. SAYS   {beat['narration']}", f"   SHOWS  {beat['action']}"]
@@ -365,71 +356,16 @@ def script(run: Json) -> str:
     return "\n".join(out)
 
 
-def shots(film: Json) -> list[tuple[str, str]]:
-    """What makes a film that film: each shot's words and picture."""
-    return [(" ".join(b["narration"].split()), " ".join(b["action"].split())) for b in film["beats"]]
-
-
-def begun(run: Json) -> int | None:
-    """The film this script already claimed, by the manifest hands/film
-    keeps (media/films.py), so a render killed half way is never bought again."""
-    for path in (ROOT / "state" / "media" / "film").glob("f*/manifest.json"):
-        try:
-            manifest = json.loads(path.read_text())
-            if shots(manifest["film"]) == shots(run["film"]) and manifest["film"].get("style") == run["film"]["style"]:
-                return int(manifest["id"])
-        except (OSError, ValueError, KeyError, TypeError):
-            continue
-    return None
-
-
-def render(run: Json) -> Json:
-    """The script's film made, or carried on when it had begun."""
-    if run["status"] == "done":
-        return run
-    with (folder() / "render.lock").open("w") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            raise Stop("a film is being rendered now") from None
-        film_id = begun(run)
-        if film_id and config.dry_run():
-            # hands/film run has no rehearsal: it would go on buying.
-            return {**run, "dry_run": {"would_carry_on": film_id}}
-        # The hand holds the lock too, so it outlives a render that is killed.
-        if film_id:
-            code, got = hand("film", "run", str(film_id), timeout=RENDER_SECS, keep=lock.fileno())
-        else:
-            code, got = hand("film", "make", body={"film": run["film"], "story": run["story"]}, timeout=RENDER_SECS,
-                             keep=lock.fileno())
-    if got.get("dry_run"):
-        return {**run, "dry_run": got}
-    if code or got.get("status") != "done":
-        run.update(status="stopped", error=str(got.get("error") or got.get("reason") or got.get("status")))
-        save(run)
-        raise Stop(f"the film stopped: {run['error']}. Carry it on with bin/musings_video_gen --render {run['id']}")
-    run.pop("error", None)
-    run.update(status="done", film_id=got.get("id"), video=got["cut"]["path"], seconds=got["cut"].get("seconds"),
-               spent_usd=got.get("spent_usd"))
-    save(run)
-    return run
-
-
 def main(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(prog="bin/musings_video_gen", description="Art films from my raw voice.")
+    parser = argparse.ArgumentParser(prog="bin/musings_video_gen", description="Art film scripts from my raw voice.")
     parser.add_argument("--news", action="append", default=[], metavar="TEXT", help="stage this instead of the top news")
     parser.add_argument("--takes", type=int, choices=(1, 2, 3), default=3, help="how many scripts to write")
     parser.add_argument("--aspect", choices=("16:9", "9:16", "1:1"), default="16:9")
-    which = parser.add_mutually_exclusive_group()
-    which.add_argument("--show", metavar="ID", help="print a script already written")
-    which.add_argument("--render", metavar="ID", help="buy the film of a script already written")
+    parser.add_argument("--show", metavar="ID", help="print a script already written")
     args = parser.parse_args(argv)
     try:
-        if args.render:
-            print(json.dumps({"ok": True, **render(load(args.render))}, ensure_ascii=False))
-        else:
-            runs = [load(args.show)] if args.show else write(args.news, args.aspect, args.takes)
-            print("\n\n----\n\n".join(script(run) for run in runs))
+        runs = [load(args.show)] if args.show else write(args.news, args.aspect, args.takes)
+        print("\n\n----\n\n".join(script(run) for run in runs))
     except Stop as exc:
         print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
         return 1

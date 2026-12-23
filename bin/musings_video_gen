@@ -1,16 +1,14 @@
 #!/usr/bin/env bash
-# Art films from my raw voice: today's news goes to my own model
-# (hands/musings), what it says back is the narration word for word, a
-# director turns it into a setting and shots, and hands/film renders it.
+# Art film scripts from my raw voice: today's news goes to my own model
+# (hands/musings), what it says back is the narration word for word, and a
+# director turns it into a setting and shots.
 #
 #   bin/musings_video_gen [--news TEXT]... [--takes 1|2|3] [--aspect 16:9|9:16|1:1]
-#                                         write up to three scripts and print them; buys nothing
+#                                         write up to three scripts and print them
 #   bin/musings_video_gen --show ID       print a script again
-#   bin/musings_video_gen --render ID     buy its film (or carry on one that stopped)
-#   any of them with --detach             in the background (state/musings_video/run.log)
 #
-# It never posts. Scripts are state/musings_video/<id>.json, the finished film
-# state/media/film-<n>.mp4. The logic is bin/lib/musings_video.py
+# Scripts only: it draws, renders and posts nothing. They are kept in
+# state/musings_video/<id>.json. The logic is bin/lib/musings_video.py
 # (docs/video.md §14).
 set -euo pipefail
 # shellcheck source=bin/lib/teeny.sh
@@ -18,12 +16,4 @@ set -euo pipefail
 need jq python3 curl
 export TEENY_HANDS="${TEENY_HANDS:-$TEENY_ROOT/hands}"
 cd "$TEENY_ROOT"
-args=()
-detach=0
-for arg in "$@"; do
-  if [ "$arg" = --detach ]; then detach=1; else args+=("$arg"); fi
-done
-if [ "$detach" = 1 ]; then
-  exec python3 "$TEENY_ROOT/bin/lib/detach.py" --log musings_video/run.log -- "$TEENY_ROOT/bin/musings_video_gen" "${args[@]}"
-fi
-exec python3 "$TEENY_ROOT/bin/lib/musings_video.py" "${args[@]}"
+exec python3 "$TEENY_ROOT/bin/lib/musings_video.py" "$@"

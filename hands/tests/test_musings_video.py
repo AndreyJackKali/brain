@@ -1,7 +1,7 @@
 """bin/musings_video_gen (bin/lib/musings_video.py, docs/video.md §14): the
 narration is my raw voice word for word, nothing sexual or grim is staged,
-and no film is bought until a script is named, nor twice. The hands and the
-director are faked."""
+and it writes scripts and nothing else. The hands and the director are
+faked."""
 
 from __future__ import annotations
 
@@ -44,12 +44,7 @@ class Case(unittest.TestCase):
         self.stories = [{"id": "a1", "title": STORY["title"]}]
         self.said = [DREAM]
         self.verdicts = [{"ok": True}]
-        self.made = (0, {"id": 7, "status": "done", "cut": {"path": "state/media/film-7.mp4", "seconds": 30}})
         self.answers = [ANSWER]
-        self.dry = False
-        patcher = mock.patch.object(mv.config, "dry_run", lambda: self.dry)
-        patcher.start()
-        self.addCleanup(patcher.stop)
         for name, value in (("ROOT", self.root), ("hand", self.hand), ("ask", self.ask)):
             patcher = mock.patch.object(mv, name, value)
             patcher.start()
@@ -63,7 +58,7 @@ class Case(unittest.TestCase):
             return 0, {"musings": self.said}
         if name == "guard":
             return 0, self.verdicts.pop(0) if len(self.verdicts) > 1 else self.verdicts[0]
-        return self.made
+        raise AssertionError(f"a script needs no hands/{name}")
 
     def ask(self, message):
         self.asked = message
@@ -80,12 +75,12 @@ class Case(unittest.TestCase):
 
 
 class ScriptTest(Case):
-    def test_it_writes_scripts_from_the_news_and_buys_nothing(self):
+    def test_it_writes_scripts_from_the_news_and_nothing_else(self):
         code, out = self.run_it("--takes", "1")
         self.assertEqual(code, 0, out)
         for words in SHOTS:
             self.assertIn(words, out)
-        self.assertNotIn("film", self.names())
+        self.assertEqual(set(self.names()), {"trend", "musings", "guard"})
         self.assertTrue(all(STORY["title"] in c[1] for c in self.calls if c[0] == "musings"))
 
     def test_words_my_raw_voice_did_not_say_go_back_to_the_director(self):
@@ -126,61 +121,15 @@ class ScriptTest(Case):
         self.run_it("--takes", "1", "--news", "a bridge opens")
         self.assertIn("- the moon takes a night job (a blue paper hall)", self.asked)
 
-    def test_the_film_passes_the_guards_own_screen_and_draws_nobody_real(self):
-        film = mv.film_of(ANSWER, "16:9")
-        self.assertEqual((film["figures"], guard_film.screen(film, STORY)), ([], []))
-
-
-class RenderTest(Case):
-    def written(self):
-        self.run_it("--takes", "1")
-        return mv.scripts()[0]["id"]
-
-    def test_a_named_script_is_rendered_once(self):
-        run_id = self.written()
-        for _ in range(2):
-            code, out = self.run_it("--render", run_id)
-            self.assertEqual((code, json.loads(out)["video"]), (0, "state/media/film-7.mp4"))
-        self.assertEqual([c for c in self.calls if c[0] == "film"], [("film", "make")])
-
-    def claimed(self, film):
-        folder = self.root / "state" / "media" / "film" / "f7"
-        folder.mkdir(parents=True)
-        (folder / "manifest.json").write_text(json.dumps({"id": 7, "film": film, "story": STORY}))
-
-    def test_another_script_with_the_same_story_and_logline_is_not_taken_for_this_one(self):
-        run_id = self.written()
-        other = copy.deepcopy(mv.load(run_id)["film"])
-        other["beats"][0]["action"] = "A different shot altogether, of a different moon in a different hall."
-        self.claimed(other)
-        self.run_it("--render", run_id)
-        self.assertEqual([c for c in self.calls if c[0] == "film"], [("film", "make")])
-
-    def test_a_dry_run_never_carries_on_a_film_that_would_buy(self):
-        run_id = self.written()
-        self.claimed(mv.load(run_id)["film"])
-        self.dry = True
-        code, out = self.run_it("--render", run_id)
-        self.assertEqual((code, json.loads(out)["dry_run"]), (0, {"would_carry_on": 7}))
-        self.assertNotIn("film", self.names())
-
     def test_scripts_written_in_the_same_second_keep_their_own_files(self):
         with mock.patch.object(mv.time, "strftime", return_value="20261223-090000"):
             self.run_it("--takes", "1", "--news", "one thing")
             self.run_it("--takes", "1", "--news", "another thing")
         self.assertEqual(len(mv.scripts()), 2)
 
-    def test_a_render_killed_half_way_is_carried_on_never_bought_again(self):
-        run_id = self.written()
-        self.claimed(mv.load(run_id)["film"])
-        self.run_it("--render", run_id)
-        self.assertEqual([c for c in self.calls if c[0] == "film"], [("film", "run", "7")])
-
-    def test_a_dry_run_leaves_the_script_to_render(self):
-        run_id = self.written()
-        self.made = (0, {"dry_run": True})
-        self.assertEqual(self.run_it("--render", run_id)[0], 0)
-        self.assertEqual(mv.load(run_id)["status"], "written")
+    def test_the_film_passes_the_guards_own_screen_and_draws_nobody_real(self):
+        film = mv.film_of(ANSWER, "16:9")
+        self.assertEqual((film["figures"], guard_film.screen(film, STORY)), ([], []))
 
 
 if __name__ == "__main__":
