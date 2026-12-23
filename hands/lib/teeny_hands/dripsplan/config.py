@@ -31,7 +31,7 @@ _SLUG = re.compile(
     r"(?=[^/]{1,39}/)[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?"
     r"/(?!\.{1,2}\Z)(?![^\n]*\.git\Z)[A-Za-z0-9._-]{1,100}\Z")
 _ADDR = re.compile(r"^0x[0-9a-fA-F]{40}\Z")
-_INT = re.compile(r"^[+-]?\d+$")
+_INT = re.compile(r"^[+-]?[0-9]+\Z")
 
 
 class ConfigError(Exception):
@@ -46,7 +46,10 @@ def _scalar(raw):
     text = raw.strip()
     if len(text) >= 2 and text[0] == text[-1] and text[0] in "\"'":
         if text[0] == "'":
-            return text[1:-1].replace("''", "'")
+            inner = text[1:-1]
+            if "'" in inner.replace("''", ""):
+                raise ConfigError([f"bad single-quoted scalar: {text!r}"])
+            return inner.replace("''", "'")
         try:
             decoded = json.loads(text)
         except ValueError:
@@ -228,8 +231,11 @@ def read_text(text, source="<config>"):
             out[key] = value
         return out
 
+    def no_constants(token):
+        raise ConfigError([f"{source}: invalid JSON constant {token!r}"])
+
     try:
-        doc = json.loads(text, object_pairs_hook=no_repeats)
+        doc = json.loads(text, object_pairs_hook=no_repeats, parse_constant=no_constants)
     except RecursionError:
         raise ConfigError([f"{source}: nested too deeply"]) from None
     except ValueError:
