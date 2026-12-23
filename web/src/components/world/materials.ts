@@ -130,7 +130,15 @@ export function awaken<M extends THREE.MeshStandardMaterial>(material: M, shared
       )
     }
   }
-  material.customProgramCacheKey = () => `${prevKey.call(material)}:awaken-${scatter}-${glowing}`
+  material.customProgramCacheKey = () => {
+    const current = material.onBeforeCompile
+    material.onBeforeCompile = prevCompile
+    try {
+      return `${prevKey.call(material)}:awaken-${scatter}-${glowing}`
+    } finally {
+      material.onBeforeCompile = current
+    }
+  }
   return material
 }
 

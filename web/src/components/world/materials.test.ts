@@ -55,4 +55,25 @@ describe('awaken', () => {
     expect(mat.customProgramCacheKey()).toContain('custom-base')
     expect(mat.customProgramCacheKey()).toContain('awaken-true-true')
   })
+
+  it('produces distinct cache keys for distinct pre-existing onBeforeCompile hooks when keeping Three default customProgramCacheKey', () => {
+    const shared = makeShared()
+    const matA = new THREE.MeshStandardMaterial()
+    matA.onBeforeCompile = (shader) => {
+      shader.uniforms.uVariantA = { value: 1 }
+    }
+    const matB = new THREE.MeshStandardMaterial()
+    matB.onBeforeCompile = (shader) => {
+      shader.uniforms.uVariantB = { value: 2 }
+    }
+
+    awaken(matA, shared, false, false)
+    awaken(matB, shared, false, false)
+
+    const keyA = matA.customProgramCacheKey()
+    const keyB = matB.customProgramCacheKey()
+    expect(keyA).not.toBe(keyB)
+    expect(keyA).toContain('uVariantA')
+    expect(keyB).toContain('uVariantB')
+  })
 })
