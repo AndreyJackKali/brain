@@ -62,7 +62,10 @@ _IPV6 = re.compile(_IPV6_BODY)
 #: An IPv6 literal with an RFC 6874 zone identifier (e.g. fe80::1%eth0):
 #: scrub eats the bare address first and leaves "%eth0" behind, so take the
 #: zoned literal out before scrub runs (leaving URL brackets untouched).
-_IPV6_ZONED = re.compile(r"(?<!://\[)" + _IPV6_BODY + r"%[0-9A-Za-z_-]+(?:\.[0-9A-Za-z_-]+)*")
+_IPV6_EMBEDDED_BODY = (r"(?:(?:[0-9A-Fa-f]{1,4}:){6}"
+                       r"|\b(?:[0-9A-Fa-f]{1,4}:)*[0-9A-Fa-f]{1,4}::(?:[0-9A-Fa-f]{1,4}:)*"
+                       r"|(?<![0-9A-Za-z_])::(?:[0-9A-Fa-f]{1,4}:)*)(?:\d{1,3}\.){3}\d{1,3}")
+_IPV6_ZONED = re.compile(r"(?<!://\[)(?:" + _IPV6_EMBEDDED_BODY + r"|" + _IPV6_BODY + r")%[0-9A-Za-z_-]+(?:\.[0-9A-Za-z_-]+)*")
 #: An IPv6 literal with an embedded dotted quad (RFC 4291 section 2.2):
 #: six hex groups then a dotted quad. scrub eats the quad first, so _IPV6
 #: never sees the whole address and the six groups leak; take it out
