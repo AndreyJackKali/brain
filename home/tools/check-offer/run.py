@@ -36,25 +36,28 @@ def _visible_lines(page):
     is an example, not a section of the page.
 
     Fence rules follow CommonMark 0.31.2 section 4.5: an opening fence is
-    a run of at least three backticks or tildes, and a backtick fence's
-    info string must not contain a backtick, so an inline-code line like
-    ```example``` never opens a block. A block closes only on a line of
-    the same fence character, at least as long as the opening run, with
-    nothing after it.
+    indented 0-3 spaces with a run of at least three backticks or tildes,
+    and a backtick fence's info string must not contain a backtick, so an
+    inline-code line like ```example``` never opens a block. A block closes
+    only on a line indented 0-3 spaces of the same fence character, at least
+    as long as the opening run, with only optional spaces or tabs after it.
     """
     lines = []
     fence_char = None
     fence_len = 0
-    for line in page.splitlines():
-        stripped = line.strip()
+    for idx, line in enumerate(page.splitlines()):
+        if idx == 0:
+            line = line.removeprefix("\ufeff")
+        lead = len(line) - len(line.lstrip(" "))
+        candidate = line[lead:].rstrip(" \t") if lead <= 3 else ""
         if fence_char is None:
-            if stripped and stripped[0] in "`~":
-                run = len(stripped) - len(stripped.lstrip(stripped[0]))
-                if run >= 3 and not (stripped[0] == "`" and "`" in stripped[run:]):
-                    fence_char, fence_len = stripped[0], run
+            if candidate and candidate[0] in "`~":
+                run = len(candidate) - len(candidate.lstrip(candidate[0]))
+                if run >= 3 and not (candidate[0] == "`" and "`" in candidate[run:]):
+                    fence_char, fence_len = candidate[0], run
                     continue
             lines.append(line)
-        elif stripped and set(stripped) == {fence_char} and len(stripped) >= fence_len:
+        elif candidate and set(candidate) == {fence_char} and len(candidate) >= fence_len:
             fence_char = None
             fence_len = 0
     return lines
@@ -65,7 +68,7 @@ def check_offer(page_path, readme_path):
     missing = []
     try:
         page = Path(page_path).read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as e:
+    except (OSError, UnicodeDecodeError, ValueError) as e:
         return False, [f"cannot read offer page {page_path}: {e}"]
     lines = _visible_lines(page)
     headings = {line.strip() for line in lines}
@@ -79,7 +82,7 @@ def check_offer(page_path, readme_path):
             missing.append(f"offer page is missing {section!r}")
     try:
         readme = Path(readme_path).read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as e:
+    except (OSError, UnicodeDecodeError, ValueError) as e:
         return False, missing + [f"cannot read README {readme_path}: {e}"]
     if "docs/offer.md" not in readme:
         missing.append("README does not link to docs/offer.md")
