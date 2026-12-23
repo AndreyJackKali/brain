@@ -180,12 +180,23 @@ def solve(a: list[list[float]], b: list[float]) -> list[float]:
     if not active:
         return [0.0] * n
     k = len(active)
-    m = [[a[i][j] for j in active] + [b[i]] for i in active]
-    scale = max(abs(a[r][c]) for r in active for c in active)
+    # Normalize active rows and columns before Gaussian elimination so disparate
+    # token magnitudes do not mask independent pivots while rank-deficient
+    # rounding residue is still caught cleanly.
+    if all(a[idx][idx] > 0 for idx in active):
+        row_scale = [math.sqrt(a[idx][idx]) for idx in active]
+        col_scale = row_scale
+    else:
+        col_scale = [max(abs(a[r][c]) for r in active) or 1.0 for c in active]
+        row_scale = [max(abs(a[r][c]) / col_scale[j] for j, c in enumerate(active)) or 1.0 for r in active]
+    m = [
+        [a[r][c] / (row_scale[i] * col_scale[j]) for j, c in enumerate(active)] + [b[r] / row_scale[i]]
+        for i, r in enumerate(active)
+    ]
     for i in range(k):
         piv = max(range(i, k), key=lambda r: abs(m[r][i]))
         m[i], m[piv] = m[piv], m[i]
-        if abs(m[i][i]) <= 1e-12 * scale:
+        if abs(m[i][i]) <= 1e-12:
             return [0.0] * n  # rank-deficient active columns
         for r in range(k):
             if r != i:
@@ -193,7 +204,7 @@ def solve(a: list[list[float]], b: list[float]) -> list[float]:
                 m[r] = [x - f * y for x, y in zip(m[r], m[i])]
     out = [0.0] * n
     for idx, orig in enumerate(active):
-        out[orig] = m[idx][k] / m[idx][idx]
+        out[orig] = (m[idx][k] / m[idx][idx]) / col_scale[idx]
     return out
 
 

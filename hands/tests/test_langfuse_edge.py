@@ -65,6 +65,19 @@ class LangfuseEdgeTest(unittest.TestCase):
         b = [sum(r[i] * r[3] for r in rs) for i in range(3)]
         self.assertEqual(lf.solve(a, b), [0.0, 0.0, 0.0])
 
+    def test_solve_preserves_independent_columns_with_disparate_magnitudes(self):
+        # Uncached tokens ~1e6 alongside output tokens = 1 must still solve accurately.
+        rs = [
+            (1000000.0, 0.0, 1.0, 1000000.0 * 3e-6 + 1.0 * 15e-6),
+            (500000.0, 0.0, 1.0, 500000.0 * 3e-6 + 1.0 * 15e-6),
+        ]
+        a = [[sum(r[i] * r[j] for r in rs) for j in range(3)] for i in range(3)]
+        b = [sum(r[i] * r[3] for r in rs) for i in range(3)]
+        p = lf.solve(a, b)
+        self.assertAlmostEqual(p[0], 3e-6, places=10)
+        self.assertEqual(p[1], 0.0)
+        self.assertAlmostEqual(p[2], 15e-6, places=8)
+
     def test_cmd_prices_handles_blank_lines_and_clickhouse_nulls(self):
         tsv = "\nmodel-a\t1000\t\\N\t500\t0.0105\nmodel-a\t2000\t0\t200\t0.009\n"
         out = io.StringIO()
