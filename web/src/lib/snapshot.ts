@@ -25,7 +25,9 @@ function validReceipts(v: unknown): boolean {
   if (!isObject(v)) return false
   if (v.source !== 'live' && v.source !== 'unavailable') return false
   if (!Array.isArray(v.latest) || !Array.isArray(v.tally)) return false
-  if (v.head !== undefined && (typeof v.head !== 'number' || !Number.isSafeInteger(v.head) || v.head < 0)) {
+  if (v.source === 'live') {
+    if (typeof v.head !== 'number' || !Number.isSafeInteger(v.head) || v.head < 0) return false
+  } else if (v.head !== undefined) {
     return false
   }
   return true
@@ -34,8 +36,10 @@ function validReceipts(v: unknown): boolean {
 function validStats(v: unknown): boolean {
   if (!isObject(v)) return false
   if (v.source !== 'live' && v.source !== 'missing' && v.source !== 'unavailable') return false
-  if (v.stats !== undefined && !Array.isArray(v.stats)) return false
-  if (v.date !== undefined && (typeof v.date !== 'string' || Number.isNaN(Date.parse(v.date)))) return false
+  if (v.source === 'live') {
+    if (!Array.isArray(v.stats)) return false
+    if (typeof v.date !== 'string' || Number.isNaN(Date.parse(v.date))) return false
+  }
   return true
 }
 
