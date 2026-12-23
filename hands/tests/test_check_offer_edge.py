@@ -58,11 +58,13 @@ class CheckOfferEdgeTest(unittest.TestCase):
     def test_indented_code_block_heading_is_not_counted_as_section(self) -> None:
         page = self.dir / "offer.md"
         readme = self.dir / "README.md"
-        page.write_text(VALID_PAGE.replace("## Price", "    ## Price"), encoding="utf-8")
-        readme.write_text("See [offer](docs/offer.md).\n", encoding="utf-8")
-        ok, missing = self.co.check_offer(page, readme)
-        self.assertFalse(ok)
-        self.assertTrue(any("## Price" in m for m in missing))
+        for indented in ("    ## Price", "\t## Price", " \t## Price"):
+            page.write_text(VALID_PAGE.replace("## Price", indented), encoding="utf-8")
+            readme.write_text("See [offer](docs/offer.md).\n", encoding="utf-8")
+            ok, missing = self.co.check_offer(page, readme)
+            self.assertFalse(ok, msg=repr(indented))
+            self.assertTrue(any("## Price" in m for m in missing), msg=repr(indented))
+
 
     def test_missing_flag_value_reports_requires_a_value(self) -> None:
         out, err = io.StringIO(), io.StringIO()
