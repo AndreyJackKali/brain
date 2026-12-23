@@ -48,10 +48,15 @@ export function pickHat(purse: Purse, id: HatId): Purse {
 /** Reads a purse back from storage, dropping anything that isn't one. */
 export function readPurse(raw: string | null): Purse {
   try {
-    const p = JSON.parse(raw ?? '') as Partial<Purse>
+    const text = (raw ?? '').startsWith('\uFEFF') ? (raw ?? '').slice(1) : (raw ?? '')
+    const parsed: unknown = JSON.parse(text)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return EMPTY_PURSE
+    const p = parsed as Partial<Purse>
     const known = (id: unknown): id is HatId => HATS.some((h) => h.id === id)
     const owned = Array.isArray(p.owned) ? [...new Set(p.owned.filter(known))] : []
-    const sparks = typeof p.sparks === 'number' && Number.isFinite(p.sparks) ? Math.max(0, Math.floor(p.sparks)) : 0
+    const sparks = typeof p.sparks === 'number' && Number.isFinite(p.sparks)
+      ? Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.floor(p.sparks)))
+      : 0
     return { sparks, owned, wearing: known(p.wearing) && owned.includes(p.wearing) ? p.wearing : null }
   } catch {
     return EMPTY_PURSE
@@ -77,12 +82,25 @@ export const JAM_LENGTHS = [3, 4, 5]
 
 export interface Jam { tune: number[]; round: number; at: number }
 
+function pickIndex(random: () => number, count: number): number {
+  const r = random()
+  if (!Number.isFinite(r) || r <= 0) return 0
+  if (r >= 1) return count - 1
+  return Math.floor(r * count)
+}
+
 export function newJam(random: () => number): Jam {
   const tune: number[] = []
-  while (tune.length < JAM_LENGTHS[JAM_LENGTHS.length - 1]) {
-    const next = Math.floor(random() * PADS.length) % PADS.length
-    // Never the same pad twice running: you can't step on to where you are.
-    if (next !== tune[tune.length - 1]) tune.push(next)
+  const target = JAM_LENGTHS[JAM_LENGTHS.length - 1]
+  while (tune.length < target) {
+    if (tune.length === 0) {
+      tune.push(pickIndex(random, PADS.length))
+    } else {
+      // Pick uniformly among the PADS.length - 1 pads other than the previous one.
+      const prev = tune[tune.length - 1]
+      const choice = pickIndex(random, PADS.length - 1)
+      tune.push(choice >= prev ? choice + 1 : choice)
+    }
   }
   return { tune, round: 0, at: 0 }
 }
@@ -111,7 +129,7 @@ export const DROPS: { to: PlatformId; x: number; z: number }[] =
 /** The next address: never the last one again. */
 export function nextDrop(last: PlatformId | null, random: () => number) {
   const open = DROPS.filter((d) => d.to !== last)
-  return open[Math.floor(random() * open.length) % open.length]
+  return open[pickIndex(random, open.length)]
 }
 
 // --- GROW
@@ -143,6 +161,7 @@ export interface Ball { x: number; z: number; vx: number; vz: number }
 
 /** Rolls the ball: it slows, and comes back off the edges. True when it is over the line between the posts. */
 export function roll(b: Ball, dt: number): boolean {
+  if (!Number.isFinite(dt) || dt <= 0) return false
   b.x += b.vx * dt
   b.z += b.vz * dt
   const drag = Math.exp(-0.85 * dt)
@@ -168,14 +187,16 @@ export function stranded(b: Ball): boolean {
 export function kick(b: Ball, x: number, z: number, reach: number, power: number): boolean {
   const dx = b.x - x
   const dz = b.z - z
-  const d = Math.hypot(dx, dz) || 0.001
-  if (d > reach + BALL_RADIUS) return false
-  b.x = x + (dx / d) * (reach + BALL_RADIUS)
-  b.z = z + (dz / d) * (reach + BALL_RADIUS)
-  const along = (b.vx * dx + b.vz * dz) / d
+  const dist = Math.hypot(dx, dz)
+  if (dist > reach + BALL_RADIUS) return false
+  const nx = dist > 0 ? dx / dist : 1
+  const nz = dist > 0 ? dz / dist : 0
+  b.x = x + nx * (reach + BALL_RADIUS)
+  b.z = z + nz * (reach + BALL_RADIUS)
+  const along = b.vx * nx + b.vz * nz
   const push = Math.max(0, power - along)
-  b.vx += (dx / d) * push
-  b.vz += (dz / d) * push
+  b.vx += nx * push
+  b.vz += nz * push
   return true
 }
 
