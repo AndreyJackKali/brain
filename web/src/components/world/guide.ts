@@ -8,12 +8,14 @@ import { seeded, type Fonts } from './textures'
 export function createGuide({ scene, fonts, open }: { scene: THREE.Scene; fonts: Fonts; open(id: TopicId): void }) {
   const canvas = document.createElement('canvas')
   canvas.width = canvas.height = 192
-  const g = canvas.getContext('2d')!
-  g.font = `700 178px ${fonts.display}`
-  g.textAlign = 'center'
-  g.textBaseline = 'middle'
-  g.fillStyle = '#fff'
-  g.fillText('?', 96, 104)
+  const g = canvas.getContext('2d')
+  if (g) {
+    g.font = `700 178px ${fonts.display}`
+    g.textAlign = 'center'
+    g.textBaseline = 'middle'
+    g.fillStyle = '#fff'
+    g.fillText('?', 96, 104)
+  }
   const map = new THREE.CanvasTexture(canvas)
   const shape = new THREE.PlaneGeometry(1.05, 1.05)
   const random = seeded(12)
@@ -25,20 +27,25 @@ export function createGuide({ scene, fonts, open }: { scene: THREE.Scene; fonts:
     scene.add(mark)
     return { t, mark, material, y: p.y + 1.95, at: random() * 6 }
   })
+  const valid = new Set<TopicId>(TOPICS.map((t) => t.id))
   let seen: TopicId[] = []
   const paint = () => marks.forEach((m) => m.material.color.set('#ffd23d').multiplyScalar(seen.includes(m.t.id) ? 0.4 : 1.9))
   paint()
   return {
     see(id: TopicId) {
-      if (!seen.includes(id)) seen = [...seen, id]
+      if (valid.has(id) && !seen.includes(id)) seen = [...seen, id]
       paint()
-      return seen
+      return [...seen]
     },
-    load(ids: TopicId[]) { seen = ids; paint() },
+    load(ids: TopicId[]) {
+      seen = [...new Set(ids.filter((id) => valid.has(id)))]
+      paint()
+    },
     spots: (): Spot[] => marks.map(({ t, mark }) => ({
       x: mark.position.x, z: mark.position.z, reach: 1.9, prompt: `read about ${t.name}`, act: () => open(t.id),
     })),
     tick(clock: number, face: number) {
+      if (!Number.isFinite(clock) || !Number.isFinite(face)) return
       marks.forEach((m) => {
         m.mark.position.y = m.y + Math.sin(clock * 1.5 + m.at) * 0.07
         // It keeps its face to you, more or less.
