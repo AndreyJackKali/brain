@@ -190,6 +190,16 @@ class ChartTest(unittest.TestCase):
             render.render([(int(T0 * 1000), 0.0, 1.0, 0.0, 1.0)], path)
         self.assertFalse(path.exists())
 
+    def test_render_refuses_negative_prices_and_overflowing_span(self) -> None:
+        for bad in (
+            [(int(T0 * 1000), -1.0, -0.5, -2.0, -1.5)],
+            [(int(T0 * 1000), 1e308, 1e308, -1e308, 1e308)],
+        ):
+            path = render.path_for("tiny", 7)
+            with self.assertRaises(hand.Refused):
+                render.render(bad, path)
+            self.assertFalse(path.exists())
+
     def test_path_for_is_unique_per_read_even_within_one_second(self) -> None:
         paths = {render.path_for("tiny", 7) for _ in range(20)}
         self.assertEqual(len(paths), 20)
