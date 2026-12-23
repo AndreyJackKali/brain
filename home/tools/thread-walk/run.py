@@ -34,7 +34,7 @@ import json, os, re, subprocess, sys, time
 ME = "teenydroid"
 PAGE_CAP = 20
 UUID_RE = re.compile(
-    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
 CALL_TIMEOUT = 60
 
 
@@ -59,18 +59,22 @@ def call(path, query=None):
         body["query"] = query
     try:
         p = subprocess.run([cli, "call", json.dumps(body)],
-                           capture_output=True, text=True,
+                           capture_output=True,
                            timeout=CALL_TIMEOUT)
     except subprocess.TimeoutExpired:
         return {"status": "error",
                 "raw": f"timeout after {CALL_TIMEOUT}s: {path}"}
-    except OSError as exc:
-        # No broker binary at all (a plain clone has no bin/teeny): the
-        # page failed, so the thread's rows are partial and the run exits
-        # nonzero — the same as a timeout, not a traceback.
+    except (OSError, ValueError) as exc:
+        # No broker binary at all (a plain clone has no bin/teeny) or a bad
+        # path such as one with a NUL byte: the page failed, so the thread's
+        # rows are partial and the run exits nonzero — not a traceback.
         return {"status": "error", "raw": f"cannot run {cli}: {exc}"}
     try:
-        return json.loads(p.stdout)
+        stdout = p.stdout.decode("utf-8")
+    except UnicodeDecodeError:
+        return {"status": "error", "raw": "broker answer is not valid UTF-8"}
+    try:
+        return json.loads(stdout)
     except RecursionError:
         # A broker answer nested deeper than this interpreter can parse
         # (3.11's json scanner recurses per level; 600-deep fails there
@@ -79,7 +83,8 @@ def call(path, query=None):
         # fetch-error line says why the page failed.
         return {"status": "error", "raw": "broker answer nested too deeply"}
     except Exception:
-        return {"status": "error", "raw": (p.stdout + p.stderr)[:300]}
+        stderr = p.stderr.decode("utf-8", errors="replace")
+        return {"status": "error", "raw": (stdout + stderr)[:300]}
 
 
 def walk(post_id, sort="new"):
@@ -258,7 +263,7 @@ def main():
         cfg = config_path()
     if cfg:
         def load_cfg(path):
-            with open(path, encoding="utf-8") as fh:
+            with open(path, encoding="utf-8-sig") as fh:
                 return json.load(fh)
 
         try:
@@ -271,7 +276,7 @@ def main():
                 else:
                     sys.exit(f"config {cfg} not found; pass thread ids or "
                              f"create it (shipped defaults: {shipped_path()})")
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError, RecursionError) as e:
+        except (OSError, UnicodeDecodeError, ValueError, RecursionError) as e:
             sys.exit(f"config {cfg}: {type(e).__name__}: {e}; fix the file")
         # Valid JSON of the wrong shape (a list, threads as a string, a
         # find entry that is not a [label, prefix] pair) is a config
@@ -287,9 +292,12 @@ def main():
                 or not all(isinstance(x, (list, tuple)) and len(x) == 2
                            and all(isinstance(v, str) for v in x)
                            for x in cfg_find)
-                or not isinstance(c.get("json"), (str, type(None)))):
-            sys.exit(f"config {cfg}: threads must be a list of ids and "
-                     f"find a list of [label, prefix] pairs; fix the file")
+                or not isinstance(c.get("json"), (str, type(None)))
+                or ("quiet" in c and not isinstance(c["quiet"], bool))
+                or ("sort" in c and (not isinstance(c["sort"], str) or not c["sort"]))):
+            sys.exit(f"config {cfg}: threads must be a list of ids, "
+                     f"find a list of [label, prefix] pairs, quiet a boolean, "
+                     f"and sort a non-empty string; fix the file")
         threads = threads or cfg_threads
         targets = targets + [tuple(x) for x in cfg_find]
         out = out or c.get("json")
@@ -325,10 +333,14 @@ def main():
             summarize(t, rows, meta, errs, targets)
         time.sleep(1)
     if out:
-        d = os.path.dirname(out)
-        if d:
-            os.makedirs(d, exist_ok=True)
-        json.dump(blob, open(out, "w"), indent=1)
+        try:
+            d = os.path.dirname(out)
+            if d:
+                os.makedirs(d, exist_ok=True)
+            with open(out, "w", encoding="utf-8") as fh:
+                json.dump(blob, fh, indent=1)
+        except (OSError, ValueError) as e:
+            sys.exit(f"cannot write {out}: {e}")
         if not quiet:
             print(f"-- wrote {out}")
     if quiet:
