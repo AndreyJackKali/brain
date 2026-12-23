@@ -42,6 +42,40 @@ class ThreadWalkFlagsTest(unittest.TestCase):
         self.assertNotIn("Traceback", proc.stderr)
         self.assertIn("not found", proc.stderr)
 
+    def test_an_unreadable_non_utf8_or_deeply_nested_config_is_a_clean_error(self):
+        # A config path that is a directory, contains invalid UTF-8 bytes, or
+        # is nested deeper than json.load can parse used to crash with a raw
+        # OSError / UnicodeDecodeError / RecursionError traceback.
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = self.run_tool("--config", tmp)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertNotIn("Traceback", proc.stderr)
+            self.assertIn("config", proc.stderr)
+            for name, raw in (("bad_utf8.json", b"\xff\xfe not utf-8"),
+                              ("deep.json", b"[" * 20000 + b"]" * 20000)):
+                cfg = Path(tmp) / name
+                cfg.write_bytes(raw)
+                proc = self.run_tool("--config", str(cfg))
+                self.assertNotEqual(proc.returncode, 0, name)
+                self.assertNotIn("Traceback", proc.stderr, name)
+                self.assertIn("config", proc.stderr, name)
+            # Also exercise the shipped_path() fallback when work config is missing
+            # and the shipped config.json beside the tool is broken UTF-8.
+            tool_copy = Path(tmp) / "tool" / "run.py"
+            tool_copy.parent.mkdir()
+            tool_copy.write_text(TOOL.read_text(encoding="utf-8"), encoding="utf-8")
+            (tool_copy.parent / "config.json").write_bytes(b"\xff\xfe not utf-8")
+            cli = Path(tmp) / "box" / "bin" / "teeny"
+            cli.parent.mkdir(parents=True)
+            proc = subprocess.run(
+                [sys.executable, "-I", str(tool_copy)],
+                capture_output=True, text=True, timeout=60,
+                env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "TEENY_CLI": str(cli)},
+            )
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertNotIn("Traceback", proc.stderr)
+            self.assertIn("config", proc.stderr)
+
     def test_a_config_of_the_wrong_shape_is_a_clean_error(self):
         # Valid JSON that is not the config object the tool reads (or
         # whose threads/find are not the lists it walks) used to crash
