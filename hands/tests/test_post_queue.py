@@ -487,6 +487,26 @@ class PostQueueTest(unittest.TestCase):
         self.assertIn("cannot read", err.getvalue())
         self.assertNotIn("Traceback", err.getvalue())
 
+    def test_calendar_edge_now_does_not_crash_next_or_refused(self):
+        # At the top of Python's calendar (9999-12-31), adding 24h in
+        # next_score or 6h / 1d for gap/cap retries used to raise an
+        # unhandled OverflowError instead of scoring cleanly or refusing.
+        edge = "9999-12-31T20:00:00Z"
+        expiring = self.add("notes/edge-expiring.md", expiry="9999-12-31T23:00:00Z", now="9999-12-31T10:00:00Z")
+        later = self.add("notes/edge-no-expiry.md", now="9999-12-31T09:00:00Z")
+        code, data = self.run_tool("next", "--now", edge)
+        self.assertEqual(code, 0)
+        self.assertEqual(data["entry"]["id"], expiring["id"])
+        before = Path(self.queue).read_text(encoding="utf-8")
+        for reason in ("cap", "gap"):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                code, data = self.run_tool("refused", later["id"], "--reason", reason, "--now", edge)
+            self.assertEqual(code, 1, reason)
+            self.assertIsNone(data)
+            self.assertNotIn("Traceback", err.getvalue())
+            self.assertEqual(Path(self.queue).read_text(encoding="utf-8"), before)
+
     def test_the_mind_prompt_names_a_command_its_shell_can_run(self):
         # The mind's home has bin/teeny only, not bin/box: it runs a tool from
         # its copy of the repo, as the voice-data-gate skill does.

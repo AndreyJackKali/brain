@@ -151,5 +151,43 @@ class CheckOfferTest(unittest.TestCase):
         self.assertNotRegex(page, r"(?i)within \d+ (hour|day|week)")
 
 
+
+    def test_four_space_indented_fences_do_not_open_or_close_code_blocks(self):
+        # CommonMark 0.31.2 section 4.5 allows only 0-3 spaces before a fence;
+        # a 4-space indented code block containing ``` must neither swallow
+        # later headings nor close a real fenced example early.
+        with tempfile.TemporaryDirectory() as tmp:
+            page, readme = self._copy_page(tmp, "## Price")
+            page.write_text(page.read_text(encoding="utf-8").replace(
+                "REMOVED", "    ```\n## Price\n"), encoding="utf-8")
+            ok, missing = check_offer.check_offer(page, readme)
+            self.assertTrue(ok, missing)
+        with tempfile.TemporaryDirectory() as tmp:
+            page, readme = self._copy_page(tmp, "## Price")
+            page.write_text(page.read_text(encoding="utf-8").replace(
+                "REMOVED", "```\n    ```\n## Price\n```\n"), encoding="utf-8")
+            ok, missing = check_offer.check_offer(page, readme)
+            self.assertFalse(ok)
+            self.assertTrue(any("Price" in m for m in missing), missing)
+
+    def test_bom_on_line_one_and_nul_byte_paths_do_not_break_or_crash(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            page = Path(tmp) / "offer.md"
+            readme = Path(tmp) / "README.md"
+            shutil.copy(REPO / "README.md", readme)
+            text = (REPO / "docs" / "offer.md").read_text(encoding="utf-8")
+            # Move ## Price to line 1 with a leading UTF-8 BOM.
+            reordered = "\ufeff## Price\n" + text.replace("## Price", "")
+            page.write_text(reordered, encoding="utf-8")
+            ok, missing = check_offer.check_offer(page, readme)
+            self.assertTrue(ok, missing)
+            ok_nul, missing_nul = check_offer.check_offer("bad\x00page.md", readme)
+            self.assertFalse(ok_nul)
+            self.assertTrue(any("cannot read offer page" in m for m in missing_nul), missing_nul)
+            ok_nul_r, missing_nul_r = check_offer.check_offer(page, "bad\x00readme.md")
+            self.assertFalse(ok_nul_r)
+            self.assertTrue(any("cannot read README" in m for m in missing_nul_r), missing_nul_r)
+
+
 if __name__ == "__main__":
     unittest.main()

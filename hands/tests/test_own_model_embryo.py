@@ -277,5 +277,17 @@ class Scripts(unittest.TestCase):
         self.assertAlmostEqual(clean.lr_at(100, 100, 1e-4), 1e-5)
 
 
+
+    def test_lr_at_handles_zero_warmup_and_negative_step_without_crashing(self):
+        self.assertAlmostEqual(clean.lr_at(0, 100, 1e-4, warmup=0), 1e-4)
+        self.assertAlmostEqual(clean.lr_at(100, 100, 1e-4, warmup=0), 1e-5)
+        self.assertEqual(clean.lr_at(-5, 100, 1e-4, warmup=30), 0.0)
+        self.assertAlmostEqual(clean.lr_at(0, 100, 1e-4, warmup=-10), 1e-4)
+
+    def test_sentences_returns_empty_when_n_is_not_positive(self):
+        self.assertEqual(clean.sentences("one. two. three.", 0), "")
+        self.assertEqual(clean.sentences("one. two. three.", -1), "")
+
+
 if __name__ == "__main__":
     unittest.main()

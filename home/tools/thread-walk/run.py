@@ -257,17 +257,22 @@ def main():
     if cfg is None and not threads:
         cfg = config_path()
     if cfg:
+        def load_cfg(path):
+            with open(path, encoding="utf-8") as fh:
+                return json.load(fh)
+
         try:
-            c = json.load(open(cfg))
-        except FileNotFoundError:
-            if cfg == config_path() and os.path.isfile(shipped_path()):
-                cfg = shipped_path()
-                c = json.load(open(cfg))
-            else:
-                sys.exit(f"config {cfg} not found; pass thread ids or "
-                         f"create it (shipped defaults: {shipped_path()})")
-        except json.JSONDecodeError as e:
-            sys.exit(f"config {cfg}: JSONDecodeError: {e}; fix the file")
+            try:
+                c = load_cfg(cfg)
+            except FileNotFoundError:
+                if cfg == config_path() and os.path.isfile(shipped_path()):
+                    cfg = shipped_path()
+                    c = load_cfg(cfg)
+                else:
+                    sys.exit(f"config {cfg} not found; pass thread ids or "
+                             f"create it (shipped defaults: {shipped_path()})")
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError, RecursionError) as e:
+            sys.exit(f"config {cfg}: {type(e).__name__}: {e}; fix the file")
         # Valid JSON of the wrong shape (a list, threads as a string, a
         # find entry that is not a [label, prefix] pair) is a config
         # error to say plainly, not an AttributeError/TypeError traceback

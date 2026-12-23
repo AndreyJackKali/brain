@@ -77,7 +77,10 @@ def load_state(path):
             raise ValueError("state is not an object")
         if not isinstance(value.get("hash"), str) or parse_time(value.get("next_at")) is None:
             raise ValueError("incomplete state")
-        gap = dt.timedelta(seconds=value["gap_seconds"])
+        gap_seconds = value["gap_seconds"]
+        if isinstance(gap_seconds, bool) or not isinstance(gap_seconds, (int, float)):
+            raise ValueError("bad gap")
+        gap = dt.timedelta(seconds=gap_seconds)
         if not dt.timedelta(0) < gap <= MAX_GAP:
             raise ValueError("bad gap")
         return value
@@ -170,12 +173,12 @@ def command_stats(directory, flags, at):
     append_log(directory, {"at": fmt_time(at), "name": "stats", "kind": "stats", "hours": hours})
     counts = {"checks_made": 0, "skipped": 0, "changed": 0, "unchanged": 0, "due_calls": 0}
     try:
-        lines = (directory / "log.jsonl").read_text(encoding="utf-8").splitlines()
+        lines = (directory / "log.jsonl").read_bytes().splitlines()
     except OSError:
         lines = []
-    for line in lines[-100000:]:
+    for raw_line in lines[-100000:]:
         try:
-            entry = json.loads(line)
+            entry = json.loads(raw_line.decode("utf-8"))
             timestamp = parse_time(entry["at"])
             if timestamp is None or timestamp < since or timestamp > at:
                 continue

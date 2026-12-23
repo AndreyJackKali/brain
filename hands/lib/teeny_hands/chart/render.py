@@ -96,9 +96,30 @@ def path_for(coin: str, days: int) -> Path:
     quotes can be attached. One file per read (suffix = hand.now() plus a random token, so same-second and pinned-clock reads still differ): a later
     read never overwrites a chart an earlier caller still holds.
     """
+    if not isinstance(coin, str) or not coin or not all(ch.isascii() and (ch.isalnum() or ch in "-_") for ch in coin):
+        raise hand.Refused("chart: coin must be a bare name (ASCII letters, digits, - and _)")
+    if isinstance(days, bool) or not isinstance(days, int) or days <= 0:
+        raise hand.Refused("chart: days must be a positive whole number")
     directory = hand.state_dir() / "media" / "chart"
     directory.mkdir(parents=True, exist_ok=True)
-    return directory / f"{coin}-{int(days)}d-{int(hand.now())}-{uuid.uuid4().hex}.png"
+    return directory / f"{coin}-{days}d-{int(hand.now())}-{uuid.uuid4().hex}.png"
+
+
+def _parse_candle(row: Any) -> tuple[Any, float, float, float, float]:
+    if not isinstance(row, (list, tuple)) or len(row) != 5:
+        raise hand.Refused("chart: bad candle range")
+    ts, *raw_ohlc = row
+    if not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in raw_ohlc):
+        raise hand.Refused("chart: bad candle range")
+    try:
+        o, h, l, c = (float(v) for v in raw_ohlc)
+    except OverflowError as exc:
+        raise hand.Refused("chart: bad candle range") from exc
+    if not all(math.isfinite(v) for v in (o, h, l, c)) or min(o, h, l, c) < 0 or not (
+        l <= h and l <= min(o, c) <= max(o, c) <= h
+    ):
+        raise hand.Refused("chart: bad candle range")
+    return ts, o, h, l, c
 
 
 def render(candles: list[tuple], path: Path) -> dict[str, Any]:
@@ -109,13 +130,9 @@ def render(candles: list[tuple], path: Path) -> dict[str, Any]:
     """
     if not candles:
         raise hand.Refused("chart: no candles to draw")
-    for _ts, o, h, l, c in candles:
-        if not all(math.isfinite(v) for v in (o, h, l, c)) or min(o, h, l, c) < 0 or not (
-            l <= h and l <= min(o, c) <= max(o, c) <= h
-        ):
-            raise hand.Refused("chart: bad candle range")
-    first_open = float(candles[0][1])
-    last_close = float(candles[-1][4])
+    parsed = [_parse_candle(row) for row in candles]
+    first_open = parsed[0][1]
+    last_close = parsed[-1][4]
     if not first_open:
         # A zero first open has no percent change to quote; 0.0 would read as flat.
         raise hand.Refused("chart: bad candle range")
@@ -148,22 +165,22 @@ def render(candles: list[tuple], path: Path) -> dict[str, Any]:
                     if bit == "1":
                         put(x + i * 6 + gx, y + gy, color)
 
-    highs = [c[2] for c in candles]
-    lows = [c[3] for c in candles]
+    highs = [c[2] for c in parsed]
+    lows = [c[3] for c in parsed]
     high, low = max(highs), min(lows)
     if not math.isfinite(high - low):
         raise hand.Refused("chart: bad candle range")
     span = (high - low) or 1.0
     plot_h = HEIGHT - MARGIN_T - MARGIN_B
     plot_w = WIDTH - MARGIN_L - MARGIN_R
-    n = len(candles)
+    n = len(parsed)
     slot = plot_w / n
     body_w = max(1, int(slot * 0.6))
 
     def y_of(price: float) -> int:
         return MARGIN_T + int((high - price) / span * plot_h)
 
-    for index, (_ts, o, h, l, c) in enumerate(candles):
+    for index, (_ts, o, h, l, c) in enumerate(parsed):
         color = UP if c >= o else DOWN
         x = MARGIN_L + int(slot * index + slot / 2)
         top = max(0, min(HEIGHT - 1, y_of(h)))
