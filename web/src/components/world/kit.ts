@@ -12,9 +12,11 @@ const TILE = 0.55
 export function boxUv(geometry: THREE.BufferGeometry, scale = TILE): THREE.BufferGeometry {
   const g = geometry.index ? geometry.toNonIndexed() : geometry
   const p = g.getAttribute('position')
+  if (!p) return g
+  if (!g.getAttribute('normal')) g.computeVertexNormals()
   const n = g.getAttribute('normal')
   const uv = new Float32Array(p.count * 2)
-  for (let i = 0; i < p.count; i += 3) {
+  for (let i = 0; i + 2 < p.count; i += 3) {
     const nx = Math.abs(n.getX(i) + n.getX(i + 1) + n.getX(i + 2))
     const ny = Math.abs(n.getY(i) + n.getY(i + 1) + n.getY(i + 2))
     const nz = Math.abs(n.getZ(i) + n.getZ(i + 1) + n.getZ(i + 2))
@@ -30,7 +32,8 @@ export function boxUv(geometry: THREE.BufferGeometry, scale = TILE): THREE.Buffe
 
 /** A box with its edges cut, 44 triangles: the shape almost everything here is made of. */
 export function chamfer(w: number, h: number, d: number, cut = 0.06): THREE.BufferGeometry {
-  const c = Math.min(cut, w * 0.3, h * 0.3, d * 0.3)
+  const safeCut = Number.isFinite(cut) ? Math.max(0, cut) : 0
+  const c = Math.max(0, Math.min(safeCut, w * 0.3, h * 0.3, d * 0.3))
   const points: THREE.Vector3[] = []
   for (const x of [-1, 1]) for (const y of [-1, 1]) for (const z of [-1, 1]) {
     const [hx, hy, hz] = [(x * w) / 2, (y * h) / 2, (z * d) / 2]
@@ -71,7 +74,9 @@ export class Batch {
   }
 
   geometry(material: MaterialName) {
-    return mergeGeometries(this.parts.get(material) ?? [])
+    const list = this.parts.get(material)
+    if (!list?.length) return new THREE.BufferGeometry()
+    return mergeGeometries(list)
   }
 
   build(materials: Materials): THREE.Group {
