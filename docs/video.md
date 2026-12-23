@@ -725,4 +725,6 @@ bin/musings_video_gen --show ID                          print one again
 Scripts are `state/musings_video/<id>.json`: the film and its story, and what
 made them (`musings`, `why`). When a script is right, `jq '{film, story}'` is
 what `hands/film make` (§12) takes; it draws in the house style and drops
-`style`. No job runs this.
+`style`, and it draws Teeny into every shot, because the guard and the renderer
+know a shot with no figure only as `subject: "teeny"`. Both have to learn a shot
+with nobody in it before one of these is rendered. No job runs this.

@@ -73,9 +73,9 @@ BEATS = (3, 5)
 NARRATION = (120, 650)
 BEAT_NARRATION = 190
 #: A date in a line: a year or a decade.
-YEAR = re.compile(r"\b(?:19|20|21)\d\d(?:s\b|\b)")
+YEAR = re.compile(r"\b(?:19|2\d)\d\ds?\b|\b\d0s\b")
 #: A line about us. "US" in capitals is a country.
-OURS = re.compile(r"\b(?:[Ii]|[Ii]m|[Mm]e|[Mm]y|[Mm]yself|[Ww]e|us|[Oo]urs?|[Oo]urselves|[Ll]et['\u2019]s)\b")
+OURS = re.compile(r"\b(?:(?i:i|im|me|my|myself|we|ours?|ourselves|let['\u2019]s|(?:is|are|be|was|were) mine)|us|Us)\b")
 #: How often the director is asked: once, then again with what was wrong.
 ASKS = 3
 #: How many of the last scripts the director is told not to repeat.
@@ -209,7 +209,7 @@ def news(given: list[str]) -> list[Json]:
     code, got = hand("trend", "top", "--limit", "30", "--leading", "0", "--slot", time.strftime("mvg-%Y-%m-%dT%H", time.gmtime()))
     if code:
         raise Stop(f"no news: {why(got)}")
-    before = {run["story"]["id"] for run in scripts()}
+    before = {i for run in scripts() for i in run.get("stories") or [run["story"]["id"]]}
     fresh = [{"id": f"digg:{s['id']}", "title": s["title"], "summary": s.get("summary") or "", "untrusted": True}
              for s in got.get("stories") or [] if s.get("id") and s.get("title") and s.get("topic") in BOARDS]
     fresh = [s for s in fresh if s["id"] not in before and not GRIM.search(f"{s['title']} {s['summary']}")]
@@ -326,7 +326,8 @@ def problems(answer: Json, musings: list[Json]) -> list[str]:
         total += len(words)
         if len(words) > BEAT_NARRATION:
             out.append(f"shot {n}'s narration is {len(words)} characters, over {BEAT_NARRATION}")
-        if words not in musings[text - 1]["text"]:
+        edges = (r"(?<!\w)" if words[0].isalnum() else "", r"(?!\w)" if words[-1].isalnum() else "")
+        if not re.search(edges[0] + re.escape(words) + edges[1], musings[text - 1]["text"]):
             out.append(f"shot {n}'s narration is not text {text}'s exact words: {words[:80]!r}")
         if words in told:
             out.append(f"shot {n} says what a shot before it said")
@@ -382,7 +383,8 @@ def direct(stories: list[Json], musings: list[Json], aspect: str, avoid: list[st
             seen = {**film, "beats": [{**one, "action": f"{one['action']} Style: {film['style']}"}, *film["beats"][1:]]}
             code, verdict = hand("guard", "film", body={"film": seen, "story": story}, timeout=600)
             if code == 0 and verdict.get("ok"):
-                return {"film": film, "story": story, "musings": said, "why": str(answer.get("why") or "")}
+                return {"film": film, "story": story, "stories": list(dict.fromkeys(m["story"] for m in used)),
+                        "musings": said, "why": str(answer.get("why") or "")}
             wrong = [why(verdict)]
         message = (f"{first}\n\nYour last answer:\n{json.dumps(answer, ensure_ascii=False)}\n\nIt cannot be made: "
                    f"{'; '.join(wrong)}. Fix that, or use other texts, and answer with the JSON object alone.")

@@ -101,6 +101,10 @@ class ScriptTest(Case):
             return " ".join(mv.problems({**ANSWER, "beats": beats}, TEXTS))
         self.assertEqual(told(*SHOTS), "")
         self.assertIn("shot 1 has a date in it, 2031", told((3, DATED), *SHOTS[:2]))
+        for when in ("in 2200 the machines sleep.", "it is the 90s again."):
+            self.assertIn("has a date in it", " ".join(mv.problems(
+                {**ANSWER, "beats": [{**ANSWER["beats"][0], "narration": when}, *ANSWER["beats"][1:]]}, [{"text": when}])))
+        self.assertIn("shot 2 is not", told(SHOTS[0], (1, "umans will march in a parade"), SHOTS[2]).replace("'s narration", ""))
         self.assertIn("shot 2 says what a shot before it said", told(SHOTS[0], SHOTS[0], SHOTS[2]))
         self.assertIn("shot 1's text is a text's number, 1 to 3", told((9, LATER), *SHOTS[:2]))
 
@@ -146,6 +150,14 @@ class ScriptTest(Case):
         self.assertIn(ANSWER["style"], guard_film.shape(self.checked)[0]["beats"][0]["action"])
         self.assertEqual(mv.scripts()[0]["film"]["beats"][0]["action"], ACTION)
 
+    def test_every_story_a_script_used_is_not_picked_again(self):
+        self.stories = [{"id": i, "title": f"Story {i}", "topic": "tech"} for i in ("a1", "b2")]
+        # In turn: SAID and LATER of each story. The last shot is the second story's.
+        self.answers = [{**ANSWER, "beats": [*ANSWER["beats"][:2], {**ANSWER["beats"][2], "text": 4}]}]
+        self.assertEqual(self.run_it("--takes", "1", "--news")[0], 0)
+        self.stories.append({"id": "c3", "title": "Story c3", "topic": "tech"})
+        self.assertEqual([s["id"] for s in mv.news([])], ["digg:c3"])
+
     def test_a_script_left_out_says_why(self):
         err = io.StringIO()
         made = iter([{"film": {}}, mv.Stop("b2 shows a coin")])
@@ -184,7 +196,7 @@ class ScriptTest(Case):
         def told(words):
             beats = [{**ANSWER["beats"][0], "narration": words}, *ANSWER["beats"][1:]]
             return " ".join(mv.problems({**ANSWER, "beats": beats}, [{"text": words}, {"text": LATER}]))
-        for words in ("i think ai is a disease.", "I'm the oracle.", "it is coming for us all.", "let\u2019s begin."):
+        for words in ("i think ai is a disease.", "I'm the oracle.", "it is coming for us all.", "WE are next.", "the railways will be mine.", "let\u2019s begin."):
             self.assertIn("first person", told(words), words)
         for words in ("the US lets ai run the mine.", "ai will create a new class of diseases."):
             self.assertNotIn("first person", told(words), words)
