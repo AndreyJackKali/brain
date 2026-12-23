@@ -106,19 +106,52 @@ export function grandTotal(totals: Totals): { calls: number; tokens: Tokens } {
   return { calls, tokens }
 }
 
+function isFiniteNumber(v: unknown): v is number {
+  return typeof v === 'number' && Number.isFinite(v)
+}
+
+function isValidLaneTotals(v: unknown): v is LaneTotals {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return false
+  const lane = v as Record<string, unknown>
+  if (!isFiniteNumber(lane.calls)) return false
+  const t = lane.tokens
+  if (!t || typeof t !== 'object' || Array.isArray(t)) return false
+  const tok = t as Record<string, unknown>
+  return (
+    isFiniteNumber(tok.input)
+    && isFiniteNumber(tok.output)
+    && isFiniteNumber(tok.reasoning)
+    && isFiniteNumber(tok.cached)
+    && isFiniteNumber(tok.total)
+  )
+}
+
+export function isValidTotals(v: unknown): v is Totals {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return false
+  const rec = v as Record<string, unknown>
+  if (!rec.lanes || typeof rec.lanes !== 'object' || Array.isArray(rec.lanes)) return false
+  const lanes = rec.lanes as Record<string, unknown>
+  return LANES.every((lane) => Object.hasOwn(lanes, lane) && isValidLaneTotals(lanes[lane]))
+}
+
+function sortedLaneTimes(totals: Totals, field: 'first' | 'last'): string[] {
+  return LANES.map((lane) => totals.lanes[lane]?.[field])
+    .filter((v): v is string => typeof v === 'string' && v.length > 0)
+    .map((raw) => ({ raw, ms: Date.parse(raw) }))
+    .filter((item) => Number.isFinite(item.ms))
+    .sort((a, b) => a.ms - b.ms || a.raw.localeCompare(b.raw))
+    .map((item) => item.raw)
+}
+
 /** The oldest call counted, across lanes; undefined until there is one. */
 export function countingSince(totals: Totals): string | undefined {
-  return LANES.map((lane) => totals.lanes[lane].first)
-    .filter((v): v is string => Boolean(v))
-    .sort()[0]
+  return sortedLaneTimes(totals, 'first')[0]
 }
 
 /** The newest call counted, across lanes. */
 export function lastCall(totals: Totals): string | undefined {
-  return LANES.map((lane) => totals.lanes[lane].last)
-    .filter((v): v is string => Boolean(v))
-    .sort()
-    .reverse()[0]
+  const times = sortedLaneTimes(totals, 'last')
+  return times[times.length - 1]
 }
 
 /** The live ledger is GET /ledger on the bot. Unreachable, it is empty and says so. */
@@ -126,7 +159,7 @@ export async function loadLedger(options: { limit?: number; lane?: Lane } = {}):
   const query = new URLSearchParams({ limit: String(options.limit ?? 60) })
   if (options.lane) query.set('lane', options.lane)
   const feed = await readApi<LedgerFeed>(`/ledger?${query}`, {
-    check: (body) => Array.isArray((body as LedgerFeed).entries) && Boolean((body as LedgerFeed).totals),
+    check: (body) => Boolean(body && typeof body === 'object' && Array.isArray((body as LedgerFeed).entries) && isValidTotals((body as LedgerFeed).totals)),
   })
   if (!feed) return { source: 'unavailable', generatedAt: new Date().toISOString(), entries: [] }
   return { ...feed, source: 'live' }
@@ -138,19 +171,24 @@ export type TotalsReading = { source: 'live'; totals: Totals } | { source: 'unav
 export async function loadTotals(): Promise<TotalsReading> {
   const feed = await readApi<LedgerFeed>('/ledger?limit=1', {
     revalidate: 0,
-    check: (body) => Boolean((body as LedgerFeed).totals),
+    check: (body) => Boolean(body && typeof body === 'object' && isValidTotals((body as LedgerFeed).totals)),
   })
   return feed?.totals ? { source: 'live', totals: feed.totals } : { source: 'unavailable' }
 }
 
 export function formatTokens(n: number): string {
-  return new Intl.NumberFormat('en-US').format(Math.round(n))
+  if (!Number.isFinite(n)) return '—'
+  const rounded = Math.round(n)
+  return new Intl.NumberFormat('en-US').format(rounded === 0 ? 0 : rounded)
 }
 
 /** 1.2M, 38.9M, 412k: for a place where the full number would not fit. */
 export function compactTokens(n: number): string {
-  if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(2)}B`
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
-  if (n >= 10_000) return `${Math.round(n / 1_000)}k`
+  if (!Number.isFinite(n)) return '—'
+  const sign = n < 0 ? '-' : ''
+  const abs = Math.abs(n)
+  if (abs >= 999_950_000) return `${sign}${(abs / 1_000_000_000).toFixed(2)}B`
+  if (abs >= 999_500) return `${sign}${(abs / 1_000_000).toFixed(1)}M`
+  if (abs >= 10_000) return `${sign}${Math.round(abs / 1_000)}k`
   return formatTokens(n)
 }
