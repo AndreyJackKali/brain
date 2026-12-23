@@ -14,6 +14,8 @@ class ClientValidationTest(Scratch):
             "http://[::1",
             "https://a.4cdn.org?x=1",
             "https://a.4cdn.org/api#frag",
+            "https://a.4cdn.org?",
+            "https://a.4cdn.org#",
             "http://:8080",
         ):
             self.configure(CHAN_API_BASE=bad)
@@ -25,7 +27,7 @@ class ClientValidationTest(Scratch):
     def test_thread_no_refuses_underscores_and_non_ascii_digits(self) -> None:
         self.assertEqual(client.thread_no("12345"), 12345)
         self.assertEqual(client.thread_no(12345), 12345)
-        for bad in ("1_000", "١٢٣", "+123", "-5", "0", True, False):
+        for bad in ("9" * 5000, "1_000", "١٢٣", "+123", "-5", "0", True, False):
             with self.assertRaises(hand.HandError, msg=repr(bad)):
                 client.thread_no(bad)
 
