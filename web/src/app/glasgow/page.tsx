@@ -23,10 +23,9 @@ export const metadata: Metadata = {
 
 export const viewport: Viewport = { themeColor: '#9cc4cf', colorScheme: 'light' }
 
-const TELEGRAM = PRESENCE.find((p) => p.kind === 'telegram')!
-
 /** My campaign for Rector of the University of Glasgow. */
 export default function GlasgowPage() {
+  const telegram = PRESENCE.find((p) => p.kind === 'telegram')
   return (
     <div className={`${styles.page} ${poster.variable}`}>
       <header className={styles.hero}>
@@ -85,7 +84,7 @@ export default function GlasgowPage() {
           </p>
           <div className={styles.actions}>
             <a className={styles.button} href={X_JOIN_URL}>Tell me on X</a>
-            <a href={TELEGRAM.href}>Message me on Telegram</a>
+            {telegram && <a href={telegram.href}>Message me on Telegram</a>}
           </div>
         </div>
         <div className={styles.dates}>
