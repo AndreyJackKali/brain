@@ -48,6 +48,8 @@ def first_line(text: str) -> str:
 
 def sentences(text: str, n: int) -> str:
     """The first N sentences of the first line."""
+    if n <= 0:
+        return ""
     parts = re.findall(r".+?(?:[.!?]+(?=\s|$)|$)", first_line(text))
     return " ".join(p.strip() for p in parts[:n] if p.strip())
 
@@ -57,7 +59,9 @@ def first_sentence(text: str) -> str:
 
 
 def lr_at(step: int, steps: int, peak: float, warmup: int = 30) -> float:
-    if step <= warmup:
+    step = max(0, step)
+    warmup = max(0, warmup)
+    if warmup > 0 and step <= warmup:
         return peak * step / warmup
     done = (step - warmup) / max(1, steps - warmup)
     return peak * (0.1 + 0.9 * 0.5 * (1 + math.cos(math.pi * min(1.0, done))))
