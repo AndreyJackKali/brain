@@ -35,6 +35,15 @@ class ChanReadsEdgeTest(Scratch):
         self.assertTrue(out.endswith(":z"))
         self.assertLess(elapsed, 0.2)
 
+    def test_long_dotted_url_and_text_do_not_backtrack_in_email_pass(self) -> None:
+        import time
+        url = "https://example.com/" + "a." * 8000
+        start = time.perf_counter()
+        out = reads.plain(url)
+        elapsed = time.perf_counter() - start
+        self.assertEqual(out, "[url]")
+        self.assertLess(elapsed, 0.1)
+
     def test_thread_does_not_treat_bool_false_resto_as_op(self) -> None:
         self.thread(
             "x", 7,

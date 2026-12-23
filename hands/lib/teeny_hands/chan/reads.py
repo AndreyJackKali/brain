@@ -50,7 +50,8 @@ POOL = 40
 _REPLY_LINK = re.compile(r">>>?/?[a-z0-9]*/?\d+")
 #: An email address: scrub takes URLs, IP addresses and key-like strings,
 #: but an email is an address too and must not leave the hand.
-_EMAIL = re.compile(r"\b[\w.%+-]+@[\w.-]+\.[^\W\d_]{2,}\b")
+_URL = re.compile(r"\b[a-z][a-z0-9+.-]*://\S+", re.IGNORECASE)
+_EMAIL = re.compile(r"(?<![\w.%+-])[\w.%+-]+@[\w.-]+\.[^\W\d_]{2,}\b")
 #: An IPv6 literal: scrub takes out a dotted-quad host, but a coloned
 #: address sailed through verbatim. Full form is eight hex groups; the
 #: compressed form must hold "::" with hex on at least one side, so a clock
@@ -121,7 +122,7 @@ def plain(value: Any) -> str:
     parser.feed(value)
     parser.close()
     text = _REPLY_LINK.sub("", "".join(parser.parts))
-    lines = [_IPV6.sub("[host]", _EMAIL.sub("[address]", scrub(_EMBEDDED.sub("[host]", _IPV6_ZONED.sub("[host]", _EMAIL.sub("[address]", line))), 10_000))) for line in text.split("\n")]
+    lines = [_IPV6.sub("[host]", _EMAIL.sub("[address]", scrub(_EMBEDDED.sub("[host]", _IPV6_ZONED.sub("[host]", _EMAIL.sub("[address]", _URL.sub("[url]", line)))), 10_000))) for line in text.split("\n")]
     out: list[str] = []
     for line in lines:
         if line or (out and out[-1]):
