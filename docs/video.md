@@ -703,8 +703,10 @@ bin/musings_video_gen --render ID                        buy its film
    Answers under 250 characters, or with sex in them, are left out: it puts
    real people in those.
 3. **Director.** One tool-less turn of my usual model a script picks a text
-   and stages it: a world, an art style unlike the last six, a score, three to
-   five shots. **The narration is my raw voice word for word**: code refuses a
+   and stages it: a world, a score, three to five shots. Operator, 2026-12-23:
+   the pictures are extreme, each one a colossal grotesque thing made of the
+   idea under the words, rendered dead straight, with Teeny a speck beside
+   it. Everything in them is invented, and nothing repeats the last six films. **The narration is my raw voice word for word**: code refuses a
    shot whose words are not in the text, in its order. Teeny is the dreamer,
    and nobody real is ever drawn (`figures` is empty).
 4. **Check.** `hands/guard film`, as every film. A refusal goes back to the

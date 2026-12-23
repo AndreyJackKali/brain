@@ -117,10 +117,10 @@ class ScriptTest(Case):
         self.run_it("--takes", "1")
         self.assertEqual([s["id"] for s in mv.news([])], ["digg:b2"])
 
-    def test_the_director_is_told_the_last_styles_to_avoid(self):
+    def test_the_director_is_told_the_last_films_not_to_repeat(self):
         self.run_it("--takes", "1")
         self.run_it("--takes", "1", "--news", "a bridge opens")
-        self.assertIn("- cut paper, ink blue", self.asked)
+        self.assertIn("- the moon takes a night job (a blue paper hall)", self.asked)
 
     def test_the_film_passes_the_guards_own_screen_and_draws_nobody_real(self):
         film = mv.film_of(ANSWER, "16:9")

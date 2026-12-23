@@ -87,7 +87,9 @@ HOLD_OVER_QUOTE = 1.25
 HOUSE_STYLE = ("Art style, the same in every frame of the film: a stylised 3D animated film, soft rounded shapes, "
                "clean simple materials, bright saturated colour and soft studio light, never photo-real.")
 #: An art film's own look in its place (the film's `style`).
-OWN_STYLE = "Art style, the same in every frame of the film, Teeny included: {style}. Never photo-real."
+OWN_STYLE = ("Art style, the same in every frame of the film, Teeny included: {style}. Plainly a made image, never a "
+             "photograph. Teeny is very small, about a twelfth of the frame's height and off to one side: the "
+             "colossal thing fills the frame.")
 #: Said of the film's first still when it is shown to a later one.
 ANCHOR = ("Reference {n} is an earlier frame of this same film: match its art style, materials, light and colours "
           "exactly, and take nothing else from it (not its place, its pose or its framing).")

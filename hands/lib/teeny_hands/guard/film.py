@@ -158,7 +158,7 @@ def beat_prompt(film: Json, index: int, seconds: int) -> str:
     beat = film["beats"][index]
     held = rules._held(film) if beat["subject"] == "figure" else (
         [f"Location: {film['setting'].rstrip('.')}, the same in every shot."] if film.get("setting") else [])
-    kind = "a strange, dreamlike animated art film" if film.get("style") else "a cinematic comedy film"
+    kind = "a surreal animated art film" if film.get("style") else "a cinematic comedy film"
     look = [f"Art style: {film['style'].rstrip('.')}."] if film.get("style") else []
     parts = [f"A {seconds}-second shot from {kind}, one continuous take.", *look, *held, beat["action"],
              "No music: only the sounds the action makes.", rules.LOCKS]

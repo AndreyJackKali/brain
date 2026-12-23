@@ -240,6 +240,7 @@ class FilmTest(unittest.TestCase):
         beat = {**film["beats"][2], "id": "b3"}
         self.assertIn("a scratched linocut, ink blue", films.plate_prompt(film, beat))
         self.assertNotIn(films.HOUSE_STYLE, films.plate_prompt(film, beat))
+        self.assertIn("Teeny is very small", films.plate_prompt(film, beat))
         self.assertIn(films.HOUSE_STYLE, films.plate_prompt(FILM, beat))
 
     def test_later_stills_go_first_to_the_model_that_drew_the_first(self):
