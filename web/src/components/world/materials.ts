@@ -59,7 +59,15 @@ const VERTEX_UV = /* glsl */ `
 #if defined(USE_INSTANCING) && defined(SCATTER)
 {
   vec2 away=fract(instanceMatrix[3].xz*vec2(0.317,0.713)+instanceMatrix[3].y*0.531);
-  vMapUv+=away; vNormalMapUv+=away; vRoughnessMapUv+=away;
+  #ifdef USE_MAP
+    vMapUv+=away;
+  #endif
+  #ifdef USE_NORMALMAP
+    vNormalMapUv+=away;
+  #endif
+  #ifdef USE_ROUGHNESSMAP
+    vRoughnessMapUv+=away;
+  #endif
 }
 #endif
 `
@@ -103,7 +111,10 @@ const FRAGMENT_TAIL = /* glsl */ `
 /** Teaches a standard material to turn into code. */
 export function awaken<M extends THREE.MeshStandardMaterial>(material: M, shared: Shared, scatter = false, glowing = false): M {
   if (scatter) material.defines = { ...material.defines, SCATTER: '' }
-  material.onBeforeCompile = (shader) => {
+  const prevCompile = material.onBeforeCompile
+  const prevKey = material.customProgramCacheKey
+  material.onBeforeCompile = (shader, renderer) => {
+    prevCompile.call(material, shader, renderer)
     Object.assign(shader.uniforms, shared)
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', VERTEX_HEAD)
@@ -113,10 +124,21 @@ export function awaken<M extends THREE.MeshStandardMaterial>(material: M, shared
       .replace('#include <common>', FRAGMENT_HEAD)
       .replace('#include <opaque_fragment>', FRAGMENT_TAIL)
     if (glowing) {
-      shader.fragmentShader = shader.fragmentShader.replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance*=vColor.rgb;')
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <emissivemap_fragment>',
+        '#include <emissivemap_fragment>\n#ifdef USE_COLOR\n  totalEmissiveRadiance*=vColor.rgb;\n#endif',
+      )
     }
   }
-  material.customProgramCacheKey = () => `awaken-${scatter}-${glowing}`
+  material.customProgramCacheKey = () => {
+    const current = material.onBeforeCompile
+    material.onBeforeCompile = prevCompile
+    try {
+      return `${prevKey.call(material)}:awaken-${scatter}-${glowing}`
+    } finally {
+      material.onBeforeCompile = current
+    }
+  }
   return material
 }
 
