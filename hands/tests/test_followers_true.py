@@ -147,6 +147,19 @@ class FollowersTrueTest(unittest.TestCase):
             self.assertEqual(out["accepted"], 334)
         self.assertEqual(len(self.lines()), 2)
 
+    def test_a_non_utf8_or_deeply_nested_pulse_answer_exits_3_and_appends_nothing(self):
+        # Non-UTF-8 bytes from pulse crashed subprocess.run(text=True) with
+        # UnicodeDecodeError, and deeply nested JSON crashed json.loads with
+        # RecursionError, instead of reporting read_failed (exit 3).
+        self.series(333, 334)
+        for raw in (b"\xff\xfe not utf-8", b"[" * 20000 + b"]" * 20000):
+            (self.dir / "pulse.json").write_bytes(raw)
+            code, out = self.run_tool("record")
+            self.assertEqual(code, 3, raw[:20])
+            self.assertEqual(out["verdict"], "read_failed")
+            self.assertEqual(out["accepted"], 334)
+        self.assertEqual(len(self.lines()), 2)
+
     def test_a_read_that_times_out_or_cannot_run_exits_3(self):
         self.record(333)
         (self.dir / "sleep").write_text("5")

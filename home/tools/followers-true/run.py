@@ -76,15 +76,18 @@ def read_raw():
     cli = os.environ.get("TEENY_CLI", "bin/teeny")
     timeout = float(os.environ.get("FOLLOWERS_TRUE_READ_TIMEOUT", CALL_TIMEOUT_SECS))
     try:
-        proc = subprocess.run([cli, "pulse"], capture_output=True, text=True, timeout=timeout)
+        proc = subprocess.run([cli, "pulse"], capture_output=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         raise ReadFailed(f"pulse timed out after {timeout:g}s") from None
     except OSError as exc:
         raise ReadFailed(f"could not run {cli}: {exc}") from None
     try:
-        answer = json.loads(proc.stdout)
-    except ValueError:
-        raise ReadFailed(f"pulse did not answer JSON: {(proc.stdout + proc.stderr)[:200]}") from None
+        answer = json.loads(proc.stdout.decode("utf-8"))
+    except RecursionError:
+        raise ReadFailed("pulse answer nested too deeply") from None
+    except ValueError:  # includes UnicodeDecodeError and json.JSONDecodeError
+        snippet = (proc.stdout + proc.stderr).decode("utf-8", errors="replace")[:200]
+        raise ReadFailed(f"pulse did not answer JSON: {snippet}") from None
     if not isinstance(answer, dict) or answer.get("status") != "ok":
         raise ReadFailed(f"pulse refused: {json.dumps(answer)[:200]}")
     audience = answer.get("audience")
