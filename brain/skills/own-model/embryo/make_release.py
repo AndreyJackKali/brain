@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import csv
 import json
+import math
 import os
 import shutil
 import struct
@@ -40,10 +41,14 @@ def png(series: dict[str, list[tuple[float, float]]], width: int = 720, height: 
     """A line chart as PNG bytes: one colour per series, axes, no text."""
     margin = 40
     img = [[(255, 255, 255)] * width for _ in range(height)]
-    points = [p for s in series.values() for p in s]
+    clean_series = {
+        name: [(x, y) for x, y in s if math.isfinite(x) and math.isfinite(y)]
+        for name, s in series.items()
+    }
+    points = [p for s in clean_series.values() for p in s]
     if not points:
         points = [(0.0, 0.0), (1.0, 1.0)]
-    xmax = max(x for x, _ in points) or 1.0
+    xmax = max((x for x, _ in points if x > 0), default=1.0)
     ymin, ymax = min(y for _, y in points) - 0.05, max(y for _, y in points) + 0.05
 
     def at(x, y):
@@ -63,7 +68,7 @@ def png(series: dict[str, list[tuple[float, float]]], width: int = 720, height: 
     line((margin, height - margin), (width - margin, height - margin), (0, 0, 0))
     line((margin, margin), (margin, height - margin), (0, 0, 0))
     colours = [(37, 99, 235), (234, 88, 12), (22, 163, 74)]
-    for k, s in enumerate(series.values()):
+    for k, s in enumerate(clean_series.values()):
         pts = [at(x, y) for x, y in s]
         for a, b in zip(pts, pts[1:]):
             line(a, b, colours[k % len(colours)])
@@ -105,8 +110,24 @@ def block_at(config: dict, tokenizer_json: str) -> dict:
     if not os.path.exists(tokenizer_json):
         return config
     with open(tokenizer_json, encoding="utf-8") as fh:
-        vocab = json.load(fh).get("model", {}).get("vocab", {})
-    ids = sorted(i for token, i in vocab.items() if "@" in token)
+        data = json.load(fh)
+    vocab = data.get("model", {}).get("vocab", {})
+    found: set[int] = set()
+    if isinstance(vocab, dict):
+        for token, i in vocab.items():
+            if isinstance(token, str) and "@" in token and isinstance(i, int) and not isinstance(i, bool):
+                found.add(i)
+    elif isinstance(vocab, list):
+        for i, entry in enumerate(vocab):
+            token = entry[0] if isinstance(entry, (list, tuple)) and entry else entry
+            if isinstance(token, str) and "@" in token:
+                found.add(i)
+    for entry in data.get("added_tokens") or []:
+        if isinstance(entry, dict):
+            token, i = entry.get("content"), entry.get("id")
+            if isinstance(token, str) and "@" in token and isinstance(i, int) and not isinstance(i, bool):
+                found.add(i)
+    ids = sorted(found)
     if not ids:
         return config
     # keep whatever the source config already forbids; only add to it
@@ -137,28 +158,29 @@ def main(run: str, bundle: str) -> None:
     os.makedirs(os.path.join(bundle, "data"), exist_ok=True)
     release = os.path.join(run, "release")
     for name in MODEL_FILES + ("loss.png", "samples.txt", "loss.csv"):  # nothing from an older run survives
-        if os.path.exists(os.path.join(bundle, name)):
-            os.remove(os.path.join(bundle, name))
+        target = os.path.join(bundle, name)
+        if os.path.lexists(target):
+            os.remove(target)
     for name in MODEL_FILES:
         if os.path.exists(os.path.join(release, name)):
             shutil.copyfile(os.path.join(release, name), os.path.join(bundle, name))
     embed_template(release, bundle)
     gpath = os.path.join(bundle, "generation_config.json")
     if os.path.exists(gpath):
-        with open(gpath) as fh:
+        with open(gpath, encoding="utf-8") as fh:
             config = block_at(generation_defaults(json.load(fh)), os.path.join(bundle, "tokenizer.json"))
-        with open(gpath, "w") as fh:
+        with open(gpath, "w", encoding="utf-8") as fh:
             json.dump(config, fh, indent=2)
     shutil.copyfile(os.path.join(run, "loss.csv"), os.path.join(bundle, "loss.csv"))
-    with open(os.path.join(run, "loss.csv")) as fh:
+    with open(os.path.join(run, "loss.csv"), encoding="utf-8") as fh:
         rows = list(csv.DictReader(fh))
     with open(os.path.join(bundle, "loss.png"), "wb") as fh:
         fh.write(png(held_out_series(rows)))
-    with open(os.path.join(run, "gen.json")) as fh:
+    with open(os.path.join(run, "gen.json"), encoding="utf-8") as fh:
         gen = json.load(fh)
-    with open(os.path.join(run, "evals.json")) as fh:
+    with open(os.path.join(run, "evals.json"), encoding="utf-8") as fh:
         ev = json.load(fh)
-    with open(os.path.join(bundle, "samples.txt"), "w") as fh:
+    with open(os.path.join(bundle, "samples.txt"), "w", encoding="utf-8") as fh:
         fh.write("embryo vs base, unpicked (temperature 0.8, top_p 0.9, repetition_penalty 1.1, no_repeat_ngram_size 4).\n")
         fh.write(f"Held-out loss: books {ev['base_books']:.3f} -> {ev['final_books']:.3f}; "
                  f"my voice {ev['base_chat']['voice']:.3f} -> {ev['final_chat']['voice']:.3f}.\n\n")
@@ -168,7 +190,7 @@ def main(run: str, bundle: str) -> None:
                 fh.write(f"--- {who}\n")
                 fh.writelines(f"{i + 1:2}. {t}\n" for i, t in enumerate(d[who]))
             fh.write("\n")
-    with open(os.path.join(run, "run.json")) as fh:
+    with open(os.path.join(run, "run.json"), encoding="utf-8") as fh:
         made = json.load(fh)
     print(json.dumps({"bundle": bundle, "files": sorted(os.listdir(bundle)), "trained_on": made,
                       "check": "README.md and data/MANIFEST.json must describe trained_on; rewrite them if they're older",
