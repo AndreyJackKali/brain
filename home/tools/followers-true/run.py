@@ -31,6 +31,7 @@ cannot be read or written (it is never rewritten).
 import datetime as dt
 import fcntl
 import json
+import math
 import os
 import statistics
 import subprocess
@@ -71,15 +72,31 @@ def stamp(when):
     return when.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _env_float(name, default, *, allow_zero=False):
+    raw = os.environ.get(name)
+    if raw is None or raw == "":
+        return float(default)
+    try:
+        value = float(raw)
+    except ValueError:
+        raise ValueError(f"{name} is not a number: {raw!r}") from None
+    if not math.isfinite(value) or (value < 0 if allow_zero else value <= 0):
+        raise ValueError(f"{name} must be finite and {'>= 0' if allow_zero else '> 0'}: {raw!r}")
+    return value
+
+
 def read_raw():
     """The newest raw count and when it was read: (int, str)."""
     cli = os.environ.get("TEENY_CLI", "bin/teeny")
-    timeout = float(os.environ.get("FOLLOWERS_TRUE_READ_TIMEOUT", CALL_TIMEOUT_SECS))
+    try:
+        timeout = _env_float("FOLLOWERS_TRUE_READ_TIMEOUT", CALL_TIMEOUT_SECS)
+    except ValueError as exc:
+        raise ReadFailed(str(exc)) from None
     try:
         proc = subprocess.run([cli, "pulse"], capture_output=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         raise ReadFailed(f"pulse timed out after {timeout:g}s") from None
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         raise ReadFailed(f"could not run {cli}: {exc}") from None
     try:
         answer = json.loads(proc.stdout.decode("utf-8"))
@@ -112,10 +129,12 @@ def load(path):
             raw_lines = fh.read().splitlines()
     except FileNotFoundError:
         return []
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         raise StateError(f"cannot read {path}: {exc}") from None
     rows = []
-    for line in raw_lines:
+    for idx, line in enumerate(raw_lines):
+        if idx == 0 and line.startswith(b"\xef\xbb\xbf"):
+            line = line[3:]
         try:
             row = json.loads(line.decode("utf-8"))
         except (ValueError, RecursionError):   # UnicodeDecodeError is a ValueError too
@@ -170,7 +189,7 @@ def judge(rows, raw):
 def lock(path):
     """An exclusive lock beside the series, waited for up to LOCK_WAIT_SECS.
     The open file holds it; None when another run kept it."""
-    wait = float(os.environ.get("FOLLOWERS_TRUE_LOCK_WAIT", LOCK_WAIT_SECS))
+    wait = _env_float("FOLLOWERS_TRUE_LOCK_WAIT", LOCK_WAIT_SECS, allow_zero=True)
     fh = open(path + ".lock", "a")
     deadline = time.monotonic() + wait
     while True:
@@ -193,7 +212,7 @@ def record():
     try:
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         held = lock(path)
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         emit({"at": stamp(now()), "verdict": "error", "error": f"cannot lock {path}: {exc}"})
         return 4
     if held is None:

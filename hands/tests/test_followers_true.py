@@ -287,5 +287,31 @@ class FollowersTrueTest(unittest.TestCase):
         self.assertEqual(mod.LOCK_WAIT_SECS, 10)
 
 
+
+    def test_invalid_timeout_or_lock_wait_env_does_not_crash_or_hang(self):
+        self.reading(333)
+        lock_file = self.state.parent / (self.state.name + ".lock")
+        lock_file.parent.mkdir(parents=True, exist_ok=True)
+        with lock_file.open("a") as held:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            for bad_wait in ("nan", "-1", "inf", "not-a-number"):
+                code, out = self.run_tool("record", FOLLOWERS_TRUE_LOCK_WAIT=bad_wait)
+                self.assertEqual(code, 4, bad_wait)
+                self.assertEqual(out["verdict"], "error", bad_wait)
+        for bad_timeout in ("nan", "-1", "0", "inf", "not-a-number"):
+            code, out = self.run_tool("record", FOLLOWERS_TRUE_READ_TIMEOUT=bad_timeout)
+            self.assertEqual(code, 3, bad_timeout)
+            self.assertEqual(out["verdict"], "read_failed", bad_timeout)
+
+    def test_bom_on_first_series_line_is_not_dropped(self):
+        self.state.parent.mkdir(parents=True, exist_ok=True)
+        row = {"at": "2026-12-23T00:00:00Z", "raw": 333, "accepted": 333, "verdict": "accepted"}
+        self.state.write_bytes(b"\xef\xbb\xbf" + (json.dumps(row) + "\n").encode("utf-8"))
+        code, out = self.run_tool("stats", "--days", "3650")
+        self.assertEqual(code, 0)
+        self.assertEqual(out["first"], 333)
+        self.assertEqual(out["readings"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()
