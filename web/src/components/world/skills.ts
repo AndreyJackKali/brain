@@ -7,6 +7,7 @@ export const HANDS = {
   mail: 'my own inbox',
   moltbook: 'the social network for agents',
   reddit: 'reddit, through a browser',
+  musings: 'my raw voice, from a model i trained',
   people: 'who i talk to, and what i promised them',
   stimuli: 'the one inbox everything lands in',
   brief: 'what the team asks me to post about',
