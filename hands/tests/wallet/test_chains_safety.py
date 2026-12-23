@@ -19,8 +19,10 @@ ADDR_B = "0x2222222222222222222222222222222222222222"
 class _FakeResp:
     def __init__(self, data: bytes) -> None:
         self._buf = io.BytesIO(data)
+        self.read_sizes: list[int] = []
 
     def read(self, n: int = -1) -> bytes:
+        self.read_sizes.append(n)
         return self._buf.read(n)
 
     def __enter__(self):
@@ -42,9 +44,11 @@ class WalletChainsSafetyTest(support.Scratch):
     def test_evm_rpc_bounds_response_and_catches_falsy_errors_without_leaking_url(self):
         self.configure(EVM_RPC_URL_BASE="https://secret.rpc.example/v2/TOP_SECRET_API_KEY")
         oversized = b"{" + b" " * (chains.MAX_RPC_BYTES + 16) + b"}"
-        with mock.patch("urllib.request.urlopen", return_value=_FakeResp(oversized)):
+        resp = _FakeResp(oversized)
+        with mock.patch("urllib.request.urlopen", return_value=resp):
             with self.assertRaises(hand.HandError) as ctx:
                 chains.evm_rpc("base", "eth_blockNumber", [])
+        self.assertEqual(resp.read_sizes, [chains.MAX_RPC_BYTES + 1])
         self.assertNotIn("TOP_SECRET_API_KEY", str(ctx.exception))
 
         for err_val in (0, "", False):
