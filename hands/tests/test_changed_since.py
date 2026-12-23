@@ -249,5 +249,29 @@ class ChangedSinceTest(unittest.TestCase):
         self.assertLess(len(text), 9_400)
 
 
+
+    def test_stats_skips_invalid_utf8_log_lines_instead_of_failing(self):
+        # A single invalid UTF-8 byte in log.jsonl used to abort stats with
+        # exit 2 instead of skipping the corrupt line and counting valid rows.
+        self.read(T0, b"a\n")
+        with Path(self.directory, "log.jsonl").open("ab") as fh:
+            fh.write(b"\xff\xfe not utf-8\n")
+        code, out, err = self.call("stats", "--hours", "48", "--now", T1)
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(out["checks_made"], 1)
+        self.assertEqual(out["changed"], 1)
+
+    def test_boolean_gap_seconds_in_state_is_treated_as_corrupt(self):
+        # In Python bool subclasses int, so gap_seconds: true used to load as a
+        # 1-second gap instead of resetting corrupt state to due.
+        Path(self.directory).mkdir(parents=True, exist_ok=True)
+        Path(self.directory, "queue.json").write_text(json.dumps({
+            "hash": "abc", "gap_seconds": True, "last_at": T0, "next_at": "2026-12-04T00:00:00Z",
+        }))
+        out = self.due(T0)
+        self.assertTrue(out["due"])
+        self.assertEqual(out["reason"], "missing_or_corrupt_state")
+
+
 if __name__ == "__main__":
     unittest.main()
