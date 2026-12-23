@@ -31,7 +31,7 @@ class MailReadsSafetyTest(unittest.TestCase):
             with self.subTest(since_minutes=bad_min):
                 with self.assertRaises(hand.HandError):
                     reads.recent_codes(bad_min, None)  # type: ignore[arg-type]
-        for bad_dom in (123, "evil@github.com", "bad..domain", "a/b.com", "bad domain"):
+        for bad_dom in (123, "evil@github.com", "bad..domain", "a/b.com", "bad domain", "..", ".", "@", "@.."):
             with self.subTest(from_domain=bad_dom):
                 with self.assertRaises(hand.HandError):
                     reads.recent_codes(30, bad_dom)  # type: ignore[arg-type]

@@ -100,9 +100,14 @@ def recent_codes(since_minutes: int, from_domain: str | None, api: RestApi | Non
     if from_domain is not None:
         if not isinstance(from_domain, str):
             raise hand.HandError('"from_domain" must be a domain name')
-        cleaned = from_domain.strip().lower().lstrip("@").strip(".")
-        if cleaned:
-            if any(ch.isspace() or ch in "@/" or ord(ch) < 32 or ord(ch) == 127 for ch in cleaned) or ".." in cleaned:
+        raw_domain = from_domain.strip()
+        if raw_domain:
+            cleaned = raw_domain.lower().lstrip("@").strip(".")
+            if (
+                not cleaned
+                or any(ch.isspace() or ch in "@/" or ord(ch) < 32 or ord(ch) == 127 for ch in cleaned)
+                or ".." in cleaned
+            ):
                 raise hand.HandError('"from_domain" must be a domain name')
             domain = cleaned
     since = iso(hand.now() - timedelta(minutes=since_minutes).total_seconds())
