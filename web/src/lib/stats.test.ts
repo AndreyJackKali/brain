@@ -57,6 +57,26 @@ describe("parseStats", () => {
     expect(Object.is(negZero?.stats[0].value, 0)).toBe(true)
     expect(new Intl.NumberFormat("en-US").format(negZero!.stats[0].value)).toBe("0")
   })
+
+  it("ignores inherited source and metric properties from Object.prototype", () => {
+    const proto = Object.prototype as Record<string, unknown>
+    Object.defineProperty(proto, "x", { value: { followers: 999 }, configurable: true })
+    try {
+      expect(parseStats('{"date":"2026-11-12"}')).toBeUndefined()
+    } finally {
+      delete proto.x
+    }
+
+    Object.defineProperty(proto, "karma", { value: 777, configurable: true })
+    try {
+      expect(parseStats('{"date":"2026-11-12","moltbook":{}}')).toBeUndefined()
+      expect(parseStats('{"date":"2026-11-12","moltbook":{"posts":3}}')?.stats).toEqual([
+        { source: "moltbook", metric: "posts", value: 3 },
+      ])
+    } finally {
+      delete proto.karma
+    }
+  })
 })
 
 describe("statLabel", () => {
