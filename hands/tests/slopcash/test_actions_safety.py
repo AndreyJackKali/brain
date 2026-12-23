@@ -58,7 +58,11 @@ class ActionsSafetyTest(Scratch):
         with self.assertRaises(hand.HandError):
             actions._checked({"contribution": {"requiredTests": "ok\x00bad"}})
 
-        ok = actions._checked({"links": {"repository": "https://github.com/tiny-terminal/brain"}})
+        ok = actions._checked({"links": {
+            "repository": "https://github.com/tiny-terminal/brain",
+            "fqdn": "https://example.com./docs",
+            "idn": "https://b\u00fccher.de/",
+        }})
         self.assertEqual(ok["links"]["repository"], "https://github.com/tiny-terminal/brain")
 
     def test_post_job_rejects_non_string_or_control_char_reason(self):

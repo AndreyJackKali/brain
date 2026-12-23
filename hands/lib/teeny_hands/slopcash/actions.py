@@ -89,9 +89,18 @@ def _valid_host(host: str) -> bool:
         return True
     except ValueError:
         pass
-    if len(host) > 253 or host.startswith(".") or host.endswith("."):
+    if any(c in '%<>"\'`\\{}|' for c in host):
         return False
-    return all(_HOST_LABEL.match(label) for label in host.split("."))
+    trimmed = host[:-1] if host.endswith(".") else host
+    if not trimmed or trimmed.startswith(".") or trimmed.endswith("."):
+        return False
+    try:
+        ascii_host = trimmed.encode("idna").decode("ascii")
+    except UnicodeError:
+        return False
+    if len(ascii_host) > 253:
+        return False
+    return all(_HOST_LABEL.match(label) for label in ascii_host.split("."))
 
 
 def _valid_link(url: str) -> bool:
