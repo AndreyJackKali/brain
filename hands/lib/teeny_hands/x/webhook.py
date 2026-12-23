@@ -331,11 +331,7 @@ def _parse_content_length(raw: str | None) -> int | None:
     return int(stripped)
 
 
-def serve(host: str, port: int) -> None:
-    secret = hand.require("X_API_SECRET")
-    receiver = Receiver(secret, _identity())
-    threading.Thread(target=receiver.drain, daemon=True).start()
-
+def _handler_class(receiver: Receiver) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args: Any) -> None:
             pass
@@ -363,5 +359,12 @@ def serve(host: str, port: int) -> None:
         def do_POST(self) -> None:
             self._answer("POST")
 
+    return Handler
+
+
+def serve(host: str, port: int) -> None:
+    secret = hand.require("X_API_SECRET")
+    receiver = Receiver(secret, _identity())
+    threading.Thread(target=receiver.drain, daemon=True).start()
     _log(f"listening on {host}:{port} for @{receiver.me.get('username') or receiver.me['id']}")
-    ThreadingHTTPServer((host, port), Handler).serve_forever()
+    ThreadingHTTPServer((host, port), _handler_class(receiver)).serve_forever()
