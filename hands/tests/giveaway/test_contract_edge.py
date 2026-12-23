@@ -22,11 +22,21 @@ class GiveawayContractEdgeTest(unittest.TestCase):
         self.assertIsNone(contract.POST_URL.search("https://x.com/alice/status/123\n"))
 
     def test_parse_index_and_round_reject_non_standard_json_constants_and_deep_nesting(self) -> None:
-        for bad in ('{"rounds": [], "extra": NaN}', '{"rounds": [], "extra": Infinity}'):
+        valid_round = (
+            '{"id": 1, "tag": "drop #1", "status": "open", "deadline": "2026-12-24T00:00:00Z",'
+            ' "format": "drop", "pool_tiny": "10", "winners": 1, "best_reply_tiny": "0",'
+            ' "prompt": "hi", "post_id": "123", "post_url": "https://x.com/teeny/status/123",'
+            ' "cluster": "mainnet", "mint": "' + contract.TINY_MINT + '", "decimals": 6,'
+            ' "token_program": "' + contract.TOKEN_PROGRAMS[0] + '",'
+            ' "program_id": "' + contract.REWARDS_PROGRAM_ID + '",'
+            ' "entrants": [], "draw_order": [], "claims": []'
+        )
+        self.assertEqual(contract.parse_round(valid_round + "}")["id"], 1)
+        for const in ("NaN", "Infinity"):
             with self.assertRaises(contract.DropsError):
-                contract.parse_index(bad)
+                contract.parse_index('{"rounds": [], "extra": ' + const + "}")
             with self.assertRaises(contract.DropsError):
-                contract.parse_round(bad)
+                contract.parse_round(valid_round + ', "extra": ' + const + "}")
         deep = "[" * 5000 + "]" * 5000
         with self.assertRaises(contract.DropsError):
             contract.parse_index(deep)
