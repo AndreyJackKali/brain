@@ -535,6 +535,24 @@ class DripsplanTest(unittest.TestCase):
         with self.assertRaises(config.ConfigError):
             config.read("bad\x00path.yaml")
 
+    def test_help_flags_print_to_stdout_and_work_for_subcommands(self):
+        for args in (["-h"], ["--help"], ["validate", "-h"], ["validate", "--help"],
+                     ["emit", "-h"], ["emit", "--help"]):
+            with self.subTest(args=args):
+                got = self.cli(*args)
+                self.assertEqual(got.returncode, 0, got.stderr)
+                self.assertIn("validate <config>", got.stdout)
+                self.assertIn("emit <config>", got.stdout)
+                self.assertEqual(got.stderr, "")
+
+    def test_help_with_unexpected_extra_args_exits_2(self):
+        for args in (["--help", "extra"], ["-h", "extra"],
+                     ["validate", "--help", "extra"], ["frobnicate", "--help"]):
+            with self.subTest(args=args):
+                got = self.cli(*args)
+                self.assertEqual(got.returncode, 2)
+                self.assertIn("usage:", got.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
