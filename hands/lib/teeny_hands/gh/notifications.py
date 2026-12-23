@@ -135,6 +135,7 @@ def _api_path(url: Any, gh: GitHubApi) -> str | None:
 
 
 _NUMBER = re.compile(r"/(?:issues|pulls)/(\d+)$")
+_STAR_REPO = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}\Z")
 _COMMENT = re.compile(r"/(issues|pulls)/comments/(\d+)$")
 
 
@@ -257,11 +258,8 @@ def stars(gh: GitHubApi, conn: sqlite3.Connection) -> int:
         if isinstance(count, bool) or not isinstance(count, int) or count < 0:
             continue
         full = repo["full_name"]
-        try:
-            owner, name = split_repo(full)
-        except hand.HandError:
+        if not _STAR_REPO.match(full) or full.split("/", 1)[1] in (".", ".."):
             continue
-        full = f"{owner}/{name}"
         row = conn.execute("SELECT stars FROM gh_stars WHERE repo IN (?, ?) ORDER BY at DESC", recorded_slugs(full)).fetchone()
         with hand.transaction(conn):
             conn.execute("INSERT INTO gh_stars (repo, stars, at) VALUES (?, ?, ?)"

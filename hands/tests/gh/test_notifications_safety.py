@@ -29,7 +29,7 @@ class NotificationsSafetyTest(Scratch):
             f"{base}/repos/tiny-terminal/crabs/issues/1?per_page=100",
             f"{base}/repos/tiny-terminal/crabs/issues/1#frag",
             f"{base}/repos/tiny-terminal/crabs/issues/1\r\nX-Test: 1",
-            "https://user:pass@127.0.0.1/repos/tiny-terminal/crabs/issues/1",
+            base.replace("://", "://user:pass@", 1) + "/repos/tiny-terminal/crabs/issues/1",
             "https://127.0.0.1:99999/repos/tiny-terminal/crabs/issues/1",
         ):
             self.assertIsNone(notifications._api_path(bad, gh), msg=bad)
@@ -44,12 +44,15 @@ class NotificationsSafetyTest(Scratch):
             {"full_name": "tiny-terminal/crabs", "stargazers_count": True},
             {"full_name": "tiny-terminal/crabs", "stargazers_count": -5},
             {"full_name": "not-a-valid-repo", "stargazers_count": 10},
+            {"full_name": "tiny-terminal/..", "stargazers_count": 10},
+            {"full_name": "tiny-terminal/.github", "stargazers_count": 3},
         ])
         out = notifications.ingest()
         self.assertEqual(out["stars"], 0)
         conn = notifications.db()
         try:
-            self.assertEqual(conn.execute("SELECT COUNT(*) FROM gh_stars").fetchone()[0], 0)
+            rows = conn.execute("SELECT repo, stars FROM gh_stars").fetchall()
+            self.assertEqual([(r["repo"], r["stars"]) for r in rows], [("tiny-terminal/.github", 3)])
         finally:
             conn.close()
 
