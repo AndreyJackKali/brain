@@ -117,6 +117,20 @@ class BoardFenceTest(Scratch):
             reads.catalog("pol", 5)
         self.assertEqual(self.chan.requests("GET"), [])
 
+    def test_chan_api_base_allows_only_https_or_localhost_http(self):
+        # Non-HTTP schemes such as file://localhost/... used to slip past
+        # _base() because their hostname is in _LOCAL, and hostless https://
+        # slipped past because its scheme is https.
+        for bad in ("file://localhost/etc/passwd", "ftp://127.0.0.1/x",
+                    "http://a.4cdn.org", "https://"):
+            self.configure(CHAN_API_BASE=bad)
+            with self.assertRaises(hand.HandError, msg=bad):
+                client._base()
+        for ok in ("https://a.4cdn.org", "http://127.0.0.1:8080",
+                   "http://localhost:8080", "http://[::1]:8080"):
+            self.configure(CHAN_API_BASE=ok)
+            self.assertEqual(client._base(), ok)
+
 
 class CatalogTest(Scratch):
     def test_threads_are_premises_liveliest_first_with_nobody_named(self):
