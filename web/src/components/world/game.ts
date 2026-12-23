@@ -141,6 +141,24 @@ const turnTo = (from: number, to: number, most: number) => {
   return from + Math.max(-most, Math.min(most, d))
 }
 
+/** Resolves positive finite viewport dimensions, or null when the canvas has no visible area. */
+export function safeViewportSize(
+  clientWidth: number,
+  clientHeight: number,
+  innerWidth: number,
+  innerHeight: number,
+): [number, number] | null {
+  const w = clientWidth || innerWidth
+  const h = clientHeight || innerHeight
+  if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) return null
+  return [w, h]
+}
+
+/** Camera drag and zoom are only active during play when no overlay modal is open. */
+export function canOrbitCamera(phase: Phase, shopping: boolean): boolean {
+  return phase === 'play' && !shopping
+}
+
 export function createWorld(canvas: HTMLCanvasElement, overlay: Overlay, fonts: Fonts, still: boolean, saved: { look: Look; purse: Purse; seen: TopicId[] }, onHud: (change: Partial<Hud>) => void): World {
   const coarse = window.matchMedia('(pointer: coarse)').matches
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance', stencil: false })
@@ -176,6 +194,11 @@ export function createWorld(canvas: HTMLCanvasElement, overlay: Overlay, fonts: 
   panel('#ffb066', 4, 9, 1, 4, 5)
   panel('#7dffb0', 1.6, 0, -9, 0, 8)
   const env = pmrem.fromScene(studio, 0.03)
+  studio.traverse((o) => {
+    if (!(o instanceof THREE.Mesh)) return
+    o.geometry.dispose()
+    for (const m of [o.material].flat() as THREE.Material[]) m.dispose()
+  })
   scene.environment = env.texture
   scene.environmentIntensity = 0.42
 
@@ -307,8 +330,9 @@ export function createWorld(canvas: HTMLCanvasElement, overlay: Overlay, fonts: 
   composer.addPass(new EffectPass(camera, new SMAAEffect()))
 
   const resize = () => {
-    const w = canvas.clientWidth || window.innerWidth
-    const h = canvas.clientHeight || window.innerHeight
+    const size = safeViewportSize(canvas.clientWidth, canvas.clientHeight, window.innerWidth, window.innerHeight)
+    if (!size) return
+    const [w, h] = size
     renderer.setPixelRatio(ratio)
     composer.setSize(w, h, false)
     camera.aspect = w / h
@@ -354,7 +378,13 @@ export function createWorld(canvas: HTMLCanvasElement, overlay: Overlay, fonts: 
   let view = { yaw: 0.72, pitch: 0.62, far: 17 }
   const want = { ...view }
   const stick = { x: 0, y: 0 }
+  let drag: { id: number; x: number; y: number } | null = null
   const keys = new Set<string>()
+  const timers = new Set<number>()
+  const clearTimers = () => {
+    timers.forEach((id) => window.clearTimeout(id))
+    timers.clear()
+  }
   const focus = new THREE.Vector3(px, 1, pz)
   const from = new THREE.Vector3()
   const look = new THREE.Vector3()
@@ -385,6 +415,10 @@ export function createWorld(canvas: HTMLCanvasElement, overlay: Overlay, fonts: 
       onHud({ seen })
     }
     shopping = id !== null
+    if (shopping) {
+      drag = null
+      stick.x = stick.y = 0
+    }
     keys.clear()
     onHud({ topic: id })
   }
@@ -404,7 +438,7 @@ export function createWorld(canvas: HTMLCanvasElement, overlay: Overlay, fonts: 
   const fun = createFun({
     scene, materials, hero, sound, say, award, done: finish,
     withTeeny: () => nearTeeny(12),
-    shop() { shopping = true; keys.clear(); onHud({ shop: true }) },
+    shop() { shopping = true; drag = null; stick.x = stick.y = 0; keys.clear(); onHud({ shop: true }) },
   })
 
   const cast = createCast({
@@ -464,11 +498,13 @@ export function createWorld(canvas: HTMLCanvasElement, overlay: Overlay, fonts: 
     onHud({ found: progress.found.length })
     say('teeny', n.tear.line)
     if (n.tear.id === 'board') terrain.say([['Who is writing', '#8dffb0'], ['this?', '#8dffb0'], ['> teeny', '#ffd23d']])
-    window.setTimeout(() => {
+    const timer = window.setTimeout(() => {
+      timers.delete(timer)
       if (disposed || phase !== 'play') return
       if (gateOpen(progress)) say('teeny', LINES.open)
       else if (hunted(progress) && !hunted(before)) say('teeny', LINES.hunted)
     }, 6500)
+    timers.add(timer)
   }
 
   const wake = () => {
@@ -503,6 +539,7 @@ export function createWorld(canvas: HTMLCanvasElement, overlay: Overlay, fonts: 
     say('teeny', LINES.start)
   }
   const again = () => {
+    clearTimers()
     progress = START
     leaving = 0
     talks = 0
@@ -535,9 +572,8 @@ export function createWorld(canvas: HTMLCanvasElement, overlay: Overlay, fonts: 
   }
   const up = (e: KeyboardEvent) => keys.delete(e.code)
   const blur = () => keys.clear()
-  let drag: { id: number; x: number; y: number } | null = null
   const grab = (e: PointerEvent) => {
-    if (phase !== 'play') return
+    if (!canOrbitCamera(phase, shopping)) return
     drag = { id: e.pointerId, x: e.clientX, y: e.clientY }
     canvas.setPointerCapture(e.pointerId)
   }
@@ -550,7 +586,7 @@ export function createWorld(canvas: HTMLCanvasElement, overlay: Overlay, fonts: 
   }
   const drop = () => { drag = null }
   const zoom = (e: WheelEvent) => {
-    if (phase !== 'play') return
+    if (!canOrbitCamera(phase, shopping)) return
     e.preventDefault()
     want.far = Math.min(34, Math.max(7, want.far * Math.exp(e.deltaY * 0.001)))
   }
@@ -907,6 +943,7 @@ export function createWorld(canvas: HTMLCanvasElement, overlay: Overlay, fonts: 
     mute: sound.mute,
     dispose() {
       disposed = true
+      clearTimers()
       bubbles.dispose()
       sound.close()
       cancelAnimationFrame(frame)
