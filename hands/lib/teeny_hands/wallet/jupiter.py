@@ -40,8 +40,10 @@ _OPENER = urllib.request.build_opener(_NoRedirect())
 
 def quote_url() -> str:
     url = (hand.setting("JUPITER_QUOTE_URL") or QUOTE_URL).strip()
-    parts = urllib.parse.urlsplit(url)
+    if "?" in url or "#" in url:
+        raise hand.HandError("JUPITER_QUOTE_URL must be an https URL")
     try:
+        parts = urllib.parse.urlsplit(url)
         port = parts.port
     except ValueError:
         raise hand.HandError("JUPITER_QUOTE_URL must be an https URL") from None
