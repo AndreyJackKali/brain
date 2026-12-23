@@ -135,12 +135,13 @@ def _is_entry(row):
 
 def load_queue(path):
     """Read the queue file. Returns a list of entries; a missing file is empty."""
-    if not os.path.exists(path):
-        return []
     try:
+        if not os.path.exists(path):
+            return []
         with open(path, "r", encoding="utf-8") as f:
-            lines = f.read().splitlines()
-    except (OSError, UnicodeDecodeError) as e:
+            text = f.read().removeprefix("\ufeff")
+            lines = text.splitlines()
+    except (OSError, UnicodeDecodeError, ValueError) as e:
         print(f"post-queue: cannot read {path}: {e}", file=sys.stderr)
         raise SystemExit(2)
     entries = []
@@ -172,8 +173,8 @@ def save_queue(path, entries):
             for entry in entries:
                 f.write(json.dumps(entry, sort_keys=True) + "\n")
         os.replace(tmp, path)
-    except OSError as e:
-        with contextlib.suppress(OSError):
+    except (OSError, ValueError) as e:
+        with contextlib.suppress(OSError, ValueError):
             os.unlink(tmp)
         print(f"post-queue: cannot write {path}: {e}", file=sys.stderr)
         raise SystemExit(2)
@@ -188,7 +189,7 @@ def locked(path):
         if parent:
             os.makedirs(parent, exist_ok=True)
         fd = os.open(path + ".lock", os.O_CREAT | os.O_RDWR, 0o600)
-    except OSError as e:
+    except (OSError, ValueError) as e:
         print(f"post-queue: cannot lock {path}: {e}", file=sys.stderr)
         raise SystemExit(2)
     try:
@@ -219,6 +220,10 @@ def close_expired(entries, at):
     return changed
 
 
+_VALUE_FLAGS = ("--queue", "--now", "--reason", "--since", "--days",
+                "--kind", "--ready", "--expires")
+
+
 def split_flags(argv):
     """Split --flag value pairs out of argv; the rest are positionals."""
     flags = {}
@@ -226,8 +231,9 @@ def split_flags(argv):
     i = 0
     while i < len(argv):
         arg = argv[i]
-        if arg in ("--queue", "--now", "--reason", "--since", "--days",
-                   "--kind", "--ready", "--expires") and i + 1 < len(argv):
+        if arg in _VALUE_FLAGS:
+            if i + 1 >= len(argv):
+                raise ValueError(f"{arg} requires a value")
             flags[arg[2:]] = argv[i + 1]
             i += 2
         else:
@@ -299,13 +305,13 @@ def cmd_add(flags, pos, at):
     kind = flags.get("kind", "thought")
     if kind not in KINDS:
         return fail(f"kind must be one of {', '.join(KINDS)}, got {kind!r}")
-    if flags.get("expires") and len(pos) > 2:
+    if "expires" in flags and len(pos) > 2:
         return fail("give expiry either positionally or with --expires, not both")
-    expiry_text = flags.get("expires") or (pos[2] if len(pos) > 2 else None)
+    expiry_text = flags["expires"] if "expires" in flags else (pos[2] if len(pos) > 2 else None)
     expires = parse_time(expiry_text)
     if expiry_text is not None and expires is None:
         return fail(f"expiry must be an ISO 8601 time, got {expiry_text!r}")
-    ready = parse_time(flags.get("ready")) if flags.get("ready") else at
+    ready = parse_time(flags["ready"]) if "ready" in flags else at
     if ready is None:
         return fail(f"ready must be an ISO 8601 time, got {flags['ready']!r}")
     path = flags.get("queue") or os.environ.get("POST_QUEUE_FILE") or default_queue_path()
@@ -422,14 +428,14 @@ def cmd_sent(flags, pos, at):
 
 
 def cmd_stats(flags, pos, at):
-    since_text = flags.get("since") or (pos[0] if pos else None)
-    if since_text is not None and flags.get("days"):
+    since_text = flags["since"] if "since" in flags else (pos[0] if pos else None)
+    if since_text is not None and "days" in flags:
         return fail("give --since or --days, not both")
     since = parse_time(since_text)
     if since_text is not None and since is None:
         return fail(f"bad time {since_text!r}")
     days = None
-    if flags.get("days"):
+    if "days" in flags:
         try:
             days = int(flags["days"])
             since = at - datetime.timedelta(days=days)
@@ -509,13 +515,16 @@ COMMANDS = {
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
-    flags, pos = split_flags(argv)
+    try:
+        flags, pos = split_flags(argv)
+    except ValueError as e:
+        return fail(str(e))
     if not pos or pos[0] not in COMMANDS:
         print("usage: post-queue <add|next|refused|sent|stats> ...", file=sys.stderr)
         return 1
     command = pos[0]
     at = parse_time(flags.get("now"))
-    if flags.get("now") and at is None:
+    if "now" in flags and at is None:
         return fail(f"bad --now time {flags['now']!r}")
     if at is None:
         at = now_utc()
