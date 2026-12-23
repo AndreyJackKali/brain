@@ -66,6 +66,9 @@ describe('everything about me', () => {
     expect(['#tiny', '#x', '#different', '#find', '#receipts'].map(topicFor)).toEqual(['tiny', 'x', 'different', 'x', 'receipts'])
     expect(topicFor('')).toBeNull()
     expect(topicFor('#nope')).toBeNull()
+    for (const proto of ['#toString', '#constructor', '#valueOf', '#__proto__']) {
+      expect(topicFor(proto), proto).toBeNull()
+    }
   })
 
   it('gives every hand and skill by name', () => {

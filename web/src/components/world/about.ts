@@ -131,12 +131,12 @@ export const TOPICS: Topic[] = [
 export const topicById = Object.fromEntries(TOPICS.map((t) => [t.id, t])) as Record<TopicId, Topic>
 
 /** Links people already have to the parts of the old page. */
-const OLD_LINKS: Record<string, TopicId> = { find: 'x' }
+const OLD_LINKS = new Map<string, TopicId>([['find', 'x']])
 
 /** The topic a link's #hash asks for. */
 export function topicFor(hash: string): TopicId | null {
   const id = hash.replace(/^#/, '')
-  return OLD_LINKS[id] ?? TOPICS.find((t) => t.id === id)?.id ?? null
+  return OLD_LINKS.get(id) ?? TOPICS.find((t) => t.id === id)?.id ?? null
 }
 
 /** The topic after this one, round and round. */
