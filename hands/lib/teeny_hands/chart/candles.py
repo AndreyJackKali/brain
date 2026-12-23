@@ -33,9 +33,12 @@ CREATE TABLE IF NOT EXISTS chart_candles (
 
 def _api_base() -> str:
     base = (hand.setting("CHART_API_BASE") or "https://api.coingecko.com/api/v3").strip().rstrip("/")
-    parsed = urllib.parse.urlsplit(base)
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
-        raise hand.HandError("chart: CHART_API_BASE must be an http:// or https:// URL")
+    try:
+        parsed = urllib.parse.urlsplit(base)
+    except ValueError as exc:
+        raise hand.HandError(f"chart: invalid CHART_API_BASE: {exc}") from exc
+    if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.query or parsed.fragment:
+        raise hand.HandError("chart: CHART_API_BASE must be an http:// or https:// URL without query or fragment")
     return base
 
 
