@@ -31,11 +31,13 @@ class ChangedSinceEdgeTest(unittest.TestCase):
             ["foo", "--state-dir", "", "--due"],
             ["foo", "--now", "--state-dir", str(self.dir), "--due"],
         ):
+            with self.assertRaisesRegex(ValueError, "needs a value", msg=repr(bad)):
+                mod.split_flags(bad)
             err = io.StringIO()
             with redirect_stderr(err):
                 rc = mod.main(bad)
             self.assertEqual(rc, 2, bad)
-            self.assertTrue(err.getvalue().strip(), bad)
+            self.assertIn("needs a value", err.getvalue(), bad)
 
     def test_load_state_accepts_bom_and_rejects_nan_or_oversize(self):
         state = {"hash": "abc", "gap_seconds": 3600, "next_at": "2026-12-23T10:00:00Z"}
