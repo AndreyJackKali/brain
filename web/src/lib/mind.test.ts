@@ -17,6 +17,11 @@ describe("loadMind payload validation", () => {
       { generatedAt: "2026-12-23T00:00:00Z", reflections: [], status: { mode: "langgraph", dryRun: false, model: "m" } },
       { generatedAt: "bad-date", reflections: [], status: { mode: "langgraph", dryRun: false, model: "m", queue: { pending: 0, done: 0, failed: 0 } } },
       { generatedAt: "2026-12-23T00:00:00Z", reflections: [], status: { mode: "unknown", dryRun: false, model: "m", queue: { pending: 0, done: 0, failed: 0 } } },
+      { generatedAt: "2026-12-23T00:00:00Z", reflections: [], status: { mode: "langgraph", dryRun: "false", model: "m", queue: { pending: 0, done: 0, failed: 0 } } },
+      { generatedAt: "2026-12-23T00:00:00Z", reflections: [], status: { mode: "langgraph", dryRun: false, model: 123, queue: { pending: 0, done: 0, failed: 0 } } },
+      { generatedAt: "2026-12-23T00:00:00Z", reflections: [], status: { mode: "langgraph", dryRun: false, model: "m", queue: { pending: 0, done: 0 } } },
+      { generatedAt: "2026-12-23T00:00:00Z", reflections: [], status: { mode: "langgraph", dryRun: false, model: "m", queue: { pending: -1, done: 0, failed: 0 } } },
+      { generatedAt: "2026-12-23T00:00:00Z", reflections: [], status: { mode: "langgraph", dryRun: false, model: "m", queue: { pending: 0, done: "2", failed: 0 } } },
     ]) {
       vi.stubGlobal("fetch", vi.fn(async () => Response.json(payload)))
       const feed = await loadMind()
