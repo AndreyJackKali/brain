@@ -4,7 +4,7 @@ breaking the desk."""
 
 from __future__ import annotations
 
-from teeny_hands.reddit import actions, ledger
+from teeny_hands.reddit import actions, ledger, rules
 from teeny_hands.tasks import queue
 
 from .support import COMMENT, THREAD, Scratch
@@ -29,6 +29,30 @@ class SettleTest(Scratch):
         settled = self.finish(out["task_id"], reddit={"permalink": "https://example.com/x"})
         self.assertEqual(settled["reddit"]["permalink_refused"], "https://example.com/x")
         self.assertEqual(self.rows()[0]["status"], "done")
+
+    def test_a_number_it_cannot_hold_never_loses_the_permalink(self):
+        own = "https://old.reddit.com/r/AI_Agents/comments/abc123/_/def456/"
+        for bad in (float("inf"), float("nan"), 10**400, 2**63, "--5", "\u00b2"):
+            with self.subTest(bad=str(bad)[:20]):
+                conn = rules.db()
+                try:
+                    conn.execute("DELETE FROM reddit_actions")
+                    conn.commit()
+                finally:
+                    conn.close()
+                out = actions.comment({"thread": THREAD, "body": "a comment"})
+                settled = self.finish(out["task_id"], reddit={
+                    "permalink": COMMENT, "handle": "teeny_test", "karma": {"post": bad, "comment": "-12"}, "age_days": bad})
+                self.assertEqual(settled.get("reddit", {}).get("permalink"), own)
+                self.assertEqual(self.rows()[0]["own"], "t1_def456")
+                conn = rules.db()
+                try:
+                    kept = conn.execute("SELECT karma_post, karma_comment, age_days FROM reddit_account"
+                                        " WHERE handle = 'teeny_test'").fetchone()
+                finally:
+                    conn.close()
+                self.assertEqual((kept[0], kept[1]), (None, -12))
+                self.assertIn(kept[2], (None, float(2**63)))
 
     def test_a_failed_task_marks_its_rows_failed(self):
         self.seen(THREAD)
