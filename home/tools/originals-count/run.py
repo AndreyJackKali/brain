@@ -78,12 +78,21 @@ class SourceError(Exception):
 # --- arguments -------------------------------------------------------------------------------------------
 
 
+_KNOWN_FLAGS = ("--days", "--until", "--source", "--json", "--log")
+
+
 def parse_args(argv: list[str], today: dt.date) -> dict:
     opts = {"days": str(DEFAULT_DAYS), "until": None, "log": False, "source": None}
     args = list(argv)
     while args:
         arg = args.pop(0)
-        name, eq, value = arg.lstrip("-").partition("=")
+        is_flag = arg.startswith("--")
+        if arg.startswith("-") and not is_flag:
+            raise Usage(f"unknown argument {arg!r}")
+        raw = arg[2:] if is_flag else arg
+        if raw.startswith("-"):
+            raise Usage(f"unknown argument {arg!r}")
+        name, eq, value = raw.partition("=")
         if name in ("json",) and not eq:
             continue  # the output is always JSON; kept so the documented call works
         if name == "log" and not eq:
@@ -92,10 +101,16 @@ def parse_args(argv: list[str], today: dt.date) -> dict:
         if name not in ("days", "until", "source"):
             raise Usage(f"unknown argument {arg!r}")
         if not eq:
-            if not arg.startswith("--") or not args:
+            if not is_flag or not args or args[0] in _KNOWN_FLAGS:
                 raise Usage(f"{arg} needs a value")
             value = args.pop(0)
+        if not value:
+            raise Usage(f"{arg} needs a value")
+        if name == "source" and "\x00" in value:
+            raise Usage("source path cannot contain NUL bytes")
         opts[name] = value
+    if not opts["days"].isascii() or not opts["days"].isdigit():
+        raise Usage(f"days must be a whole number, not {opts['days']!r}")
     try:
         days = int(opts["days"])
     except ValueError:
@@ -231,6 +246,8 @@ def read_head(read) -> int:
     head_text = read("head.json")
     if head_text is None:
         raise SourceError("head.json is missing: the receipts are not published")
+    if head_text.startswith("\ufeff"):
+        head_text = head_text[1:]
     try:
         seq = json.loads(head_text)["seq"]
     except RecursionError:
@@ -252,6 +269,8 @@ def load(read, first: dt.date, last: dt.date, skip: set[str] = frozenset()) -> l
         text = read(rel)
         if text is None:
             continue
+        if text.startswith("\ufeff"):
+            text = text[1:]
         for n, raw in enumerate(text.splitlines(), 1):
             if not raw.strip():
                 continue
@@ -269,8 +288,16 @@ def load(read, first: dt.date, last: dt.date, skip: set[str] = frozenset()) -> l
 
 def x_id_date(post_id) -> dt.date | None:
     """The UTC day an X id was made on: ids are snowflakes with their time in them."""
+    if isinstance(post_id, bool) or not isinstance(post_id, (str, int)):
+        return None
+    raw = str(post_id)
+    if not raw or not raw.isascii() or not raw.isdigit():
+        return None
     try:
-        ms = (int(str(post_id)) >> 22) + X_EPOCH_MS
+        value = int(raw)
+        if value <= 0:
+            return None
+        ms = (value >> 22) + X_EPOCH_MS
         return dt.datetime.fromtimestamp(ms / 1000, dt.timezone.utc).date()
     except (ValueError, OverflowError, OSError):
         return None
@@ -325,7 +352,11 @@ def count(head_seq: int, lines: list[dict], start: dt.date, end: dt.date) -> dic
             continue
         seen.add(post_id)
         quote_of = ref.get("quote_of")
-        posts.append((when, post_id, kind, None if quote_of is None else str(quote_of)))
+        if isinstance(quote_of, bool) or not isinstance(quote_of, (str, int)) or not str(quote_of):
+            quote_of_id = None
+        else:
+            quote_of_id = str(quote_of)
+        posts.append((when, post_id, kind, quote_of_id))
 
     days = {
         start + dt.timedelta(days=offset): {"originals": 0, "quotes": 0, "ids": []}
@@ -372,8 +403,18 @@ def log_path() -> str:
 def append_log(out: dict) -> None:
     path = log_path()
     os.makedirs(os.path.dirname(path), exist_ok=True)
+    prefix = ""
+    try:
+        with open(path, "rb") as existing:
+            existing.seek(0, os.SEEK_END)
+            if existing.tell() > 0:
+                existing.seek(-1, os.SEEK_END)
+                if existing.read(1) != b"\n":
+                    prefix = "\n"
+    except OSError:
+        pass
     with open(path, "a", encoding="utf-8") as fh:
-        fh.write(json.dumps(out, sort_keys=True) + "\n")
+        fh.write(prefix + json.dumps(out, sort_keys=True) + "\n")
 
 
 def main(argv: list[str], now: dt.datetime | None = None, read=None) -> int:
