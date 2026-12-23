@@ -107,3 +107,47 @@ class OAuth2Test(Scratch):
         self.assertEqual((form["grant_type"], form["code"]), ("authorization_code", "c1"))
         self.assertEqual([r[0] for r in self.stored()], ["token"])
         self.assertEqual(oauth2.access_token(Post()), "at-C")
+
+
+    def test_expires_in_rejects_bool_non_finite_and_overflow(self):
+        for bad in (True, float("inf"), float("nan"), 10**400):
+            (self.root / "state" / "hands.db").unlink(missing_ok=True)
+            post = Post((200, {"access_token": "at-B", "refresh_token": "rt-B", "expires_in": bad}))
+            self.assertEqual(oauth2.access_token(post), "at-B")
+            [(_, _, expires_at)] = self.stored()
+            self.assertEqual(expires_at, NOW + 7200.0)
+
+    def test_callback_refuses_malformed_url(self):
+        oauth2.connect()
+        with self.assertRaises(hand.Refused):
+            oauth2.callback("http://[bad/?code=c1&state=s1", Post())
+
+    def test_post_does_not_follow_redirects_and_bounds_response(self):
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        from threading import Thread
+
+        class RedirectHandler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+            def do_POST(self):
+                n = int(self.headers.get("Content-Length", "0"))
+                if n:
+                    self.rfile.read(n)
+                self.send_response(307)
+                self.send_header("Location", "http://127.0.0.1:9/steal")
+                self.end_headers()
+
+        srv = HTTPServer(("127.0.0.1", 0), RedirectHandler)
+        t = Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            status, body = oauth2._post(f"http://127.0.0.1:{srv.server_address[1]}/token", {"a": "b"}, "Basic secret")
+            self.assertEqual(status, 307)
+            self.assertEqual(body, {})
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_truncated_sealed_blob_raises_hand_error(self):
+        with self.assertRaises(hand.HandError):
+            oauth2._open("token", b"short")
