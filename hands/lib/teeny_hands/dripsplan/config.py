@@ -213,6 +213,7 @@ def read(path):
 
 def read_text(text, source="<config>"):
     """Parse JSON config text, or fall back to the YAML subset."""
+    text = text.removeprefix("\ufeff")
 
     def no_repeats(pairs):
         out = {}
