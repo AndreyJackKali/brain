@@ -15,7 +15,7 @@ class ChanCliEdgeTest(unittest.TestCase):
     def test_bounded_rejects_non_ascii_digits_underscores_and_non_ints_with_argument_type_error(self) -> None:
         parse = cli._bounded(1, 50, "--max")
         for bad in ("\u0665", "1_0", "+5", " 5 ", "abc", "", "0", "51", "-1"):
-            with self.assertRaises(argparse.ArgumentTypeError, msg=repr(bad)):
+            with self.assertRaisesRegex(argparse.ArgumentTypeError, r"^--max is 1\.\.50$", msg=repr(bad)):
                 parse(bad)
         self.assertEqual(parse("1"), 1)
         self.assertEqual(parse("50"), 50)
