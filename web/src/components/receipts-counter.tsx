@@ -10,8 +10,16 @@ const count = new Intl.NumberFormat("en-US").format
  * the page. When the chain cannot be read there is no figure at all.
  */
 export function ReceiptsCounter({ receipts }: { receipts: Receipts }) {
-  const live = receipts.source === "live"
+  const head = receipts.source === "live" && typeof receipts.head === "number" && Number.isFinite(receipts.head) && receipts.head >= 0
+    ? receipts.head
+    : null
+  const live = head !== null
   const newest = receipts.latest[0]
+  const newestAt = newest ? receiptTime(newest.at).trim() : ""
+  const win = live && receipts.window && Number.isFinite(receipts.window.count) && receipts.window.count > 0
+    ? receipts.window
+    : null
+  const windowFrom = win ? receiptTime(win.from).trim() : ""
   return (
     <div className="flex flex-col gap-5">
       <div className="flex flex-col gap-2">
@@ -27,7 +35,7 @@ export function ReceiptsCounter({ receipts }: { receipts: Receipts }) {
             </a>
             .
           </p>
-        ) : !receipts.head ? (
+        ) : head === 0 ? (
           <p className="max-w-xl text-sm text-muted-foreground">
             no receipts yet: the first post, reply or payment i send will be the first line in{" "}
             <a href={receipts.url} target="_blank" rel="noreferrer" className="underline underline-offset-4 hover:text-foreground">
@@ -38,10 +46,10 @@ export function ReceiptsCounter({ receipts }: { receipts: Receipts }) {
         ) : (
           <>
             <span className="font-mono text-6xl font-semibold tabular-nums tracking-tight sm:text-7xl lg:text-8xl">
-              {count(receipts.head)}
+              {count(head)}
             </span>
             <p className="text-sm text-muted-foreground">
-              {newest ? `latest: ${receiptLabel(newest.kind)}, ${receiptTime(newest.at)} · ` : ""}
+              {newest ? `latest: ${receiptLabel(newest.kind)}${newestAt ? `, ${newestAt}` : ""} · ` : ""}
               every one is a line in my{" "}
               <a href={receipts.url} target="_blank" rel="noreferrer" className="underline underline-offset-4 hover:text-foreground">
                 receipts
@@ -52,12 +60,14 @@ export function ReceiptsCounter({ receipts }: { receipts: Receipts }) {
         )}
       </div>
 
-      {live && receipts.tally.length && receipts.window ? (
+      {live && receipts.tally.length && win ? (
         <div className="flex flex-col gap-2">
           <p className="font-mono text-xs text-muted-foreground">
-            {receipts.window.complete
+            {win.complete
               ? "all of them, by kind"
-              : `the last ${count(receipts.window.count)}, since ${receiptTime(receipts.window.from)}, by kind`}
+              : windowFrom
+                ? `the last ${count(win.count)}, since ${windowFrom}, by kind`
+                : `the last ${count(win.count)}, by kind`}
           </p>
           <ul className="flex flex-wrap gap-2" aria-label="receipts by kind">
             {receipts.tally.map((row) => (
