@@ -87,6 +87,11 @@ FIRST_WINDOW_DAYS = 30
 #: which only ever makes the buy smaller.
 MAX_INFLOW_TXS = 200
 PAGE = 100
+#: The most signature pages read per token account and run: failed transactions
+#: are listed too, and an endpoint may repeat a page. More are left unread.
+MAX_PAGES = 50
+#: A token amount is a u64 on Solana: 20 digits.
+RAW_DIGITS = 20
 
 ROUTE_LABEL_CHARS = 200
 
@@ -106,7 +111,10 @@ def _usd(env: Mapping[str, str], key: str, ceiling: int, default: str | None = N
     raw = (env.get(key) or default or "").strip()
     if not raw:
         raise caps.CapsError(f"{key} is not set")
-    micro = caps.dollars_to_micro(raw, key)
+    try:
+        micro = caps.dollars_to_micro(raw, key)
+    except ArithmeticError:  # an exponent Decimal cannot scale ("1e999999")
+        raise caps.CapsError(f"{key} is above its ceiling of {ceiling}") from None
     if micro <= 0:
         raise caps.CapsError(f"{key} must be above zero")
     if micro > ceiling * caps.MICRO:
@@ -175,17 +183,27 @@ def clamp(share_micro: int, bounds: list[tuple[str, int]]) -> tuple[int, str]:
 # --- what the chain says (internal reads; `hands/wallet tiny` is the public verb) -------------
 
 
+UNKNOWN_OWNER = "?"
+
+
 def _signers(tx: Mapping[str, Any]) -> set[str]:
-    keys = (((tx.get("transaction") or {}).get("message") or {}).get("accountKeys")) or []
+    """Who signed it. Every transaction has a signer, so one that shows none
+    was not read, and money the team sent would look earned."""
+    node: Any = tx
+    for key in ("transaction", "message", "accountKeys"):
+        node = node.get(key) if isinstance(node, Mapping) else None
     out = set()
-    for key in keys:
-        if isinstance(key, Mapping) and key.get("signer"):
-            out.add(str(key.get("pubkey")))
+    for key in node if isinstance(node, list) else []:
+        if isinstance(key, Mapping) and key.get("signer") is True and isinstance(key.get("pubkey"), str):
+            out.add(key["pubkey"])
+    if not out:
+        raise hand.HandError("Solana RPC sent a transaction whose signers it could not read")
     return out
 
 
 def _deltas(tx: Mapping[str, Any], mint: str) -> dict[str, int]:
-    """{owner: post - pre} of one mint across a transaction's token balances."""
+    """{owner: post - pre} of one mint across a transaction's token balances;
+    a balance whose owner the RPC leaves out is UNKNOWN_OWNER's."""
     meta = tx.get("meta") or {}
     out: dict[str, int] = {}
     for sign, key in ((-1, "preTokenBalances"), (1, "postTokenBalances")):
@@ -196,7 +214,7 @@ def _deltas(tx: Mapping[str, Any], mint: str) -> dict[str, int]:
                 amount = int(row["uiTokenAmount"]["amount"])
             except (KeyError, TypeError, ValueError):
                 raise hand.HandError("Solana RPC sent a token balance it could not read") from None
-            owner = str(row.get("owner"))
+            owner = str(row.get("owner") or UNKNOWN_OWNER)
             out[owner] = out.get(owner, 0) + sign * amount
     return out
 
@@ -210,7 +228,12 @@ def earned_since(cluster: str, own: str, mint: str, since: float, team: frozense
     truncated = False
     for account in sorted(solana.token_accounts(cluster, own, mint)):
         before: str | None = None
+        pages = 0
         while not truncated:
+            if pages >= MAX_PAGES:
+                truncated = True
+                break
+            pages += 1
             options: dict[str, Any] = {"limit": PAGE, "commitment": "confirmed"}
             if before:
                 options["before"] = before
@@ -246,7 +269,7 @@ def earned_since(cluster: str, own: str, mint: str, since: float, team: frozense
         deltas = _deltas(tx, mint)
         gained = deltas.get(own, 0)
         senders = {owner for owner, delta in deltas.items() if delta < 0}
-        if gained <= 0 or senders & team:
+        if gained <= 0 or senders & team or UNKNOWN_OWNER in senders:
             continue
         earned += gained
         counted += 1
@@ -257,10 +280,12 @@ def earned_since(cluster: str, own: str, mint: str, since: float, team: frozense
 
 
 def _int_field(quote: Mapping[str, Any], key: str) -> int:
-    try:
-        value = int(str(quote[key]))
-    except (KeyError, TypeError, ValueError):
-        raise hand.Refused(f"the quote has no readable {key}", rule="quote") from None
+    # Plain ASCII digits only: int() would also read "1_000" and other scripts' digits.
+    text = str(quote.get(key))
+    digits = text.removeprefix("-")
+    if not (digits.isascii() and digits.isdigit()) or len(digits) > RAW_DIGITS:
+        raise hand.Refused(f"the quote has no readable {key}", rule="quote")
+    value = int(text)
     if value < 0:
         raise hand.Refused(f"the quote's {key} is negative", rule="quote")
     return value
@@ -318,6 +343,8 @@ def check_quote(quote: Any, amount: int, usdc: str, config: BuyConfig, checks: l
     # this reads it 100 times larger and refuses, never the other way round.
     if not impact.is_finite():
         raise hand.Refused("the quote has no readable price impact", rule="price_impact")
+    if abs(impact) > 1:  # the whole price; an exponent past that ("1e999999") cannot be scaled to bps
+        raise hand.Refused("the price impact is over 100%: Teeny does not move the market", rule="price_impact")
     impact_bps = math.ceil(abs(impact) * 10_000)
     if impact_bps > config.impact_bps:
         raise hand.Refused(f"the price impact is {impact_bps} bps, over {config.impact_bps}: Teeny does not move the market", rule="price_impact")
@@ -455,6 +482,8 @@ def buy_tiny(core: Core = hand.core) -> dict[str, Any]:
             ref = jupiter.quote(c.usdc_mint, OUTPUT_MINT, ref_amount, config.slippage_bps)
             if not isinstance(ref, Mapping) or ref.get("outputMint") != OUTPUT_MINT or ref.get("inputMint") != c.usdc_mint:
                 raise hand.Refused("the reference quote is not USDC to $TINY", rule="direction")
+            if ref.get("swapMode", "ExactIn") != "ExactIn" or _int_field(ref, "inAmount") != ref_amount:
+                raise hand.Refused("the reference quote is not for exactly the amount asked, so it measures no impact", rule="direction")
             measured = measured_impact_bps(amount, terms["out"], ref_amount, _int_field(ref, "outAmount"))
             if measured > config.impact_bps:
                 raise hand.Refused(
@@ -614,7 +643,7 @@ def _send(conn: Any, buy_id: int, c: caps.Caps, own: str, amount: int, terms: di
     }
     try:
         prepared = core("web3_swap_quote", params, timeout=60)
-    except hand.CoreError as exc:
+    except Exception as exc:  # noqa: BLE001 - a CoreError, or an answer hand.core could not read: nothing was signed
         store.update_buy(conn, buy_id, status="failed", error=str(exc)[:300])
         raise hand.HandError(f"buy {buy_id}: the core could not prepare the swap ({exc})") from None
     try:
@@ -628,14 +657,14 @@ def _send(conn: Any, buy_id: int, c: caps.Caps, own: str, amount: int, terms: di
     store.update_buy(conn, buy_id, quote_id=quote_id)
     try:
         why = simulate(c, own, tx_b64, amount, least)
-    except hand.HandError as exc:
+    except Exception as exc:  # noqa: BLE001 - whatever stopped it, an unsimulated swap is not signed
         why = f"the simulation could not run: {exc}"
     if why is not None:
         store.update_buy(conn, buy_id, status="failed", error=why[:300])
         raise hand.Refused(f"{why}; nothing was signed", rule="simulate", buy_id=buy_id)
     try:
         result = core("web3_swap_execute", {"quoteId": quote_id, "confirmed": True}, timeout=120)
-    except hand.CoreError as exc:
+    except Exception as exc:  # noqa: BLE001 - the execute was sent: whatever came back, it may have gone out
         store.update_buy(conn, buy_id, status="in_doubt", error=str(exc)[:300])
         raise hand.HandError(
             f"buy {buy_id} is in doubt: the execute was sent and did not come back ({exc}). "
