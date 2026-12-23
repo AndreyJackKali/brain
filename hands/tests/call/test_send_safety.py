@@ -7,10 +7,10 @@ from types import SimpleNamespace
 from urllib.parse import quote
 from unittest import mock
 
-from teeny_hands import hand
-from teeny_hands.call import request, send, services
-
 from . import support
+
+from teeny_hands import hand  # noqa: E402
+from teeny_hands.call import request, send, services  # noqa: E402
 
 
 class CallSendSafetyTest(support.Scratch):
