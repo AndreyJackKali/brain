@@ -110,7 +110,7 @@ def render(candles: list[tuple], path: Path) -> dict[str, Any]:
     if not candles:
         raise hand.Refused("chart: no candles to draw")
     for _ts, o, h, l, c in candles:
-        if not all(math.isfinite(v) for v in (o, h, l, c)) or not (
+        if not all(math.isfinite(v) for v in (o, h, l, c)) or min(o, h, l, c) < 0 or not (
             l <= h and l <= min(o, c) <= max(o, c) <= h
         ):
             raise hand.Refused("chart: bad candle range")
@@ -151,6 +151,8 @@ def render(candles: list[tuple], path: Path) -> dict[str, Any]:
     highs = [c[2] for c in candles]
     lows = [c[3] for c in candles]
     high, low = max(highs), min(lows)
+    if not math.isfinite(high - low):
+        raise hand.Refused("chart: bad candle range")
     span = (high - low) or 1.0
     plot_h = HEIGHT - MARGIN_T - MARGIN_B
     plot_w = WIDTH - MARGIN_L - MARGIN_R
