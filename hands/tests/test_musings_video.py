@@ -31,7 +31,8 @@ SHOTS = ((1, "the machines will hold an election and forget to tell the humans a
          (1, "the humans will march in a parade to celebrate their new status as furniture."),
          (2, LATER))
 ACTION = "Wide shot: tiny ushers scatter in a blue hall as the moon lowers itself through the roof; slow crane down."
-ANSWER = {"why": "it has a door", "logline": "the moon takes a night job", "setting": "a blue paper hall",
+PLAN = {key: f"the {key}" for key in mv.PLAN}
+ANSWER = {"story": PLAN, "why": "it has a door", "logline": "the moon takes a night job", "setting": "a blue paper hall",
           "style": "cut paper, ink blue", "score": "one slow organ",
           "beats": [{"text": n, "narration": words, "action": ACTION, "sfx": ["a soft click"]} for n, words in SHOTS]}
 TEXTS = [{"text": SAID}, {"text": LATER}, {"text": DATED}]
@@ -47,7 +48,7 @@ class Case(unittest.TestCase):
         self.said = [SAID, LATER]
         self.verdicts = [{"ok": True}]
         self.answers = [ANSWER]
-        for name, value in (("ROOT", self.root), ("hand", self.hand), ("ask", self.ask)):
+        for name, value in (("BEATS", (3, 6)), ("ROOT", self.root), ("hand", self.hand), ("ask", self.ask)):
             patcher = mock.patch.object(mv, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -65,6 +66,7 @@ class Case(unittest.TestCase):
 
     def ask(self, message):
         self.asked = message
+        self.asks = [*getattr(self, "asks", []), message]
         return json.dumps(self.answers.pop(0) if len(self.answers) > 1 else self.answers[0])
 
     def run_it(self, *argv):
@@ -92,7 +94,7 @@ class ScriptTest(Case):
         self.answers = [wrong, ANSWER]
         code, out = self.run_it("--takes", "1", "--news")
         self.assertEqual(code, 0, out)
-        self.assertIn("is not text 1's exact words", self.asked)
+        self.assertIn("is not text 1's exact words", self.asks[1])
         self.assertNotIn("merely", out)
 
     def test_a_line_with_a_date_or_said_twice_is_refused(self):
@@ -191,6 +193,19 @@ class ScriptTest(Case):
         self.assertIn(self.said[0], self.asked)
         self.assertEqual([r.get("redo_of") for r in mv.scripts()].count(old["id"]), 1)
         self.assertEqual(len(mv.scripts()), 2)
+
+    def test_a_film_with_no_flaw_in_its_story_goes_back(self):
+        bare = {**ANSWER, "story": {**PLAN, "flaw": " "}}
+        self.assertEqual(mv.problems(bare, TEXTS), ["story.flaw is missing"])
+
+    def test_the_draft_is_edited_and_a_cut_that_cannot_be_made_leaves_it(self):
+        self.answers = [ANSWER, {**ANSWER, "logline": "the moon, sharper"}]
+        self.assertIn("the moon, sharper", self.run_it("--takes", "1", "--news")[1])
+        self.answers = [ANSWER, {**ANSWER, "beats": []}]
+        code, out = self.run_it("--takes", "1", "--news", "a bridge opens")
+        self.assertEqual(code, 0, out)
+        self.assertIn(ANSWER["logline"], out)
+        self.assertIn("cut it hard", self.asked)
 
     def test_a_line_in_the_first_person_is_refused(self):
         def told(words):

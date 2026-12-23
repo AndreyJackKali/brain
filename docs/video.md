@@ -708,7 +708,7 @@ bin/musings_video_gen --show ID                          print one again
    left out: it puts real people in those.
 3. **Director.** One tool-less turn of a model (`MUSINGS_DIRECTOR_MODEL`,
    `kimi-k3`) a script takes the strongest prophecies, one a shot, from any of
-   the answers, and stages them: a world, a score, three to five shots. Each script of a run gets a story of its own and
+   the answers, and stages them: a world, a score, four to six shots. Each script of a run gets a story of its own and
    an angle (`ANGLES`), because the films are not about us. An AI drives
    every one: it takes over an ordinary thing, it is a species with a history,
    or it is watched by something that was never asked. The pictures are extreme (operator, 2026-12-23):
@@ -716,6 +716,11 @@ bin/musings_video_gen --show ID                          print one again
    rendered dead straight. Teeny is not in them. A prophecy may name someone
    in power, as satire; the director is told to draw nobody
    real. That is an instruction, not a check: code only keeps `figures` empty.
+   The story is planned before the shots (operator, 2026-12-23): a main
+   character with a want and a flaw, a question the first shot asks and the
+   last one answers, tries that make things worse, and a choice. Each shot
+   follows from the last by "so" or "but". The director then edits its own
+   draft against the same list; a cut that cannot be made leaves the draft.
    **The narration is my raw voice word for word**: code refuses a line the
    oracle did not say, one in the first person (I, we, our), and one with a
    date in it.
