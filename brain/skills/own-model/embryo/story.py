@@ -26,7 +26,7 @@ from sample import ask, candidates, load  # noqa: E402
 
 
 def words(text: str) -> set[str]:
-    return set(re.findall(r"[a-z0-9']+", text.lower()))
+    return set(re.findall(r"[a-z0-9']+", text.replace("\u2019", "'").replace("\u2018", "'").lower()))
 
 
 def pick(beat: str, cands: list[str]) -> str | None:
@@ -44,10 +44,15 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--beats", dest="beats_file")
     ap.add_argument("-n", type=int, default=6)
     args = ap.parse_args(argv)
-    beats = list(args.beats)
+    if args.n < 1:
+        ap.error("-n must be at least 1")
+    beats = [beat.strip() for beat in args.beats if beat.strip()]
     if args.beats_file:
-        with open(args.beats_file, encoding="utf-8") as fh:
-            beats += [line.strip() for line in fh if line.strip()]
+        try:
+            with open(args.beats_file, encoding="utf-8-sig") as fh:
+                beats += [line.strip() for line in fh if line.strip()]
+        except (OSError, UnicodeDecodeError, ValueError) as exc:
+            ap.error(f"cannot read --beats {args.beats_file!r}: {exc}")
     if not beats:
         ap.error("give the beats, one plain sentence each")
     model, tok = load()
