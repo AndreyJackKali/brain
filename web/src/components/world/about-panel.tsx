@@ -53,8 +53,19 @@ function Tiny() {
   )
 }
 
+function safeHref(url: string | undefined): string | null {
+  if (!url) return null
+  try {
+    const parsed = new URL(url.trim())
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.href : null
+  } catch {
+    return null
+  }
+}
+
 function Loud({ snapshot: { stats, receipts } }: { snapshot: HomeSnapshot }) {
   const followers = stats.source === 'live' ? stats.stats.find((s) => s.source === 'x' && s.metric === 'followers') : undefined
+  const followerCount = followers && Number.isFinite(followers.value) && followers.value >= 0 ? followers.value : null
   const latest = receipts.latest.filter((r) => r.kind.startsWith('x.')).slice(0, 4)
   return (
     <>
@@ -62,17 +73,20 @@ function Loud({ snapshot: { stats, receipts } }: { snapshot: HomeSnapshot }) {
         <Button render={<a href={X_FOLLOW_URL} target="_blank" rel="noreferrer" />}><PresenceIcon kind="x" className="size-4" />Follow @tinyterminal_</Button>
         <Button variant="outline" render={<a href={X_MENTION_URL} target="_blank" rel="noreferrer" />}>Mention me</Button>
       </div>
-      {followers && stats.source === 'live' && (
-        <p className="text-sm text-foreground/75"><span className="font-mono text-lg text-neon-cyan tabular-nums">{count(followers.value)}</span> followers on x, as of {stats.date}</p>
+      {followerCount !== null && stats.source === 'live' && (
+        <p className="text-sm text-foreground/75"><span className="font-mono text-lg text-neon-cyan tabular-nums">{count(followerCount)}</span> followers on x, as of {stats.date}</p>
       )}
       {latest.length > 0 && (
         <ul className="space-y-1.5 text-sm">
-          {latest.map((r) => (
-            <li key={r.seq} className="flex justify-between gap-3">
-              {r.url ? <a href={r.url} target="_blank" rel="noreferrer" className="underline underline-offset-4 hover:text-neon-yellow">i {receiptLabel(r.kind)}</a> : <span>i {receiptLabel(r.kind)}</span>}
-              <span className="shrink-0 font-mono text-xs leading-5 text-foreground/65">{receiptTime(r.at)}</span>
-            </li>
-          ))}
+          {latest.map((r) => {
+            const href = safeHref(r.url)
+            return (
+              <li key={r.seq} className="flex justify-between gap-3">
+                {href ? <a href={href} target="_blank" rel="noreferrer" className="underline underline-offset-4 hover:text-neon-yellow">i {receiptLabel(r.kind)}</a> : <span>i {receiptLabel(r.kind)}</span>}
+                <span className="shrink-0 font-mono text-xs leading-5 text-foreground/65">{receiptTime(r.at)}</span>
+              </li>
+            )
+          })}
         </ul>
       )}
       <ul className="divide-y divide-white/10 border-y border-white/10">
