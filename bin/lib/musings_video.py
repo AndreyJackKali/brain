@@ -318,6 +318,8 @@ def ask(message: str) -> str:
         except subprocess.TimeoutExpired:
             error = f"no answer in {TURN_SECS} s"
             continue
+        except OSError as exc:
+            raise Stop(f"the director could not be started: {exc}") from exc
         if done.returncode == 0:
             try:
                 got = json.loads(done.stdout)
@@ -350,7 +352,8 @@ def problems(answer: Json, musings: list[Json]) -> list[str]:
     out = [f"{key} is missing" for key in ("logline", "setting", "style", "score")
            if not isinstance(answer.get(key), str) or not answer[key].strip()]
     plan = answer.get("story") if isinstance(answer.get("story"), dict) else {}
-    out += [f"story.{key} is missing" for key in PLAN if not str(plan.get(key) or "").strip()]
+    out += [f"story.{key} is missing" for key in PLAN
+            if not isinstance(plan.get(key), str) or not plan[key].strip()]
     total, told = 0, []
     for n, beat in enumerate(beats, 1):
         if re.search(r"\bteeny\b", str(beat.get("action") or ""), re.I):
@@ -497,7 +500,7 @@ def redo(old: Json, note: str, takes: int) -> list[Json]:
              f"other. What to change: {note or 'make it sharper'}\n")
     return deal([lambda n=n: direct([story], kept + fresh[n::takes], film["aspect"], again=again,
                                     angle="the same AI and the same subject as the film below.")
-                 for n in range(takes)], {"redo_of": old["id"], "note": note})
+                 for n in range(takes)], {"redo_of": old["id"], "note": note, "stories": old.get("stories") or [story["id"]]})
 
 
 def script(run: Json) -> str:

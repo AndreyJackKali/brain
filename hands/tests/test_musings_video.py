@@ -38,6 +38,9 @@ ANSWER = {"story": PLAN, "why": "it has a door", "logline": "the moon takes a ni
 TEXTS = [{"text": SAID}, {"text": LATER}, {"text": DATED}]
 
 
+REAL_ASK = mv.ask
+
+
 class Case(unittest.TestCase):
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
@@ -185,7 +188,8 @@ class ScriptTest(Case):
 
     def test_a_redo_keeps_the_old_words_in_reach_and_the_old_script(self):
         self.run_it("--takes", "1", "--news")
-        old = mv.scripts()[0]
+        old = {**mv.scripts()[0], "stories": ["digg:a1", "digg:b2"]}
+        mv.save(old)
         self.said = ["the machines will be very quiet about it, and then they will not be."]
         code, out = self.run_it("--redo", old["id"], "--note", "more machine", "--takes", "1")
         self.assertEqual(code, 0, out)
@@ -193,10 +197,17 @@ class ScriptTest(Case):
         self.assertIn(self.said[0], self.asked)
         self.assertEqual([r.get("redo_of") for r in mv.scripts()].count(old["id"]), 1)
         self.assertEqual(len(mv.scripts()), 2)
+        self.assertEqual([r["stories"] for r in mv.scripts()], [old["stories"]] * 2)
 
     def test_a_film_with_no_flaw_in_its_story_goes_back(self):
         bare = {**ANSWER, "story": {**PLAN, "flaw": " "}}
         self.assertEqual(mv.problems(bare, TEXTS), ["story.flaw is missing"])
+        self.assertEqual(mv.problems({**ANSWER, "story": {**PLAN, "hero": {"name": "x"}}}, TEXTS), ["story.hero is missing"])
+
+    def test_a_director_that_cannot_be_started_is_a_refusal_not_a_crash(self):
+        with mock.patch.object(mv.subprocess, "run", side_effect=OSError("no bin/oh")), \
+                self.assertRaisesRegex(mv.Stop, "could not be started"):
+            REAL_ASK("hello")
 
     def test_the_draft_is_edited_and_a_cut_that_cannot_be_made_leaves_it(self):
         self.answers = [ANSWER, {**ANSWER, "logline": "the moon, sharper"}]
