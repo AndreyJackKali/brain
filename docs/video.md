@@ -712,12 +712,15 @@ bin/musings_video_gen --show ID                          print one again
    or it goes absurdly wrong. The pictures are extreme (operator, 2026-12-23):
    each one a colossal grotesque thing made of the idea under the words,
    rendered dead straight. Teeny is not in them. A prophecy may name someone
-   in power, as satire; nobody real is ever drawn (`figures` is empty).
+   in power, as satire; the director is told to draw nobody
+   real. That is an instruction, not a check: code only keeps `figures` empty.
    **The narration is my raw voice word for word**: code refuses a line the
    oracle did not say, one dated this year or before, and one that goes back
    in time.
 4. **Check.** `hands/guard film`, as every film. A refusal goes back to the
    director, who gets three tries in all.
 
-Scripts are `state/musings_video/<id>.json`, in the shape `hands/film` takes
-(§12) for when the script is right. No job runs this.
+Scripts are `state/musings_video/<id>.json`: the film and its story, and what
+made them (`musings`, `why`). When a script is right, `jq '{film, story}'` is
+what `hands/film make` (§12) takes; it draws in the house style and drops
+`style`. No job runs this.

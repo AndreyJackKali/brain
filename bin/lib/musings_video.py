@@ -316,7 +316,8 @@ def problems(answer: Json, musings: list[Json]) -> list[str]:
     for n, beat in enumerate(beats, 1):
         if re.search(r"\bteeny\b", str(beat.get("action") or ""), re.I):
             out.append(f"shot {n} shows Teeny, who is not in these films")
-        words, text = " ".join(str(beat.get("narration") or "").split()), beat.get("text")
+        said, text = beat.get("narration"), beat.get("text")
+        words = " ".join(said.split()) if isinstance(said, str) else ""
         if not words:
             out.append(f"shot {n} has no narration")
             continue
@@ -376,7 +377,11 @@ def direct(stories: list[Json], musings: list[Json], aspect: str, avoid: list[st
             film, used = film_of(answer, aspect), [musings[b["text"] - 1] for b in answer["beats"]]
             said = list(dict.fromkeys(m["text"] for m in used))
             story = next(s for s in stories if s["id"] == used[0]["story"])
-            code, verdict = hand("guard", "film", body={"film": film, "story": story}, timeout=600)
+            # The guard knows no "style" and would drop it unread, so it reads it
+            # in the first shot, which has room (it cuts a setting at 300).
+            one = film["beats"][0]
+            seen = {**film, "beats": [{**one, "action": f"{one['action']} Style: {film['style']}"}, *film["beats"][1:]]}
+            code, verdict = hand("guard", "film", body={"film": seen, "story": story}, timeout=600)
             if code == 0 and verdict.get("ok"):
                 return {"film": film, "story": story, "musings": said, "why": str(answer.get("why") or "")}
             wrong = [why(verdict)]
@@ -400,7 +405,7 @@ def write(given: list[str], aspect: str, takes: int) -> list[Json]:
     else:
         hands_of = [deal for deal in (musings[n::takes] for n in range(takes)) if deal]
     avoid = [f"{run['film']['logline']} ({run['film']['setting']})" for run in scripts()[-LAST:]]
-    stamp = f"{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}-{secrets.token_hex(2)}"
+    stamp = f"{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}-{secrets.token_hex(4)}"
 
     def one(deal: list[Json], future: str) -> Json | str:
         try:
@@ -410,6 +415,9 @@ def write(given: list[str], aspect: str, takes: int) -> list[Json]:
 
     with ThreadPoolExecutor(takes) as pool:
         made = list(pool.map(one, hands_of, FUTURES))
+    for n, got in enumerate(made, 1):
+        if isinstance(got, str):
+            print(f"script {n} left out: {got}", file=sys.stderr)
     runs = [{"id": f"{stamp}-{n}", **got} for n, got in enumerate(made, 1) if isinstance(got, dict)]
     if not runs:
         raise Stop("; ".join(dict.fromkeys(str(got) for got in made)))

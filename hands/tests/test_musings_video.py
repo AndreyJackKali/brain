@@ -59,6 +59,7 @@ class Case(unittest.TestCase):
         if name == "musings":
             return 0, {"musings": self.said if argv[0].startswith(mv.FRAMES[0][:40]) else []}
         if name == "guard":
+            self.checked = body["film"]
             return 0, self.verdicts.pop(0) if len(self.verdicts) > 1 else self.verdicts[0]
         raise AssertionError(f"a script needs no hands/{name}")
 
@@ -136,6 +137,29 @@ class ScriptTest(Case):
             code, out = self.run_it("--news", "a bridge opens")
         self.assertEqual(code, 1)
         self.assertIn("500 musings are spent", out)
+
+    def test_narration_that_is_not_text_is_refused_not_a_crash(self):
+        beats = [{**ANSWER["beats"][0], "narration": 2127}, *ANSWER["beats"][1:]]
+        self.assertIn("shot 1 has no narration", mv.problems({**ANSWER, "beats": beats}, TEXTS))
+
+    def test_the_guard_reads_the_style_too(self):
+        self.run_it("--takes", "1")
+        self.assertIn(ANSWER["style"], guard_film.shape(self.checked)[0]["beats"][0]["action"])
+        self.assertEqual(mv.scripts()[0]["film"]["beats"][0]["action"], ACTION)
+
+    def test_a_script_left_out_says_why(self):
+        err = io.StringIO()
+        made = iter([{"film": {}}, mv.Stop("b2 shows a coin")])
+        def direct(*_):
+            got = next(made)
+            if isinstance(got, Exception):
+                raise got
+            return got
+        with mock.patch.object(mv, "news", lambda given: []), mock.patch.object(mv, "direct", direct), \
+                mock.patch.object(mv, "muse", lambda stories: [{"story": s, "text": s} for s in "ab"]), \
+                mock.patch.object(mv, "save"), contextlib.redirect_stderr(err):
+            self.assertEqual(len(mv.write([], "16:9", 2)), 1)
+        self.assertIn("b2 shows a coin", err.getvalue())
 
     def test_a_shot_that_shows_teeny_is_refused(self):
         answer = {"beats": [{"text": 1, "narration": "x", "action": "A press the size of a hill. Teeny waters a fern."}] * 3}
