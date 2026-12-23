@@ -35,13 +35,14 @@ class ThreadWalkEdgeTest(unittest.TestCase):
 
     def test_call_handles_non_utf8_broker_output_and_nul_cli(self) -> None:
         fake = self.dir / "bad_broker.py"
-        fake.write_text("#!/usr/bin/env python3\nimport sys\nsys.stdout.buffer.write(b'\xff\xfeok\n')\n", encoding="utf-8")
+        fake.write_text("#!/usr/bin/env python3\nimport sys\nsys.stdout.buffer.write(b'\\xff\\xfeok\\n')\n", encoding="utf-8")
         fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
         orig = os.environ.get("TEENY_CLI")
         try:
             os.environ["TEENY_CLI"] = str(fake)
             res = self.tw.call("/posts/x/comments")
             self.assertEqual(res["status"], "error")
+            self.assertIn("not valid UTF-8", res["raw"])
         finally:
             if orig is None:
                 os.environ.pop("TEENY_CLI", None)
