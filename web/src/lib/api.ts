@@ -7,9 +7,24 @@
  * path taken off.
  */
 export function apiUrl(path: string): string | undefined {
-  const base = process.env.MIND_API_URL ?? process.env.MIND_FEED_URL?.replace(/\/mind\/?$/, '')
-  if (!base) return undefined
-  return `${base.replace(/\/$/, '')}${path}`
+  const api = process.env.MIND_API_URL?.trim()
+  const feed = process.env.MIND_FEED_URL?.trim()
+  const rawBase = api || feed
+  if (!rawBase) return undefined
+  let parsed: URL
+  try {
+    parsed = new URL(rawBase)
+  } catch {
+    return undefined
+  }
+  if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname) {
+    return undefined
+  }
+  if (parsed.search || parsed.hash) return undefined
+  let basePath = parsed.pathname.replace(/\/+$/, '')
+  if (!api) basePath = basePath.replace(/\/mind$/, '')
+  const suffix = !path ? '' : path.startsWith('/') ? path : `/${path}`
+  return `${parsed.origin}${basePath}${suffix}`
 }
 
 /**
