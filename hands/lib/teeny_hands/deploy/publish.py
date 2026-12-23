@@ -228,6 +228,7 @@ def listing(max_rows: int = 50) -> Json:
 def unpublish(site: str, note: str) -> Json:
     if not isinstance(site, str) or not SLUG.fullmatch(site):
         raise hand.Refused("that is not a site name", rule="name")
+    site_url = url_of(site)
     with hand.lock("deploy"):
         live = root() / site
         if live.is_symlink() or not live.is_dir():
@@ -237,7 +238,7 @@ def unpublish(site: str, note: str) -> Json:
         try:
             with hand.transaction(conn):
                 conn.execute("INSERT INTO deploys (site, at, files, bytes, url, status, note) VALUES (?, ?, 0, 0, ?, 'unpublished', ?)",
-                             (site, hand.now(), url_of(site), (note or "")[:300]))
+                             (site, hand.now(), site_url, (note or "")[:300]))
         finally:
             conn.close()
     return {"unpublished": site}
