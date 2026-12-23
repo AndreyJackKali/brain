@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest"
-import { assemble, parseReceipts, receiptFiles, receiptUrl } from "./receipts"
+import { afterEach, describe, expect, it, vi } from "vitest"
+import { assemble, loadReceipts, parseReceipts, receiptCount, receiptFiles, receiptLabel, receiptUrl } from "./receipts"
 
 // Three lines exactly as bin/lib/receipts.py writes them (canonical JSON,
 // sorted keys), taken from teenydroid/diary receipts/2026/11/2026-11-11.jsonl.
@@ -108,5 +108,61 @@ describe("assemble", () => {
     expect(result.latest).toEqual([])
     expect(result.tally).toEqual([])
     expect(result.window).toBeUndefined()
+  })
+})
+
+describe("receipt edge cases", () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it("ignores Object.prototype keys in receiptLabel and receiptCount", () => {
+    expect(receiptLabel("toString")).toBe("toString")
+    expect(receiptCount("toString", 5)).toBe("5 × toString")
+    expect(receiptCount("constructor", 1)).toBe("1 × constructor")
+  })
+
+  it("rejects non-string wallet cluster arrays and array refs", () => {
+    const signature = "5".repeat(40) + "abcdefghijkmnopqrstuvwxyzABCDEFGH"
+    expect(receiptUrl("wallet.paid", { signature, cluster: ["mainnet"] })).toBeUndefined()
+    expect(receiptUrl("x.post", ["2120505677848174620"] as unknown as Record<string, unknown>)).toBeUndefined()
+  })
+
+  it("accepts UTF-8 BOM in parseReceipts and rejects impossible calendar dates in receiptFiles", () => {
+    const parsed = parseReceipts("\uFEFF" + DAY_ONE)
+    expect(parsed.map((r) => r.seq)).toEqual([3, 2, 1])
+    expect(receiptFiles([
+      "2026/02/2026-02-31.jsonl",
+      "2026/13/2026-13-01.jsonl",
+      "2026/02/2026-02-28.jsonl",
+    ])).toEqual(["receipts/2026/02/2026-02-28.jsonl"])
+  })
+
+  it("clamps negative latest and tracks max seq across all receipts in assemble", () => {
+    expect(assemble(5, [DAY_TWO, DAY_ONE], -1).latest).toEqual([])
+    expect(assemble(5, [DAY_TWO, DAY_ONE], 0).latest).toEqual([])
+    // Out-of-order files: DAY_ONE first, DAY_TWO second still raises head to max seq 5.
+    expect(assemble(2, [DAY_ONE, DAY_TWO], 2).head).toBe(5)
+  })
+
+  it("handles BOM head.json and does not treat an empty day file as a read failure", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (url: string | URL) => {
+      const s = String(url)
+      if (s.endsWith("/head.json")) return new Response('\uFEFF{"seq":3}', { status: 200 })
+      if (s.includes("/git/trees/")) {
+        return Response.json({
+          tree: [
+            { path: "2026/11/2026-11-12.jsonl" },
+            { path: "2026/11/2026-11-11.jsonl" },
+          ],
+          truncated: false,
+        })
+      }
+      if (s.endsWith("2026-11-12.jsonl")) return new Response("", { status: 200 })
+      if (s.endsWith("2026-11-11.jsonl")) return new Response(DAY_ONE, { status: 200 })
+      return new Response("", { status: 404 })
+    }))
+    const res = await loadReceipts({ latest: 5, days: 5 })
+    expect(res.source).toBe("live")
+    expect(res.head).toBe(3)
+    expect(res.latest.map((r) => r.seq)).toEqual([3, 2, 1])
   })
 })
