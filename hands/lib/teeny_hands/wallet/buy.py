@@ -91,7 +91,8 @@ PAGE = 100
 #: are listed too, and an endpoint may repeat a page. More are left unread.
 MAX_PAGES = 50
 #: A token amount is a u64 on Solana: 20 digits.
-RAW_DIGITS = 20
+MAX_RAW = 2**64 - 1
+RAW_DIGITS = len(str(MAX_RAW))
 
 ROUTE_LABEL_CHARS = 200
 
@@ -203,18 +204,24 @@ def _signers(tx: Mapping[str, Any]) -> set[str]:
 
 def _deltas(tx: Mapping[str, Any], mint: str) -> dict[str, int]:
     """{owner: post - pre} of one mint across a transaction's token balances;
-    a balance whose owner the RPC leaves out is UNKNOWN_OWNER's."""
+    each unnamed balance is tracked by its accountIndex so one unnamed credit
+    cannot mask another unnamed sender's debit."""
     meta = tx.get("meta") or {}
     out: dict[str, int] = {}
     for sign, key in ((-1, "preTokenBalances"), (1, "postTokenBalances")):
-        for row in meta.get(key) or []:
+        for idx, row in enumerate(meta.get(key) or []):
             if not isinstance(row, Mapping) or row.get("mint") != mint:
                 continue
             try:
                 amount = int(row["uiTokenAmount"]["amount"])
             except (KeyError, TypeError, ValueError):
                 raise hand.HandError("Solana RPC sent a token balance it could not read") from None
-            owner = str(row.get("owner") or UNKNOWN_OWNER)
+            raw_owner = row.get("owner")
+            if isinstance(raw_owner, str) and raw_owner:
+                owner = raw_owner
+            else:
+                acct_idx = row.get("accountIndex")
+                owner = f"{UNKNOWN_OWNER}:{acct_idx}" if acct_idx is not None else f"{UNKNOWN_OWNER}:{key}:{idx}"
             out[owner] = out.get(owner, 0) + sign * amount
     return out
 
@@ -269,7 +276,7 @@ def earned_since(cluster: str, own: str, mint: str, since: float, team: frozense
         deltas = _deltas(tx, mint)
         gained = deltas.get(own, 0)
         senders = {owner for owner, delta in deltas.items() if delta < 0}
-        if gained <= 0 or senders & team or UNKNOWN_OWNER in senders:
+        if gained <= 0 or senders & team or any(s.startswith(UNKNOWN_OWNER) for s in senders):
             continue
         earned += gained
         counted += 1
@@ -288,6 +295,8 @@ def _int_field(quote: Mapping[str, Any], key: str) -> int:
     value = int(text)
     if value < 0:
         raise hand.Refused(f"the quote's {key} is negative", rule="quote")
+    if value > MAX_RAW:
+        raise hand.Refused(f"the quote's {key} is above u64", rule="quote")
     return value
 
 
@@ -343,7 +352,7 @@ def check_quote(quote: Any, amount: int, usdc: str, config: BuyConfig, checks: l
     # this reads it 100 times larger and refuses, never the other way round.
     if not impact.is_finite():
         raise hand.Refused("the quote has no readable price impact", rule="price_impact")
-    if abs(impact) > 1:  # the whole price; an exponent past that ("1e999999") cannot be scaled to bps
+    if impact.copy_abs() > 1:  # the whole price; copy_abs avoids Decimal context Overflow on e.g. "1e2000000"
         raise hand.Refused("the price impact is over 100%: Teeny does not move the market", rule="price_impact")
     impact_bps = math.ceil(abs(impact) * 10_000)
     if impact_bps > config.impact_bps:

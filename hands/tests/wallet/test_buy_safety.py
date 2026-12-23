@@ -70,6 +70,17 @@ class EarnedTest(unittest.TestCase):
         got = self.earned(unnamed, inflow("named", T0 - HOUR, 4 * 10**6))
         self.assertEqual((got["micro"], got["transactions"]), (4 * 10**6, 1))
 
+    def test_an_unnamed_credit_cannot_offset_an_unnamed_sender_debit(self):
+        mixed = inflow("mixed-unnamed", T0 - HOUR, 500 * 10**6)
+        meta = mixed[1]["meta"]
+        meta["preTokenBalances"][0]["accountIndex"] = 0
+        meta["postTokenBalances"][0]["accountIndex"] = 0
+        del meta["preTokenBalances"][0]["owner"], meta["postTokenBalances"][0]["owner"]
+        meta["preTokenBalances"].append({"accountIndex": 9, "mint": USDC_MAINNET, "uiTokenAmount": {"amount": "0"}})
+        meta["postTokenBalances"].append({"accountIndex": 9, "mint": USDC_MAINNET, "uiTokenAmount": {"amount": str(600 * 10**6)}})
+        got = self.earned(mixed, inflow("named", T0 - HOUR, 4 * 10**6))
+        self.assertEqual((got["micro"], got["transactions"]), (4 * 10**6, 1))
+
     def test_a_page_that_repeats_for_ever_ends_and_is_said_to_be_cut(self):
         failed = [{"signature": f"failed-{i}", "err": {"InstructionError": [0, "Custom"]}, "blockTime": int(T0 - HOUR)} for i in range(buy.PAGE)]
 
@@ -97,7 +108,7 @@ class QuoteTest(unittest.TestCase):
         return caught.exception.reason
 
     def test_a_price_impact_no_decimal_can_scale_is_refused_by_its_rule(self):
-        for impact in ("1e999999", "-1e999999", "1e5000", "1.01", "NaN", "Infinity"):
+        for impact in ("1e2000000", "-1e2000000", "1e999999", "-1e999999", "1e5000", "1.01", "NaN", "Infinity"):
             with self.subTest(impact=impact):
                 self.refused("price_impact", priceImpactPct=impact)
 
@@ -106,6 +117,7 @@ class QuoteTest(unittest.TestCase):
             with self.subTest(amount=amount):
                 self.assertIn("no readable outAmount", self.refused("quote", outAmount=amount))
         self.assertIn("outAmount is negative", self.refused("quote", outAmount="-5"))
+        self.assertIn("outAmount is above u64", self.refused("quote", outAmount=str(buy.MAX_RAW + 1)))
 
 
 class SettingsTest(Scratch):
