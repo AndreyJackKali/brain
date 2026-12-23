@@ -19,6 +19,7 @@ class ChanReadsEdgeTest(Scratch):
         self.assertEqual(reads.plain("see fe80::1%en0.1."), "see [host].")
         self.assertEqual(reads.plain("connect to fe80::192.0.2.1%eth0 now"), "connect to [host] now")
         self.assertEqual(reads.plain("connect to ::ffff:192.0.2.1%eth0 now"), "connect to [host] now")
+        self.assertEqual(reads.plain("connect to 0:0:0:0:0:ffff:192.0.2.1%eth0 now"), "connect to [host] now")
         self.assertEqual(reads.plain("visit https://[2001:db8::1]/foo ok"), "visit [url] ok")
 
     def test_thread_does_not_treat_bool_false_resto_as_op(self) -> None:
