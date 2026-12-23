@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import copy
 import json
+import ipaddress
+import re
 import urllib.parse
 from pathlib import Path
 from typing import Any, Mapping
@@ -78,6 +80,20 @@ def _has_control(text: str) -> bool:
     return any(ord(c) < 32 or 0x7F <= ord(c) <= 0x9F for c in text)
 
 
+_HOST_LABEL = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\Z")
+
+
+def _valid_host(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        pass
+    if len(host) > 253 or host.startswith(".") or host.endswith("."):
+        return False
+    return all(_HOST_LABEL.match(label) for label in host.split("."))
+
+
 def _valid_link(url: str) -> bool:
     if not url or any(c.isspace() for c in url) or _has_control(url):
         return False
@@ -86,7 +102,9 @@ def _valid_link(url: str) -> bool:
         _ = parts.port
     except ValueError:
         return False
-    return parts.scheme in ("https", "http") and bool(parts.hostname) and parts.username is None and parts.password is None
+    host = parts.hostname or ""
+    return (parts.scheme in ("https", "http") and bool(host) and _valid_host(host)
+            and parts.username is None and parts.password is None)
 
 
 def _load(path: str) -> Json:

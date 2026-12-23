@@ -32,9 +32,10 @@ class ActionsSafetyTest(Scratch):
             actions._load(str(bad_utf8))
 
         oversized = self.root / "big.json"
-        oversized.write_bytes(b"{" + b" " * (actions._MAX_EDIT_BYTES + 10) + b"}")
-        with self.assertRaises(hand.HandError):
+        oversized.write_bytes(b'{"headline":"' + b"a" * (actions._MAX_EDIT_BYTES + 10) + b'"}')
+        with self.assertRaises(hand.HandError) as caught:
             actions._load(str(oversized))
+        self.assertIn("exceeds", str(caught.exception))
 
         for bad_path in ("", "   ", None):
             with self.assertRaises(hand.HandError):
@@ -46,6 +47,8 @@ class ActionsSafetyTest(Scratch):
             {"site": "javascript:alert(1)"},
             {"site": "https://user:pass@slop.cash"},
             {"site": "https://slop.cash:99999/x"},
+            {"site": "https://exa<mple.com/"},
+            {"site": "https://example%00.com/"},
             {"site": "https://slop.cash/x\r\n"},
             {"site\n": "https://slop.cash"},
         ):
