@@ -360,6 +360,37 @@ class LogTest(Base):
         self.assertEqual([json.loads(l)["source_ok"] for l in lines], [True, False])
         self.assertEqual(json.loads(lines[0])["days"][0]["originals"], 1)
 
+    def test_count_skips_boolean_or_negative_seq_and_boolean_post_id(self):
+        start = dt.date(2026, 12, 20)
+        lines = [
+            {"seq": True, "at": "2026-12-20T10:00:00Z", "kind": "x.post", "ref": {"id": "100"}},
+            {"seq": -1, "at": "2026-12-20T11:00:00Z", "kind": "x.post", "ref": {"id": "101"}},
+            {"seq": 2, "at": "2026-12-20T12:00:00Z", "kind": "x.post", "ref": {"id": True}},
+            {"seq": 3, "at": "2026-12-21T01:00:00Z", "kind": "x.post", "ref": {"id": "102"}},
+        ]
+        got = oc.count(10, lines, start, start)
+        self.assertEqual(got["skipped"], 3)
+        self.assertEqual(got["total"], 0)
+        self.assertEqual(got["days"][0]["ids"], [])
+
+    def test_read_cli_handles_non_utf8_and_non_string_text_as_source_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bad_utf8 = Path(tmp) / "bad_utf8.sh"
+            bad_utf8.write_text("#!/bin/sh\nprintf '\\377\\376bad'\n", encoding="utf-8")
+            bad_utf8.chmod(0o755)
+            with self.assertRaises(oc.SourceError):
+                oc.read_cli(str(bad_utf8), "head.json")
+
+            bad_text = Path(tmp) / "bad_text.sh"
+            bad_text.write_text('#!/bin/sh\nprintf "%s" \'{"status":"ok","http":200,"text":123}\'\n', encoding="utf-8")
+            bad_text.chmod(0o755)
+            with self.assertRaises(oc.SourceError):
+                oc.read_cli(str(bad_text), "head.json")
+
+            with self.assertRaises(oc.SourceError):
+                oc.read_local("/tmp/bad\x00dir", "head.json")
+
+
 
 class CronTest(unittest.TestCase):
     def test_cron_job_runs_the_tool_after_the_morning_receipts(self):
