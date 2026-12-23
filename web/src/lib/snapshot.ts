@@ -17,11 +17,30 @@ export type HomeSnapshot = {
   stats: Stats
 }
 
-/** The top-level keys the snapshot must carry, every one an object. */
-const KEYS: (keyof HomeSnapshot)[] = ['receipts', 'stats']
-
 function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v)
+}
+
+function validReceipts(v: unknown): boolean {
+  if (!isObject(v)) return false
+  if (v.source !== 'live' && v.source !== 'unavailable') return false
+  if (!Array.isArray(v.latest) || !Array.isArray(v.tally)) return false
+  if (v.source === 'live') {
+    if (typeof v.head !== 'number' || !Number.isSafeInteger(v.head) || v.head < 0) return false
+  } else if (v.head !== undefined) {
+    return false
+  }
+  return true
+}
+
+function validStats(v: unknown): boolean {
+  if (!isObject(v)) return false
+  if (v.source !== 'live' && v.source !== 'missing' && v.source !== 'unavailable') return false
+  if (v.source === 'live') {
+    if (!Array.isArray(v.stats)) return false
+    if (typeof v.date !== 'string' || Number.isNaN(Date.parse(v.date))) return false
+  }
+  return true
 }
 
 /** The snapshot if it has the expected shape, otherwise undefined. */
@@ -29,8 +48,7 @@ export function checkSnapshot(body: unknown): HomeSnapshot | undefined {
   if (!isObject(body) || typeof body.generatedAt !== 'string' || Number.isNaN(Date.parse(body.generatedAt))) {
     return undefined
   }
-  for (const key of KEYS) {
-    if (!isObject(body[key])) return undefined
-  }
+  if (!Object.hasOwn(body, 'receipts') || !Object.hasOwn(body, 'stats')) return undefined
+  if (!validReceipts(body.receipts) || !validStats(body.stats)) return undefined
   return body as HomeSnapshot
 }

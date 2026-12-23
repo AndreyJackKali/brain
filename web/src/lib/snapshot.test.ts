@@ -4,8 +4,8 @@ import { checkSnapshot } from "./snapshot"
 
 const HOME = {
   generatedAt: "2026-11-28T12:00:00.000Z",
-  receipts: { source: "live", latest: [], tally: [] },
-  stats: { source: "live" },
+  receipts: { source: "live", head: 0, latest: [], tally: [] },
+  stats: { source: "live", date: "2026-11-28", stats: [] },
 }
 
 afterEach(() => vi.unstubAllGlobals())
@@ -21,6 +21,19 @@ describe("checkSnapshot", () => {
     expect(checkSnapshot({ ...HOME, receipts: [] })).toBeUndefined()
     expect(checkSnapshot({ ...HOME, generatedAt: "yesterday" })).toBeUndefined()
     expect(checkSnapshot(null)).toBeUndefined()
+  })
+
+  it("refuses snapshots with missing or invalid receipts/stats inner fields", () => {
+    expect(checkSnapshot({ generatedAt: HOME.generatedAt, receipts: {}, stats: HOME.stats })).toBeUndefined()
+    expect(checkSnapshot({ ...HOME, receipts: { source: "bogus", latest: [], tally: [] } })).toBeUndefined()
+    expect(checkSnapshot({ ...HOME, receipts: { source: "live", latest: "nope", tally: [] } })).toBeUndefined()
+    expect(checkSnapshot({ ...HOME, receipts: { source: "live", head: -1, latest: [], tally: [] } })).toBeUndefined()
+    expect(checkSnapshot({ ...HOME, stats: {} })).toBeUndefined()
+    expect(checkSnapshot({ ...HOME, stats: { source: "bogus" } })).toBeUndefined()
+    expect(checkSnapshot({ ...HOME, receipts: { source: "live", latest: [], tally: [] } })).toBeUndefined()
+    expect(checkSnapshot({ ...HOME, stats: { source: "live" } })).toBeUndefined()
+    expect(checkSnapshot({ ...HOME, stats: { source: "live", date: "2026-11-28", stats: "bad" } })).toBeUndefined()
+    expect(checkSnapshot({ ...HOME, stats: { source: "live", date: "not-a-date", stats: [] } })).toBeUndefined()
   })
 })
 
