@@ -150,6 +150,22 @@ class ChartTest(unittest.TestCase):
             candles.fetch("tiny", 7)
         self.assertEqual(len(candles.rows("tiny", 7)), 8)
 
+    def test_large_int64_timestamps_are_not_rounded_through_float(self) -> None:
+        # Converting integer timestamps through float() rounded 2**53 + 1 to
+        # 2**53 (losing precision and falsely colliding with 2**53) and rounded
+        # max int64 (2**63 - 1) up to 2**63 so it was wrongly rejected.
+        self.fake.rows = [
+            [2**53, 1.0, 1.2, 0.9, 1.1],
+            [2**53 + 1, 1.1, 1.3, 1.0, 1.2],
+            [2**63 - 1, 1.2, 1.4, 1.1, 1.3],
+        ]
+        out = candles.fetch("tiny", 7)
+        self.assertEqual(out["candles"], 3)
+        self.assertEqual([r[0] for r in candles.rows("tiny", 7)], [2**53, 2**53 + 1, 2**63 - 1])
+        self.fake.rows = [[2**63, 1.0, 1.2, 0.9, 1.1]]
+        with self.assertRaises(hand.HandError):
+            candles.fetch("tiny", 7)
+
     def test_an_integer_too_large_for_a_float_is_an_error_and_keeps_the_stored_window(self) -> None:
         candles.fetch("tiny", 7)
         self.fake.rows = [[10**400, 1.0, 1.2, 0.9, 1.1]]
