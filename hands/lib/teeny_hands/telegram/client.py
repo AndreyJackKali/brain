@@ -38,6 +38,7 @@ def _validate_base(base: str) -> str:
         or parts.password is not None
         or "?" in value
         or "#" in value
+        or any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
     ):
         raise hand.HandError("TELEGRAM_API_BASE must be https")
     return value

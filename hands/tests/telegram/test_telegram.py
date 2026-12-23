@@ -229,6 +229,8 @@ class TelegramTest(unittest.TestCase):
             "https://api.telegram.org?a=1",
             "https://api.telegram.org#frag",
             "https://[::1",
+            "https://api.telegram.org/bad path",
+            "https://api.telegram.org/bad\npath",
             "   ",
         ):
             with self.assertRaises(hand.HandError, msg=bad_base):
@@ -255,6 +257,9 @@ class TelegramTest(unittest.TestCase):
         )
         self.assertEqual(client.owners(), {42})
         self.assertEqual(client.allowed_chats(), {-100123})
+        with self.assertRaises(hand.HandError) as bad_ctx:
+            client.Bot(TOKEN, "https://api.telegram.org/bad path")
+        self.assertNotIn(TOKEN, str(bad_ctx.exception))
 
 
 if __name__ == "__main__":
