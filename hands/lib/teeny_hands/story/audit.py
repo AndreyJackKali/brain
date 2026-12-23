@@ -75,6 +75,8 @@ class Resolver:
     def resolve(self, ref: str) -> str | None:
         """None when REF resolves, "unchecked" when it cannot be checked
         here, else why it does not."""
+        if not isinstance(ref, str):
+            return "not a source ref"
         kind, sep, key = ref.partition(":")
         if not sep or not key:
             return "not a source ref"
@@ -95,7 +97,7 @@ class Resolver:
                 return "unreadable file ref"
         if kind == "stats":
             parts = key.split(":")
-            if len(parts) != 3:
+            if len(parts) != 3 or any(not part for part in parts):
                 return "a stats ref is stats:<date>:<source>:<metric>"
             return None if self._row("stats", "date = ? AND source = ? AND metric = ?", tuple(parts)) else "no such stats row"
         if kind in TABLES:
@@ -114,9 +116,9 @@ def audit(key: str | None = None) -> Json:
     conn = store.db()
     resolver = Resolver()
     try:
-        rows = conn.execute("SELECT * FROM storylines" + (" WHERE key = ?" if key else "") + " ORDER BY created_at, key",
-                            (key,) if key else ()).fetchall()
-        if key and not rows:
+        rows = conn.execute("SELECT * FROM storylines" + (" WHERE key = ?" if key is not None else "") + " ORDER BY created_at, key",
+                            (key,) if key is not None else ()).fetchall()
+        if key is not None and not rows:
             raise hand.Refused("unknown storyline", storyline=key)
         out, unsourced_total, unchecked = [], 0, []
         for row in rows:
@@ -124,9 +126,14 @@ def audit(key: str | None = None) -> Json:
             unsourced = []
             refs = 0
             for beat in told:
-                if beat["surface"] == "x" and resolver.resolve(f"x_posts:{beat['post_id']}") is not None:
-                    unsourced.append({"beat_id": beat["id"], "ref": f"x_posts:{beat['post_id']}",
-                                      "why": "the post is not in the X ledger"})
+                if beat["surface"] == "x":
+                    post_id = beat.get("post_id")
+                    if not isinstance(post_id, str) or not post_id:
+                        unsourced.append({"beat_id": beat["id"], "ref": None,
+                                          "why": "the post is not in the X ledger"})
+                    elif resolver.resolve(f"x_posts:{post_id}") is not None:
+                        unsourced.append({"beat_id": beat["id"], "ref": f"x_posts:{post_id}",
+                                          "why": "the post is not in the X ledger"})
                 if not beat["refs"]:
                     unsourced.append({"beat_id": beat["id"], "ref": None, "why": "the beat cites nothing"})
                 for ref in beat["refs"]:
