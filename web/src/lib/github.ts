@@ -6,9 +6,22 @@
 
 export const BRANCH = 'main'
 
+const REPO_RE = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100}$/
+
+function normalizeSegments(path: string, allowEmpty: boolean): string[] | null {
+  const trimmed = path.replace(/^\/+|\/+$/g, '')
+  if (!trimmed) return allowEmpty ? [] : null
+  const segments = trimmed.split('/')
+  for (const seg of segments) {
+    if (!seg || seg === '.' || seg === '..') return null
+  }
+  return segments
+}
+
 export function githubHeaders(): Record<string, string> {
   const headers: Record<string, string> = { accept: 'application/vnd.github+json' }
-  if (process.env.GITHUB_TOKEN) headers.authorization = `Bearer ${process.env.GITHUB_TOKEN}`
+  const token = process.env.GITHUB_TOKEN?.trim()
+  if (token) headers.authorization = `Bearer ${token}`
   return headers
 }
 
@@ -16,8 +29,12 @@ export function githubHeaders(): Record<string, string> {
 export type RawRead = { status: 'ok'; text: string } | { status: 'missing' } | { status: 'unavailable' }
 
 export async function readRaw(repo: string, path: string, revalidate: number): Promise<RawRead> {
+  if (!REPO_RE.test(repo)) return { status: 'unavailable' }
+  const segments = normalizeSegments(path, false)
+  if (!segments) return { status: 'unavailable' }
+  const encodedPath = segments.map(encodeURIComponent).join('/')
   try {
-    const response = await fetch(`https://raw.githubusercontent.com/${repo}/${BRANCH}/${path}`, {
+    const response = await fetch(`https://raw.githubusercontent.com/${repo}/${BRANCH}/${encodedPath}`, {
       next: { revalidate },
       signal: AbortSignal.timeout(6_000),
     })
@@ -44,7 +61,11 @@ export async function listTree(
   dir: string,
   revalidate: number,
 ): Promise<{ status: 'ok'; paths: string[] } | { status: 'missing' } | { status: 'unavailable' }> {
-  const treeish = dir ? `${BRANCH}:${dir}` : BRANCH
+  if (!REPO_RE.test(repo)) return { status: 'unavailable' }
+  const segments = normalizeSegments(dir, true)
+  if (!segments) return { status: 'unavailable' }
+  const cleanDir = segments.join('/')
+  const treeish = cleanDir ? `${BRANCH}:${cleanDir}` : BRANCH
   try {
     const response = await fetch(`https://api.github.com/repos/${repo}/git/trees/${encodeURIComponent(treeish)}?recursive=1`, {
       headers: githubHeaders(),
@@ -53,12 +74,20 @@ export async function listTree(
     })
     if (response.status === 404) return { status: 'missing' }
     if (!response.ok) return { status: 'unavailable' }
-    const body = (await response.json()) as { tree?: Array<{ path: string }>; truncated?: boolean }
+    const body = (await response.json()) as { tree?: unknown; truncated?: unknown }
     // A truncated tree is only part of the listing: call it unavailable rather
     // than let the caller read the part it got as the whole directory.
-    return body.tree && !body.truncated
-      ? { status: 'ok', paths: body.tree.map((entry) => entry.path) }
-      : { status: 'unavailable' }
+    if (!body || typeof body !== 'object' || !Array.isArray(body.tree) || body.truncated) {
+      return { status: 'unavailable' }
+    }
+    const paths: string[] = []
+    for (const entry of body.tree) {
+      if (!entry || typeof entry !== 'object' || typeof (entry as { path?: unknown }).path !== 'string') {
+        return { status: 'unavailable' }
+      }
+      paths.push((entry as { path: string }).path)
+    }
+    return { status: 'ok', paths }
   } catch {
     return { status: 'unavailable' }
   }
