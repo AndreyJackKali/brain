@@ -48,6 +48,9 @@ class PostQueueEdgeTest(unittest.TestCase):
         code, _, err = self.run_cli(["next", "--queue", str(self.q), "--now"])
         self.assertEqual(code, 1)
         self.assertIn("--now", err)
+        code, _, err = self.run_cli(["next", "--queue", "--now", "2026-12-23T09:00:00Z"])
+        self.assertEqual(code, 1)
+        self.assertIn("--queue", err)
 
     def test_explicit_empty_time_or_days_flag_is_rejected(self) -> None:
         for argv in (

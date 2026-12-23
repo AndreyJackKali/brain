@@ -232,7 +232,7 @@ def split_flags(argv):
     while i < len(argv):
         arg = argv[i]
         if arg in _VALUE_FLAGS:
-            if i + 1 >= len(argv):
+            if i + 1 >= len(argv) or argv[i + 1] in _VALUE_FLAGS:
                 raise ValueError(f"{arg} requires a value")
             flags[arg[2:]] = argv[i + 1]
             i += 2
