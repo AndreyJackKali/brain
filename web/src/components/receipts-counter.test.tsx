@@ -34,15 +34,17 @@ describe('ReceiptsCounter', () => {
   })
 
   it('hides the tally section when window.count is non-positive or non-finite', () => {
-    const receipts: Receipts = {
-      source: 'live',
-      url: URL,
-      head: 12,
-      latest: [],
-      tally: [{ kind: 'x.post', count: 12 }],
-      window: { from: '2026-11-11T20:13:00Z', count: Number.NaN, complete: false },
+    for (const count of [0, -5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const receipts: Receipts = {
+        source: 'live',
+        url: URL,
+        head: 12,
+        latest: [],
+        tally: [{ kind: 'x.post', count: 12 }],
+        window: { from: '2026-11-11T20:13:00Z', count, complete: false },
+      }
+      const html = renderToStaticMarkup(<ReceiptsCounter receipts={receipts} />)
+      expect(html).not.toContain('aria-label="receipts by kind"')
     }
-    const html = renderToStaticMarkup(<ReceiptsCounter receipts={receipts} />)
-    expect(html).not.toContain('aria-label="receipts by kind"')
   })
 })
