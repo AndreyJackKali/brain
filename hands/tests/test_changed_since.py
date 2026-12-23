@@ -127,6 +127,18 @@ class ChangedSinceTest(unittest.TestCase):
             self.assertEqual((code, payload), (2, None))
             self.assertIn("bad --now time", error)
 
+    def test_calendar_edge_window_is_refused_not_a_crash(self):
+        code, payload, error = self.call("queue", "--min-gap", "2h", "--now", "9999-12-31T23:59:59Z")
+        self.assertEqual((code, payload), (2, None))
+        self.assertIn("bad --now time", error)
+        self.assertFalse(Path(self.directory, "queue.json").exists())
+        self.assertFalse(Path(self.directory, "log.jsonl").exists())
+
+        code, payload, error = self.call("stats", "--hours", "48", "--now", "0001-01-01T00:00:00Z")
+        self.assertEqual((code, payload), (2, None))
+        self.assertIn("bad --now time", error)
+        self.assertFalse(Path(self.directory, "log.jsonl").exists())
+
     def test_stats_calls_are_logged(self):
         self.read(T0)
         self.call("stats", "--hours", "48", "--now", T1)
