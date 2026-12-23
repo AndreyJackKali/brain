@@ -67,7 +67,7 @@ export function createStageSession(opts: {
   const readKey = opts.loadStorage ?? load
   const writeKey = opts.saveStorage ?? save
   let pendingTopic: TopicId | null = null
-  let gone = false
+  let activeRun = 0
 
   const read = (id: TopicId | null) => {
     if (opts.worldRef.current) {
@@ -85,17 +85,18 @@ export function createStageSession(opts: {
   }
 
   const start = async (boot: StageBoot) => {
-    gone = false
+    const run = ++activeRun
+    const isStale = () => run !== activeRun
     try {
       const [{ createWorld }] = await Promise.all([boot.loadGame(), boot.fontsReady])
-      if (gone || !boot.getCanvas()) return
+      if (isStale() || !boot.getCanvas()) return
       const fonts = boot.getFonts()
       // The boards are painted once, so their letters should be here first. A font that
       // won't load costs its looks, not the world.
       await Promise.allSettled([boot.loadFont(`700 64px ${fonts.display}`), boot.loadFont(`600 64px ${fonts.mono}`)])
       const currentCanvas = boot.getCanvas()
       const overlay = boot.getOverlay()
-      if (gone || !currentCanvas || !overlay) return
+      if (isStale() || !currentCanvas || !overlay) return
       const still = boot.reducedMotion()
       const saved = {
         look: readLook(readKey(LOOK_KEY)),
@@ -117,7 +118,7 @@ export function createStageSession(opts: {
       opts.onState('ready')
     } catch (error) {
       console.error(error)
-      if (gone) return
+      if (isStale()) return
       opts.onState('broken')
       // No world to walk round, so here is what it would have told you.
       opts.onHud((h) => ({ ...h, topic: h.topic ?? 'me' }))
@@ -125,7 +126,7 @@ export function createStageSession(opts: {
   }
 
   const dispose = () => {
-    gone = true
+    activeRun += 1
     opts.worldRef.current?.dispose()
     opts.worldRef.current = null
   }

@@ -152,4 +152,58 @@ describe('createStageSession startup topic sync', () => {
     expect(hud.topic).toBeNull()
     expect(storage.has('teeny-world-seen')).toBe(false)
   })
+
+  it('ignores an earlier start() after Strict-Mode dispose() and restart', async () => {
+    const worldRef: { current: World | null } = { current: null }
+    let hud: Hud = FIRST_HUD
+    let state: 'building' | 'ready' | 'broken' = 'building'
+
+    const session = createStageSession({
+      worldRef,
+      loadStorage: () => null,
+      saveStorage: () => {},
+      onLook: () => {},
+      onHud: (updater) => { hud = updater(hud) },
+      onState: (next) => { state = next },
+    })
+
+    const firstBoot = makeDeferred<{ createWorld: typeof import('./game').createWorld }>()
+    const secondBoot = makeDeferred<{ createWorld: typeof import('./game').createWorld }>()
+    const firstCreateWorld = vi.fn()
+    const secondWorld = { read: vi.fn(), dispose: vi.fn() } as unknown as World
+    const secondCreateWorld = vi.fn(() => secondWorld)
+
+    const p1 = session.start({
+      getCanvas: () => dummyCanvas,
+      getOverlay: () => dummyOverlay,
+      loadGame: () => firstBoot.promise,
+      fontsReady: Promise.resolve(),
+      loadFont: () => Promise.resolve(),
+      getFonts: () => ({ display: 'sans-serif', mono: 'monospace' }),
+      reducedMotion: () => false,
+    })
+
+    // Simulate React Strict Mode cleanup + remount before first boot resolves.
+    session.dispose()
+    const p2 = session.start({
+      getCanvas: () => dummyCanvas,
+      getOverlay: () => dummyOverlay,
+      loadGame: () => secondBoot.promise,
+      fontsReady: Promise.resolve(),
+      loadFont: () => Promise.resolve(),
+      getFonts: () => ({ display: 'sans-serif', mono: 'monospace' }),
+      reducedMotion: () => false,
+    })
+
+    firstBoot.resolve({ createWorld: firstCreateWorld as unknown as typeof import('./game').createWorld })
+    await p1
+    expect(firstCreateWorld).not.toHaveBeenCalled()
+    expect(worldRef.current).toBeNull()
+
+    secondBoot.resolve({ createWorld: secondCreateWorld as unknown as typeof import('./game').createWorld })
+    await p2
+    expect(secondCreateWorld).toHaveBeenCalledTimes(1)
+    expect(worldRef.current).toBe(secondWorld)
+    expect(state).toBe('ready')
+  })
 })
