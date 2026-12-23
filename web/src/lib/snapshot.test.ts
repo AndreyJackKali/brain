@@ -22,6 +22,16 @@ describe("checkSnapshot", () => {
     expect(checkSnapshot({ ...HOME, generatedAt: "yesterday" })).toBeUndefined()
     expect(checkSnapshot(null)).toBeUndefined()
   })
+
+  it("refuses snapshots with missing or invalid receipts/stats inner fields", () => {
+    expect(checkSnapshot({ generatedAt: HOME.generatedAt, receipts: {}, stats: HOME.stats })).toBeUndefined()
+    expect(checkSnapshot({ ...HOME, receipts: { source: "bogus", latest: [], tally: [] } })).toBeUndefined()
+    expect(checkSnapshot({ ...HOME, receipts: { source: "live", latest: "nope", tally: [] } })).toBeUndefined()
+    expect(checkSnapshot({ ...HOME, receipts: { source: "live", head: -1, latest: [], tally: [] } })).toBeUndefined()
+    expect(checkSnapshot({ ...HOME, stats: {} })).toBeUndefined()
+    expect(checkSnapshot({ ...HOME, stats: { source: "bogus" } })).toBeUndefined()
+    expect(checkSnapshot({ ...HOME, stats: { source: "live", stats: "bad" } })).toBeUndefined()
+  })
 })
 
 describe("building the snapshot", () => {
