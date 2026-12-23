@@ -71,7 +71,22 @@ def check_offer(page_path, readme_path):
     except (OSError, UnicodeDecodeError, ValueError) as e:
         return False, [f"cannot read offer page {page_path}: {e}"]
     lines = _visible_lines(page)
-    headings = {line.strip() for line in lines}
+    def _indent_cols(s):
+        col = 0
+        for ch in s:
+            if ch == " ":
+                col += 1
+            elif ch == "\t":
+                col += 4 - (col % 4)
+            else:
+                break
+        return col
+
+    headings = {
+        line.strip()
+        for line in lines
+        if _indent_cols(line) <= 3
+    }
     text = "\n".join(lines)
     for section in REQUIRED_SECTIONS:
         # A required heading must be a heading: as a substring, "## Price"
@@ -84,7 +99,7 @@ def check_offer(page_path, readme_path):
         readme = Path(readme_path).read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError, ValueError) as e:
         return False, missing + [f"cannot read README {readme_path}: {e}"]
-    if "docs/offer.md" not in readme:
+    if "docs/offer.md" not in "\n".join(_visible_lines(readme)):
         missing.append("README does not link to docs/offer.md")
     return not missing, missing
 
@@ -95,10 +110,15 @@ def main(argv=None):
     readme = str(DEFAULT_README)
     i = 0
     while i < len(argv):
-        if argv[i] == "--page" and i + 1 < len(argv):
-            page, i = argv[i + 1], i + 2
-        elif argv[i] == "--readme" and i + 1 < len(argv):
-            readme, i = argv[i + 1], i + 2
+        if argv[i] in ("--page", "--readme"):
+            if i + 1 >= len(argv):
+                print(f"check-offer: {argv[i]} requires a value", file=sys.stderr)
+                return 1
+            if argv[i] == "--page":
+                page = argv[i + 1]
+            else:
+                readme = argv[i + 1]
+            i += 2
         else:
             print(f"check-offer: unknown argument {argv[i]!r}", file=sys.stderr)
             return 1
