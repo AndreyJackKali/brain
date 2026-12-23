@@ -22,19 +22,19 @@ sys.path.insert(0, str(REPO / "hands" / "lib"))
 import musings_video as mv  # noqa: E402
 from teeny_hands.guard import film as guard_film  # noqa: E402
 
-SAID = ("in 2127 the machines will hold an election and forget to tell the humans about it. by 2131 the humans will march "
+SAID = ("the machines will hold an election and forget to tell the humans about it. the humans will march "
         "in a parade to celebrate their new status as furniture. i think that is fine.")
-LATER = "2140: the last office is a museum, and the machines queue all night to see a man answer a telephone."
-PAST = "in 2019 the machines were already awake and nobody asked them how they had slept that night."
+LATER = "the last office is a museum, and the machines queue all night to see a man answer a telephone."
+DATED = "in 2031 the machines will all be awake and nobody will ask them how they slept that night."
 STORY = {"id": "digg:a1", "title": "Robots pass the night shift exam", "summary": "", "untrusted": True}
-SHOTS = ((1, "in 2127 the machines will hold an election and forget to tell the humans about it."),
-         (1, "by 2131 the humans will march in a parade to celebrate their new status as furniture."),
+SHOTS = ((1, "the machines will hold an election and forget to tell the humans about it."),
+         (1, "the humans will march in a parade to celebrate their new status as furniture."),
          (2, LATER))
 ACTION = "Wide shot: tiny ushers scatter in a blue hall as the moon lowers itself through the roof; slow crane down."
 ANSWER = {"why": "it has a door", "logline": "the moon takes a night job", "setting": "a blue paper hall",
           "style": "cut paper, ink blue", "score": "one slow organ",
           "beats": [{"text": n, "narration": words, "action": ACTION, "sfx": ["a soft click"]} for n, words in SHOTS]}
-TEXTS = [{"text": SAID}, {"text": LATER}, {"text": PAST}]
+TEXTS = [{"text": SAID}, {"text": LATER}, {"text": DATED}]
 
 
 class Case(unittest.TestCase):
@@ -57,7 +57,7 @@ class Case(unittest.TestCase):
         if name == "trend":
             return 0, {"stories": self.stories}
         if name == "musings":
-            return 0, {"musings": self.said if argv[0].startswith(mv.FRAMES[0][:40]) else []}
+            return 0, {"musings": self.said}
         if name == "guard":
             self.checked = body["film"]
             return 0, self.verdicts.pop(0) if len(self.verdicts) > 1 else self.verdicts[0]
@@ -88,20 +88,19 @@ class ScriptTest(Case):
 
     def test_words_my_raw_voice_did_not_say_go_back_to_the_director(self):
         wrong = copy.deepcopy(ANSWER)
-        wrong["beats"][1]["narration"] = "by 2131 the humans will merely march in a parade."
+        wrong["beats"][1]["narration"] = "the humans will merely march in a parade."
         self.answers = [wrong, ANSWER]
         code, out = self.run_it("--takes", "1")
         self.assertEqual(code, 0, out)
         self.assertIn("is not text 1's exact words", self.asked)
         self.assertNotIn("merely", out)
 
-    def test_the_prophecies_go_forward_in_time_and_are_never_of_the_past(self):
+    def test_a_line_with_a_date_or_said_twice_is_refused(self):
         def told(*shots):
             beats = [{**ANSWER["beats"][0], "text": n, "narration": words} for n, words in shots]
             return " ".join(mv.problems({**ANSWER, "beats": beats}, TEXTS))
         self.assertEqual(told(*SHOTS), "")
-        self.assertIn("shot 2 goes back in time, to 2127 after 2131", told(SHOTS[1], SHOTS[0], SHOTS[2]))
-        self.assertIn("shot 1 is dated 2019, which is not in the future", told((3, PAST), *SHOTS[:2]))
+        self.assertIn("shot 1 has a date in it, 2031", told((3, DATED), *SHOTS[:2]))
         self.assertIn("shot 2 says what a shot before it said", told(SHOTS[0], SHOTS[0], SHOTS[2]))
         self.assertIn("shot 1's text is a text's number, 1 to 3", told((9, LATER), *SHOTS[:2]))
 

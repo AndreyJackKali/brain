@@ -698,16 +698,14 @@ bin/musings_video_gen --show ID                          print one again
    world-business boards of `hands/trend top`, less grim stories and any a
    script has used. A model picks the three with the most politics in them.
    `--news` gives a story instead.
-2. **The oracle.** Predictions of the future of AI, not dreams (operator,
-   2026-12-23). `hands/musings` is told each story and asked what will happen,
-   as an oracle, with the years named: four ways of asking, six answers each
-   (72 of the day's `MUSINGS_PER_DAY`). Asked for its opinion of the future it
-   writes essays. Answers under 60 characters, or with sex in them, are left
-   out: it puts real people in those.
+2. **The oracle.** `hands/musings` is given the headline and one line, "predict
+   the future of ai" (operator, 2026-12-23: one line, no dates). Most answers
+   are chatter, so it is asked for 32 a story (96 of the day's
+   `MUSINGS_PER_DAY`). Answers under 30 characters, or with sex in them, are
+   left out: it puts real people in those.
 3. **Director.** One tool-less turn of a model (`MUSINGS_DIRECTOR_MODEL`,
    `kimi-k3`) a script takes the strongest prophecies, one a shot, from any of
-   the answers, and stages them: a world, a score, three to five shots, each
-   further into the future. Each script of a run gets a story of its own and
+   the answers, and stages them: a world, a score, three to five shots. Each script of a run gets a story of its own and
    a different future (`FUTURES`): the machines win, a paradise with a catch,
    or it goes absurdly wrong. The pictures are extreme (operator, 2026-12-23):
    each one a colossal grotesque thing made of the idea under the words,
@@ -715,8 +713,7 @@ bin/musings_video_gen --show ID                          print one again
    in power, as satire; the director is told to draw nobody
    real. That is an instruction, not a check: code only keeps `figures` empty.
    **The narration is my raw voice word for word**: code refuses a line the
-   oracle did not say, one dated this year or before, and one that goes back
-   in time.
+   oracle did not say, and one with a date in it.
 4. **Check.** `hands/guard film`, as every film. A refusal goes back to the
    director, who gets three tries in all.
 
