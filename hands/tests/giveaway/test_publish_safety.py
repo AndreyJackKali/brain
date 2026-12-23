@@ -23,7 +23,7 @@ from teeny_hands.giveaway import publish, store  # noqa: E402
 class PublishSafetyTest(GiveawayCase):
     def test_iso_rejects_bool_non_finite_and_out_of_range(self):
         self.assertIsNone(publish.iso(None))
-        for bad in (True, False, math.nan, math.inf, -math.inf, 1e20, "2026-01-01"):
+        for bad in (True, False, math.nan, math.inf, -math.inf, 1e20, 10**400, "2026-01-01"):
             with self.assertRaises(hand.HandError, msg=repr(bad)):
                 publish.iso(bad)  # type: ignore[arg-type]
 
@@ -40,8 +40,10 @@ class PublishSafetyTest(GiveawayCase):
                     publish.sync(conn, bad_id)  # type: ignore[arg-type]
                 with self.assertRaises(hand.HandError, msg=repr(bad_id)):
                     publish._write(self.root, bad_id, "{}", "{}")  # type: ignore[arg-type]
-            with self.assertRaises(hand.HandError):
+            self.opened()
+            with self.assertRaises(hand.HandError) as caught:
                 publish.sync(conn, 1, overlay=["bad"])  # type: ignore[arg-type]
+            self.assertIn("overlay", str(caught.exception))
         finally:
             conn.close()
 

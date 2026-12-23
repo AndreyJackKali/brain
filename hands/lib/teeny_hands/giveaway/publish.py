@@ -43,9 +43,11 @@ def _round_id(value: Any) -> int:
 def iso(at: float | None) -> str | None:
     if at is None:
         return None
-    if isinstance(at, bool) or not isinstance(at, (int, float)) or not math.isfinite(at):
+    if isinstance(at, bool) or not isinstance(at, (int, float)):
         raise hand.HandError(f"timestamp must be a finite number, got {at!r}")
     try:
+        if not math.isfinite(at):
+            raise ValueError("not finite")
         return _dt.datetime.fromtimestamp(at, _dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     except (OverflowError, OSError, ValueError) as exc:
         raise hand.HandError(f"invalid timestamp {at!r}: {exc}") from None
