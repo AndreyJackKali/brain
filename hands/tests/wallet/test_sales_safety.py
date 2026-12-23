@@ -7,10 +7,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from teeny_hands import hand
-from teeny_hands.wallet import sales
-
 from . import support
+
+from teeny_hands import hand  # noqa: E402
+from teeny_hands.wallet import sales  # noqa: E402
 
 
 class WalletSalesSafetyTest(support.Scratch):
