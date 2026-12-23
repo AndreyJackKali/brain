@@ -128,9 +128,12 @@ def _number(value: Any, what: str = "delivery") -> int:
         number = value
     elif isinstance(value, str):
         raw = value.strip()
-        if not raw or not raw.isascii() or not raw.isdigit() or len(raw.lstrip("0") or "0") > 12:
+        if not raw or not raw.isascii() or not raw.isdigit():
             raise hand.Refused(f"{what} is a delivery's number (hands/deliveries list)")
-        number = int(raw)
+        stripped = raw.lstrip("0") or "0"
+        if len(stripped) > 12:
+            raise hand.Refused(f"{what} is a delivery's number (hands/deliveries list)")
+        number = int(stripped)
     else:
         raise hand.Refused(f"{what} is a delivery's number (hands/deliveries list)")
     if number < 1:
