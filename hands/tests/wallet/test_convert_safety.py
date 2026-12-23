@@ -123,6 +123,9 @@ class ConvertSafetyTest(Scratch):
         self.assertIn("is negative", caught.exception.reason)
         self.assertEqual((convert._int("40000000", "x"), convert._int(7, "x")), (40_000_000, 7))
         self.assertEqual(convert._int(str(convert.MAX_RAW), "x"), convert.MAX_RAW)
+        with self.assertRaises(hand.Refused) as caught:
+            convert._int(str(convert.MAX_RAW + 1), "the output amount")
+        self.assertIn("above uint256", caught.exception.reason)
 
     # --- the amount ---------------------------------------------------------------------
 

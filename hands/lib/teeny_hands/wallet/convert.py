@@ -232,6 +232,8 @@ def _int(value: Any, what: str) -> int:
     number = int(text)
     if number < 0:
         raise _bad(f"{what} is negative")
+    if number > MAX_RAW:
+        raise _bad(f"{what} is above uint256")
     return number
 
 
