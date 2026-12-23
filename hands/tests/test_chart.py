@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
@@ -284,8 +285,11 @@ class ChartTest(unittest.TestCase):
             "not-a-url",
         ):
             self.configure(CHART_API_BASE=bad_base)
-            with self.assertRaises(hand.HandError, msg=bad_base):
-                candles.fetch("tiny", 7)
+            with mock.patch("teeny_hands.chart.candles.urllib.request.urlopen") as m_open:
+                with self.assertRaises(hand.HandError, msg=bad_base) as ctx:
+                    candles.fetch("tiny", 7)
+                m_open.assert_not_called()
+                self.assertIn("CHART_API_BASE", str(ctx.exception))
         self.configure()
         # Direct callers must not inject path/query segments via coin or pass
         # bool / non-positive days.
