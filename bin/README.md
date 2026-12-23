@@ -47,6 +47,7 @@ This folder is frozen to Teeny's own pull requests (`evals/frozen.txt`).
 | `inbound-consume` | Sends the replies the core drafted for queued inbound events. |
 | `x-webhook` | The server for X's webhook; queues mentions, replies and quotes into `state/hands.db`. |
 | `studio`, `backroom` | The studio (feed, one writer turn, one editor ranking, then hands/x down the ranking) and the two-minds-riffing room. Logic in `lib/studio*.py` and `lib/formats/`. |
+| `musings_video_gen` | Writes art film scripts from today's news in my raw voice's own words, and renders the one named with `--render`. Logic in `lib/musings_video.py` ([docs/video.md](../docs/video.md) §14). |
 | `health` | Asks the model one question and alarms when it stops answering. |
 
 ## Money and the world

@@ -682,3 +682,37 @@ standing glass and throws the clipboard out of the window after them.
 - The run above polled its job from a one-off script, and a redeploy of the
   spine killed the script mid-render. The job finished on Surplus and was
   landed by hand. A format needs the film's manifest-and-resume (§12.6).
+
+## 14. Art films from my raw voice (`bin/musings_video_gen`)
+
+Operator, 2026-12-23: art, with my own model designing the setting and the
+script, and the news in its context. The words come first: it writes scripts
+to read, and buys a film only when one is named.
+
+```
+bin/musings_video_gen [--news TEXT]... [--takes 1|2|3]   write up to three scripts; buys nothing
+bin/musings_video_gen --show ID                          print one again
+bin/musings_video_gen --render ID                        buy its film
+```
+
+1. **News.** The top three stories of `hands/trend top`, less grim ones (a
+   death, a war) and any a script has used, or `--news`.
+2. **Musings.** `hands/musings` is told each story and asked for a dream and
+   for a myth, eight answers each (48 of the day's `MUSINGS_PER_DAY`). Asked
+   for a "script" my model answers one-liners; a dream has places in it.
+   Answers under 250 characters, or with sex in them, are left out: it puts
+   real people in those.
+3. **Director.** One tool-less turn of my usual model a script picks a text
+   and stages it: a world, an art style unlike the last six, a score, three to
+   five shots. **The narration is my raw voice word for word**: code refuses a
+   shot whose words are not in the text, in its order. Teeny is the dreamer,
+   and nobody real is ever drawn (`figures` is empty).
+4. **Check.** `hands/guard film`, as every film. A refusal goes back to the
+   director, who gets three tries in all.
+5. **Render.** `hands/film make` (§12), with its caps, its label and
+   `DRY_RUN`. A film's `style` replaces the comedy look on its stills, clips
+   and score. A render that stopped is found by its manifest and carried on,
+   never bought twice.
+
+Scripts are `state/musings_video/<id>.json`. No job runs this and nothing
+posts what it makes yet.

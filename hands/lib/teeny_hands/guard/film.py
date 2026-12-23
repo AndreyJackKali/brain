@@ -49,6 +49,8 @@ MAX_NARRATION = 400
 #: characters on Surplus (media/audio.py).
 MAX_NARRATION_TOTAL = 2500
 MAX_SFX = 3
+#: An art film's own look (`style`), in place of the comedy films' one.
+MAX_STYLE = 200
 MAX_SFX_CHARS = 120
 HOLD = (1, 8)
 #: The longest clip a beat may ask for (media/narration.py BEAT_MAX).
@@ -83,7 +85,7 @@ def _strings(value: Any, cap: int, most: int) -> list[str] | None:
 
 
 def shape(raw: Any) -> tuple[Json, str]:
-    """A film as kept ({figures, logline, look?, setting?, score?, aspect,
+    """A film as kept ({figures, logline, look?, setting?, score?, style?, aspect,
     text, beats: [{id, subject, action, narration, sfx, hold?}]}) and why it
     is unusable ("" when it is usable). The figures, logline, look, setting,
     score and aspect are kept by the skit's own `shape`."""
@@ -97,6 +99,11 @@ def shape(raw: Any) -> tuple[Json, str]:
     head.pop("shots", None)
     if bad:
         return head, bad
+    style = raw.get("style")
+    if style is not None:
+        head["style"] = rules._line(style, MAX_STYLE + 1)
+        if not head["style"] or len(head["style"]) > MAX_STYLE:
+            return head, f"a film's style is one line of 1 to {MAX_STYLE} characters"
     film: Json = {**head, "text": raw.get("text") if isinstance(raw.get("text"), str) else "", "beats": []}
     total = 0
     for n, beat in enumerate(beats_raw, 1):
@@ -151,7 +158,9 @@ def beat_prompt(film: Json, index: int, seconds: int) -> str:
     beat = film["beats"][index]
     held = rules._held(film) if beat["subject"] == "figure" else (
         [f"Location: {film['setting'].rstrip('.')}, the same in every shot."] if film.get("setting") else [])
-    parts = [f"A {seconds}-second shot from a cinematic comedy film, one continuous take.", *held, beat["action"],
+    kind = "a strange, dreamlike animated art film" if film.get("style") else "a cinematic comedy film"
+    look = [f"Art style: {film['style'].rstrip('.')}."] if film.get("style") else []
+    parts = [f"A {seconds}-second shot from {kind}, one continuous take.", *look, *held, beat["action"],
              "No music: only the sounds the action makes.", rules.LOCKS]
     return " ".join(parts)
 
@@ -200,6 +209,10 @@ def screen(raw: Any, story: Any) -> list[str]:
                              (rules.LINKS, "no link or handle in a sound")):
             if cues and (hit := rules._found(pattern, cues)):
                 reasons.append(f"{name}'s sound effects say {hit!r}: {why}")
+    if film.get("style"):
+        for pattern in (rules.REAL_CLAIM, rules.LINKS, rules.HARM, MONEY):
+            if (hit := rules._found(pattern, film["style"])):
+                reasons.append(f"the style says {hit!r}")
     told = " ".join(b["narration"] for b in film["beats"])
     for pattern, why in ((rules.NOT_A_FIGURE, "never a minor, a family member, a victim or a private person"),
                          (rules.REAL_CLAIM, "a film is an obvious parody, never footage"),
@@ -234,6 +247,8 @@ def check(raw: Any, story: Any) -> Json:
              "shots": [{"prompt": f"[{b['subject']}] {b['action']}" + (f" Sounds: {'; '.join(b['sfx'])}."
                                                                        if b["sfx"] else "")}
                        for b in film["beats"]]}
+    if film.get("style"):
+        shots["setting"] = f"{film.get('setting', '')} Art style: {film['style']}".strip()
     params: Json = {"message": f"{FILM_NOTE}\n\n{rules.prompt(shots, words, story)}"}
     model = hand.setting("SAFETY_JUDGE_MODEL")
     if model:
