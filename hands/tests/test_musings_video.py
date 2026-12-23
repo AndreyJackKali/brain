@@ -41,7 +41,7 @@ class Case(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.calls: list[tuple] = []
-        self.stories = [{"id": "a1", "title": STORY["title"]}]
+        self.stories = [{"id": "a1", "title": STORY["title"], "topic": "tech"}]
         self.said = [DREAM]
         self.verdicts = [{"ok": True}]
         self.answers = [ANSWER]
@@ -111,10 +111,24 @@ class ScriptTest(Case):
             self.assertEqual(set(texts), {DREAM}, line)
 
     def test_grim_and_used_news_is_left_out(self):
-        self.stories = [{"id": "g", "title": "Beloved actor dies at 96"}, {"id": "a1", "title": STORY["title"]},
-                        {"id": "b2", "title": "A bridge opens"}]
+        self.stories = [{"id": i, "title": t, "topic": "tech"} for i, t in
+                        (("g", "Beloved actor dies at 96"), ("a1", STORY["title"]), ("b2", "A bridge opens"))]
         self.run_it("--takes", "1")
         self.assertEqual([s["id"] for s in mv.news([])], ["digg:b2"])
+
+    def test_the_news_is_political_and_tech_and_picked_not_just_the_loudest(self):
+        self.stories = [{"id": f"s{n}", "title": f"Story {n}", "topic": "ai"} for n in range(1, 6)]
+        self.stories.insert(0, {"id": "film", "title": "A sequel is cast", "topic": "entertainment"})
+        self.answers = [{"picks": [5, 2, 2, 99, "1"]}]
+        self.assertEqual([s["id"] for s in mv.news([])], ["digg:s5", "digg:s2", "digg:s1"])
+        self.assertNotIn("sequel", self.asked)
+
+    def test_a_hands_refusal_is_said_in_its_own_words(self):
+        with mock.patch.object(mv, "hand", lambda *a, **k: (2, {"ok": False, "refused": "today's 500 musings are spent",
+                                                                "rule": "cap"})):
+            code, out = self.run_it("--news", "a bridge opens")
+        self.assertEqual(code, 1)
+        self.assertIn("500 musings are spent", out)
 
     def test_the_director_is_told_the_last_films_not_to_repeat(self):
         self.run_it("--takes", "1")

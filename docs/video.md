@@ -694,19 +694,23 @@ bin/musings_video_gen [--news TEXT]... [--takes 1|2|3]   write up to three scrip
 bin/musings_video_gen --show ID                          print one again
 ```
 
-1. **News.** The top three stories of `hands/trend top`, less grim ones (a
-   death, a war) and any a script has used, or `--news`.
-2. **Musings.** `hands/musings` is told each story and asked for a dream and
-   for a myth, eight answers each (48 of the day's `MUSINGS_PER_DAY`). Asked
+1. **News.** Political and tech (operator, 2026-12-23): the AI, tech and
+   world-business boards of `hands/trend top`, less grim stories and any a
+   script has used. A model picks the three with the most politics in them.
+   `--news` gives a story instead.
+2. **Musings.** `hands/musings` is told each story and asked for a dream, a
+   myth and what is being hidden, six answers each (54 of the day's `MUSINGS_PER_DAY`). Asked
    for a "script" my model answers one-liners; a dream has places in it.
    Answers under 250 characters, or with sex in them, are left out: it puts
    real people in those.
-3. **Director.** One tool-less turn of my usual model a script picks a text
+3. **Director.** One tool-less turn of a model (`MUSINGS_DIRECTOR_MODEL`, `kimi-k3`) a script picks a text
    and stages it: a world, a score, three to five shots. Operator, 2026-12-23:
    the pictures are extreme, each one a colossal grotesque thing made of the
    idea under the words, rendered dead straight, with Teeny a speck beside
-   it. Everything in them is invented, and nothing repeats the last six films. **The narration is my raw voice word for word**: code refuses a
-   shot whose words are not in the text, in its order. Teeny is the dreamer,
+   it. Everything in them is invented, and nothing repeats the last six films. It may name
+   someone in power, as satire.
+   **The narration is my raw voice word for word**: code refuses a shot whose
+   words are not in the text, in its order. Teeny is the dreamer,
    and nobody real is ever drawn (`figures` is empty).
 4. **Check.** `hands/guard film`, as every film. A refusal goes back to the
    director, who gets three tries in all.
