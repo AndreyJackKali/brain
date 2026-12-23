@@ -192,6 +192,38 @@ class ThreadWalkFlagsTest(unittest.TestCase):
         self.assertNotIn("FileNotFoundError", proc.stderr)
         self.assertIn("FETCH-FAILED", proc.stdout)
 
+    def test_box_safe_sort_flag_sets_sort_and_beats_config(self):
+        # `sort=<value>` is the box-safe form of `--sort <value>`, so it
+        # must not require a comma in the argument or be overwritten by the
+        # config file's `sort`.
+        with tempfile.TemporaryDirectory() as tmp:
+            seen = Path(tmp) / "seen.json"
+            cli = Path(tmp) / "teeny"
+            cli.write_text(
+                "#!/bin/sh\n"
+                f"printf '%s' \"$2\" > '{seen}'\n"
+                "printf '%s' '{\"status\":\"ok\",\"result\":{\"json\":{\"comments\":[],\"has_more\":false,\"count\":0}}}'\n"
+            )
+            cli.chmod(0o755)
+            cfg = Path(tmp) / "thread-walk.json"
+            cfg.write_text(json.dumps({
+                "threads": ["52d1af95-51a1-4dd8-84e0-5de3d3aa334c"],
+                "sort": "new",
+            }))
+            proc = self.run_tool("sort=top", "--config", str(cfg), "--quiet",
+                                 TEENY_CLI=str(cli))
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertNotIn("SHORT-ID", proc.stdout)
+            body = json.loads(seen.read_text())
+            self.assertEqual(body["query"]["sort"], "top")
+
+    def test_box_safe_find_without_comma_or_empty_sort_is_a_clean_usage_error(self):
+        for bad, token in (("find=abc", "find="), ("sort=", "sort=")):
+            proc = self.run_tool(bad)
+            self.assertNotEqual(proc.returncode, 0, bad)
+            self.assertNotIn("Traceback", proc.stderr, bad)
+            self.assertIn(token, proc.stderr, bad)
+
 
 if __name__ == "__main__":
     unittest.main()
