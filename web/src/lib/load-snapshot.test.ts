@@ -72,4 +72,38 @@ describe('loadHomeSnapshot', () => {
     expect(snapshot.stats.source).toBe('unavailable')
     expect(checkSnapshot(JSON.parse(JSON.stringify(snapshot)))).toBeTruthy()
   })
+
+  it('degrades receipts to unavailable while still running loadStats if loadReceipts throws synchronously', async () => {
+    vi.spyOn(receiptsMod, 'loadReceipts').mockImplementation(() => {
+      throw new Error('sync receipts boom')
+    })
+    const statsSpy = vi.spyOn(statsMod, 'loadStats').mockResolvedValue(LIVE_STATS)
+
+    const snapshot = await loadHomeSnapshot()
+    expect(statsSpy).toHaveBeenCalledTimes(1)
+    expect(snapshot.receipts).toEqual({
+      source: 'unavailable',
+      url: `${receiptsMod.DIARY_REPO_URL}/tree/main/receipts`,
+      latest: [],
+      tally: [],
+    })
+    expect(snapshot.stats).toEqual(LIVE_STATS)
+    expect(checkSnapshot(JSON.parse(JSON.stringify(snapshot)))).toBeTruthy()
+  })
+
+  it('degrades stats to unavailable while still running loadReceipts if loadStats throws synchronously', async () => {
+    const receiptsSpy = vi.spyOn(receiptsMod, 'loadReceipts').mockResolvedValue(LIVE_RECEIPTS)
+    vi.spyOn(statsMod, 'loadStats').mockImplementation(() => {
+      throw new Error('sync stats boom')
+    })
+
+    const snapshot = await loadHomeSnapshot()
+    expect(receiptsSpy).toHaveBeenCalledTimes(1)
+    expect(snapshot.receipts).toEqual(LIVE_RECEIPTS)
+    expect(snapshot.stats).toEqual({
+      source: 'unavailable',
+      url: `${receiptsMod.DIARY_REPO_URL}/blob/main/stats/latest.json`,
+    })
+    expect(checkSnapshot(JSON.parse(JSON.stringify(snapshot)))).toBeTruthy()
+  })
 })
