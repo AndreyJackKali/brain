@@ -56,15 +56,15 @@ _EMAIL = re.compile(r"\b[\w.%+-]+@[\w.-]+\.[^\W\d_]{2,}\b")
 #: compressed form must hold "::" with hex on at least one side, so a clock
 #: time (12:34:56) or a scope separator (std::vector) never matches.
 _IPV6_BODY = (r"(?:\b(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}\b"
-              r"|\b(?:[0-9A-Fa-f]{1,4}:)*[0-9A-Fa-f]{1,4}::(?:[0-9A-Fa-f]{1,4}:)*[0-9A-Fa-f]{0,4}(?![0-9A-Za-z])"
-              r"|(?<![0-9A-Za-z_])::[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4})*\b)")
+              r"|\b(?:[0-9A-Fa-f]{1,4}:){0,6}[0-9A-Fa-f]{1,4}::(?:[0-9A-Fa-f]{1,4}:){0,5}[0-9A-Fa-f]{0,4}(?![0-9A-Za-z])"
+              r"|(?<![0-9A-Za-z_])::[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){0,6}\b)")
 _IPV6 = re.compile(_IPV6_BODY)
 #: An IPv6 literal with an RFC 6874 zone identifier (e.g. fe80::1%eth0):
 #: scrub eats the bare address first and leaves "%eth0" behind, so take the
 #: zoned literal out before scrub runs (leaving URL brackets untouched).
 _IPV6_EMBEDDED_BODY = (r"(?:(?:[0-9A-Fa-f]{1,4}:){6}"
-                       r"|\b(?:[0-9A-Fa-f]{1,4}:)*[0-9A-Fa-f]{1,4}::(?:[0-9A-Fa-f]{1,4}:)*"
-                       r"|(?<![0-9A-Za-z_])::(?:[0-9A-Fa-f]{1,4}:)*)(?:\d{1,3}\.){3}\d{1,3}")
+                       r"|\b(?:[0-9A-Fa-f]{1,4}:){0,4}[0-9A-Fa-f]{1,4}::(?:[0-9A-Fa-f]{1,4}:){0,4}"
+                       r"|(?<![0-9A-Za-z_])::(?:[0-9A-Fa-f]{1,4}:){0,5})(?:\d{1,3}\.){3}\d{1,3}")
 _IPV6_ZONED = re.compile(r"(?<!://\[)(?:" + _IPV6_EMBEDDED_BODY + r"|" + _IPV6_BODY + r")%[0-9A-Za-z_-]+(?:\.[0-9A-Za-z_-]+)*")
 #: An IPv6 literal with an embedded dotted quad (RFC 4291 section 2.2):
 #: six hex groups then a dotted quad. scrub eats the quad first, so _IPV6
@@ -121,7 +121,7 @@ def plain(value: Any) -> str:
     parser.feed(value)
     parser.close()
     text = _REPLY_LINK.sub("", "".join(parser.parts))
-    lines = [_IPV6.sub("[host]", _EMAIL.sub("[address]", scrub(_EMBEDDED.sub("[host]", _IPV6_ZONED.sub("[host]", line)), 10_000))) for line in text.split("\n")]
+    lines = [_IPV6.sub("[host]", _EMAIL.sub("[address]", scrub(_EMBEDDED.sub("[host]", _IPV6_ZONED.sub("[host]", _EMAIL.sub("[address]", line))), 10_000))) for line in text.split("\n")]
     out: list[str] = []
     for line in lines:
         if line or (out and out[-1]):

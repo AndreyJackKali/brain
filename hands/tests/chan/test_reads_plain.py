@@ -21,6 +21,19 @@ class ChanReadsEdgeTest(Scratch):
         self.assertEqual(reads.plain("connect to ::ffff:192.0.2.1%eth0 now"), "connect to [host] now")
         self.assertEqual(reads.plain("connect to 0:0:0:0:0:ffff:192.0.2.1%eth0 now"), "connect to [host] now")
         self.assertEqual(reads.plain("visit https://[2001:db8::1]/foo ok"), "visit [url] ok")
+        self.assertEqual(reads.plain("fe80::1%eth0@example.com"), "[host][address]")
+        self.assertEqual(reads.plain("https://user@example.com/path"), "[url]")
+        self.assertEqual(reads.plain("1:2:3:4:5:6:7::%eth0"), "[host]")
+        self.assertEqual(reads.plain("::1:2:3:4:5:6:7%eth0"), "[host]")
+
+    def test_ipv6_zoned_regex_does_not_backtrack_quadratically(self) -> None:
+        import time
+        sample = "a:" * 4000 + "z"
+        start = time.perf_counter()
+        out = reads.plain(sample)
+        elapsed = time.perf_counter() - start
+        self.assertTrue(out.endswith(":z"))
+        self.assertLess(elapsed, 0.2)
 
     def test_thread_does_not_treat_bool_false_resto_as_op(self) -> None:
         self.thread(
