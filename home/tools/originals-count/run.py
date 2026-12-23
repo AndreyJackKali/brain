@@ -106,7 +106,10 @@ def parse_args(argv: list[str], today: dt.date) -> dict:
     if until is None:
         end = today
     elif until == "yesterday":
-        end = today - dt.timedelta(days=1)
+        try:
+            end = today - dt.timedelta(days=1)
+        except OverflowError:
+            raise Usage("until must leave room for the window, not 'yesterday'") from None
     else:
         try:
             end = dt.date.fromisoformat(until)
@@ -191,14 +194,20 @@ def reader(source: str | None):
     return read_url
 
 
+def _add_days_clamped(day: dt.date, delta: int) -> dt.date:
+    return day + dt.timedelta(days=min(delta, (dt.date.max - day).days))
+
+
 def receipt_files(first: dt.date, last: dt.date) -> list[str]:
     """Each day's receipts file is named for the day it was pushed, which can
     be later than the day of the post, so every file up to LAST is read."""
-    out, day = [], first
-    while day <= last:
-        out.append(f"receipts/{day:%Y}/{day:%m}/{day.isoformat()}.jsonl")
-        day += dt.timedelta(days=1)
-    return out
+    if last < first:
+        return []
+    return [
+        f"receipts/{day:%Y}/{day:%m}/{day.isoformat()}.jsonl"
+        for offset in range((last - first).days + 1)
+        for day in (first + dt.timedelta(days=offset),)
+    ]
 
 
 def parse_time(value) -> dt.datetime | None:
@@ -313,11 +322,10 @@ def count(head_seq: int, lines: list[dict], start: dt.date, end: dt.date) -> dic
         quote_of = ref.get("quote_of")
         posts.append((when, post_id, kind, None if quote_of is None else str(quote_of)))
 
-    days = {}
-    day = start
-    while day <= end:
-        days[day] = {"originals": 0, "quotes": 0, "ids": []}
-        day += dt.timedelta(days=1)
+    days = {
+        start + dt.timedelta(days=offset): {"originals": 0, "quotes": 0, "ids": []}
+        for offset in range((end - start).days + 1)
+    }
     for when, post_id, kind, quote_of in sorted(posts):
         bucket = days.get(when.date())
         if bucket is None:
@@ -377,11 +385,13 @@ def main(argv: list[str], now: dt.datetime | None = None, read=None) -> int:
     first = start - dt.timedelta(days=LOOKBACK_DAYS)
     try:
         head_seq = read_head(read)
-        files = receipt_files(first, max(end, today) + dt.timedelta(days=1))
-        lines = load(read, first, max(end, today) + dt.timedelta(days=1))
+        fetch_end = _add_days_clamped(max(end, today), 1)
+        files = receipt_files(first, fetch_end)
+        lines = load(read, first, fetch_end)
         for day in sorted(quoted_days(lines, start, end, first)):
-            lines += load(read, day, day + dt.timedelta(days=PUSH_SLACK_DAYS), skip=set(files))
-            files += receipt_files(day, day + dt.timedelta(days=PUSH_SLACK_DAYS))
+            slack_end = _add_days_clamped(day, PUSH_SLACK_DAYS)
+            lines += load(read, day, slack_end, skip=set(files))
+            files += receipt_files(day, slack_end)
         out = count(head_seq, lines, start, end)
         code = 0
     except SourceError as exc:

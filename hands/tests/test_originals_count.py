@@ -106,6 +106,39 @@ class CountTest(Base):
                 self.assertEqual(code, 2)
                 self.assertIn("until", err)
 
+    def test_until_yesterday_on_first_day_of_calendar_is_a_usage_error(self):
+        code, out, err = self.run_tool(
+            "days=1",
+            "until=yesterday",
+            now=dt.datetime(1, 1, 1, 0, 0, tzinfo=dt.timezone.utc),
+        )
+        self.assertEqual(code, 2)
+        self.assertIsNone(out)
+        self.assertIn("until", err)
+
+    def test_window_ending_on_9999_12_30_and_clock_on_9999_12_31_do_not_overflow(self):
+        self.diary.write(
+            "9999-12-31",
+            [
+                receipt(1, "9999-12-30T08:00:00Z", "x.post", id="501"),
+                receipt(2, "9999-12-31T00:00:00Z", "github.comment", id=2),
+            ],
+            head=2,
+        )
+        code, out, err = self.run_tool(
+            "days=1",
+            "until=9999-12-30",
+            now=dt.datetime(9999, 12, 31, 9, 30, tzinfo=dt.timezone.utc),
+        )
+        self.assertEqual(code, 0, err)
+        self.assertTrue(out["source_ok"])
+        self.assertEqual(out["total"], 1)
+        self.assertEqual(out["days"][0]["date"], "9999-12-30")
+        self.assertEqual(
+            oc.receipt_files(dt.date(9999, 12, 30), dt.date(9999, 12, 31)),
+            ["receipts/9999/12/9999-12-30.jsonl", "receipts/9999/12/9999-12-31.jsonl"],
+        )
+
     def test_until_yesterday_word(self):
         self.fixture()
         code, out, _ = self.run_tool("days=1", "until=yesterday", now=dt.datetime(2026, 12, 4, 9, 30,
