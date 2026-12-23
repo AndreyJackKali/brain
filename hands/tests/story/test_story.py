@@ -581,3 +581,19 @@ class AuditTest(StoryScratch):
             long_ref: "unreadable file ref",
         })
         self.assertFalse(got["clean"])
+
+
+    def test_audit_opens_hands_db_when_root_contains_uri_special_chars(self):
+        # Resolver opens hands.db with sqlite3 uri=True; a '#' or '?' in
+        # TEENY_ROOT used to break the raw f"file:{path}?mode=ro" URI.
+        special = self.root / "box#1?q"
+        (special / "brain" / "narrative").mkdir(parents=True)
+        (special / "brain" / "narrative" / "STORYLINES.toml").write_text(
+            REPO_SEEDS.read_text(encoding="utf-8"), encoding="utf-8")
+        (special / "ok.txt").write_text("ok", encoding="utf-8")
+        with mock.patch.dict(os.environ, {"TEENY_ROOT": str(special)}):
+            store.seed()
+            self.x_post("9001", "paid my own server bill today.")
+            store.beat({**BEAT, "post_id": "9001", "refs": ["file:ok.txt"]})
+            got = audit.audit("rent")
+        self.assertTrue(got["clean"], got)
