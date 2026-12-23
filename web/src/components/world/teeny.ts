@@ -15,8 +15,10 @@ const HURRY = 6.6
 export const POLITE = 3.4
 
 const turnTo = (from: number, to: number, most: number) => {
-  const d = Math.atan2(Math.sin(to - from), Math.cos(to - from))
-  return from + Math.max(-most, Math.min(most, d))
+  const base = Number.isFinite(from) ? from : 0
+  if (!Number.isFinite(to) || !Number.isFinite(most) || most <= 0) return base
+  const d = Math.atan2(Math.sin(to - base), Math.cos(to - base))
+  return base + Math.max(-most, Math.min(most, d))
 }
 
 export function createTeeny({ body, fonts, now = () => Date.now() }: { body: ReturnType<typeof buildTeeny>; fonts: Fonts; now?: () => number }) {
@@ -77,6 +79,10 @@ export function createTeeny({ body, fonts, now = () => Date.now() }: { body: Ret
   }
 
   const follow = (dt: number, px: number, pz: number) => {
+    if (!Number.isFinite(px) || !Number.isFinite(pz)) {
+      me.speed *= Math.exp(-dt * 9)
+      return
+    }
     const gap = Math.hypot(px - me.x, pz - me.z)
     if (gap > 7) {
       // Too far to see footsteps: work out a way, and keep checking it.
@@ -109,7 +115,7 @@ export function createTeeny({ body, fonts, now = () => Date.now() }: { body: Ret
       me.speed = 0
       path = []
       bound = ''
-      hello = seconds
+      hello = Number.isNaN(seconds) ? 0 : Math.max(0, seconds)
       bed = 0
       following = false
     },
@@ -124,17 +130,24 @@ export function createTeeny({ body, fonts, now = () => Date.now() }: { body: Ret
     /** Straight to a spot beside you. */
     fetch() {
       ;[me.x, me.z] = HELLO
+      me.speed = 0
       path = []
       trail = []
+      bound = ''
+      bed = 0
+      look = 0
     },
     tick(dt: number, clock: number, px: number, pz: number, there: boolean, mood: 'happy' | 'cross' | 'shock') {
+      const stepDt = Number.isFinite(dt) && dt > 0 ? dt : 0
+      const safeClock = Number.isFinite(clock) ? clock : 0
+      const hasPlayer = there && Number.isFinite(px) && Number.isFinite(pz)
       shift = shiftAt(now())
-      hello = Math.max(0, hello - dt)
-      const gap = there ? Math.hypot(px - me.x, pz - me.z) : Infinity
-      if (following) follow(dt, px, pz)
+      hello = Math.max(0, hello - stepDt)
+      const gap = hasPlayer ? Math.hypot(px - me.x, pz - me.z) : Infinity
+      if (following) follow(stepDt, px, pz)
       else if (hello > 0) {
-        me.speed *= Math.exp(-dt * 9)
-        me.yaw = turnTo(me.yaw, there ? Math.atan2(px - me.x, pz - me.z) : -1.5, dt * 9)
+        me.speed *= Math.exp(-stepDt * 9)
+        me.yaw = turnTo(me.yaw, hasPlayer ? Math.atan2(px - me.x, pz - me.z) : -1.5, stepDt * 9)
       } else {
         if (bound !== shift.key) {
           bound = shift.key
@@ -144,32 +157,32 @@ export function createTeeny({ body, fonts, now = () => Date.now() }: { body: Ret
           // Boxed in, which shouldn't happen: be there instead.
           if (!path.length) clockIn()
         }
-        if (path.length) along(pace, dt)
+        if (path.length) along(pace, stepDt)
         else {
-          me.speed *= Math.exp(-dt * 9)
-          me.yaw = turnTo(me.yaw, gap < POLITE && !shift.duty.asleep ? Math.atan2(px - me.x, pz - me.z) : shift.duty.yaw, dt * 6)
+          me.speed *= Math.exp(-stepDt * 9)
+          me.yaw = turnTo(me.yaw, gap < POLITE && !shift.duty.asleep ? Math.atan2(px - me.x, pz - me.z) : shift.duty.yaw, stepDt * 6)
         }
       }
 
       const busy = !following && hello <= 0 && !path.length
-      bed += ((busy && shift.duty.asleep ? 1 : 0) - bed) * Math.min(1, dt * 3)
+      bed += ((busy && shift.duty.asleep ? 1 : 0) - bed) * Math.min(1, stepDt * 3)
       if (bed < 0.01) bed = 0
       const { home } = byId
       const floor = groundAt(me.x, me.z) ?? 0
       body.root.position.set(me.x + (home.x - 7.6 - me.x) * bed, floor + Math.sin(bed * Math.PI) * 0.8 + bed * 1.02, me.z + (home.z - 7.6 - me.z) * bed)
       // Flat on my back, head on the pillow.
       body.root.rotation.set(-Math.PI / 2 * bed, me.yaw * (1 - bed), 0)
-      body.pose(clock + 1, me.speed / 4.6, 0, mood)
+      body.pose(safeClock + 1, me.speed / 4.6, 0, mood)
 
       const lines = shift.screen.join('\n')
       if (busy && lines && lines !== painted) {
         painted = lines
         board.repaint(writing(shift.screen.map((text, i): [string, string] => [text, i ? '#cfe8ff' : '#ffd23d']), fonts, '#04121f'))
       }
-      const size = screen.scale.x + ((busy && lines && gap > POLITE ? 1 : 0) - screen.scale.x) * Math.min(1, dt * 7)
+      const size = screen.scale.x + ((busy && lines && gap > POLITE ? 1 : 0) - screen.scale.x) * Math.min(1, stepDt * 7)
       screen.scale.setScalar(size < 0.01 ? 0 : size)
       screen.visible = size >= 0.01
-      screen.position.y = 1.8 + Math.sin(clock * 1.7) * 0.03
+      screen.position.y = 1.8 + Math.sin(safeClock * 1.7) * 0.03
     },
   }
 }
