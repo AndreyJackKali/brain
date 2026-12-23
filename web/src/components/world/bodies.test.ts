@@ -37,10 +37,32 @@ describe('bodies', () => {
   it('clamps negative speed/air/dance and ignores non-finite inputs in Teeny.pose() and Worker.pose()', () => {
     const materials = makeMaterials()
     const teeny = buildTeeny(materials)
-    // Negative speed must not sink trunk below y=0 or tilt backward
+    const teenyZero = buildTeeny(materials)
+    const teenyAir = buildTeeny(materials)
+
+    // Negative speed and air must match clamped zero pose across trunk, scale, arms, and floating blob
     teeny.pose(1, -2, -1, 'happy')
-    expect(teeny.trunk.position.y).toBeGreaterThanOrEqual(0)
-    expect(teeny.trunk.rotation.x).toBeGreaterThanOrEqual(0)
+    teenyZero.pose(1, 0, 0, 'happy')
+    teenyAir.pose(1, 0, 1, 'happy')
+
+    expect(teeny.trunk.position.y).toBe(teenyZero.trunk.position.y)
+    expect(teeny.trunk.rotation.x).toBe(teenyZero.trunk.rotation.x)
+    expect(teeny.trunk.scale.toArray()).toEqual(teenyZero.trunk.scale.toArray())
+    expect(teenyAir.trunk.scale.toArray()).not.toEqual(teenyZero.trunk.scale.toArray())
+
+    const teenyBlob = teeny.trunk.children[1]
+    const teenyZeroBlob = teenyZero.trunk.children[1]
+    const teenyAirBlob = teenyAir.trunk.children[1]
+    expect(teenyBlob.position.toArray()).toEqual(teenyZeroBlob.position.toArray())
+    expect(teenyBlob.scale.toArray()).toEqual(teenyZeroBlob.scale.toArray())
+    expect(teenyAirBlob.position.y).not.toBe(teenyZeroBlob.position.y)
+    expect(teenyAirBlob.scale.toArray()).not.toEqual(teenyZeroBlob.scale.toArray())
+
+    const teenyArms = teeny.trunk.children.slice(-2)
+    const teenyZeroArms = teenyZero.trunk.children.slice(-2)
+    const teenyAirArms = teenyAir.trunk.children.slice(-2)
+    expect(teenyArms.map((a) => a.rotation.z)).toEqual(teenyZeroArms.map((a) => a.rotation.z))
+    expect(teenyAirArms.map((a) => a.rotation.z)).not.toEqual(teenyZeroArms.map((a) => a.rotation.z))
 
     const beforeY = teeny.trunk.position.y
     for (const [t, s, a] of [[NaN, 0.5, 0], [1, NaN, 0], [1, 0.5, NaN]] as const) {
@@ -48,12 +70,43 @@ describe('bodies', () => {
       expect(teeny.trunk.position.y).toBe(beforeY)
     }
 
-    const crowd = new Crowd([{ livery: 'blue', carry: null }], materials)
-    const [worker] = crowd.workers
-    // Negative speed/dance/air must not drive trunk negative or invert pose
+    const crowd = new Crowd(
+      [
+        { livery: 'blue', carry: null },
+        { livery: 'blue', carry: null },
+        { livery: 'blue', carry: null },
+      ],
+      materials,
+    )
+    const [worker, workerZero, workerAir] = crowd.workers
+    // Negative speed/dance/air must match clamped zero pose across trunk, arms, legs, and floating blob
     worker.pose(1, -2, 0, { dance: -1, air: -1 })
-    expect(worker.trunk.rotation.x).toBeGreaterThanOrEqual(0)
-    expect(worker.trunk.position.y).toBeGreaterThanOrEqual(-0.01)
+    workerZero.pose(1, 0, 0, { dance: 0, air: 0 })
+    workerAir.pose(1, 0, 0, { dance: 0, air: 1 })
+
+    expect(worker.trunk.position.y).toBe(workerZero.trunk.position.y)
+    expect(worker.trunk.rotation.x).toBe(workerZero.trunk.rotation.x)
+    expect(worker.trunk.rotation.z).toBe(workerZero.trunk.rotation.z)
+
+    const workerLegs = worker.root.children.slice(1)
+    const workerZeroLegs = workerZero.root.children.slice(1)
+    const workerAirLegs = workerAir.root.children.slice(1)
+    expect(workerLegs.map((l) => l.rotation.x)).toEqual(workerZeroLegs.map((l) => l.rotation.x))
+    expect(workerAirLegs.map((l) => l.rotation.x)).not.toEqual(workerZeroLegs.map((l) => l.rotation.x))
+
+    const workerBlob = worker.trunk.children[0]
+    const workerZeroBlob = workerZero.trunk.children[0]
+    const workerAirBlob = workerAir.trunk.children[0]
+    expect(workerBlob.position.toArray()).toEqual(workerZeroBlob.position.toArray())
+    expect(workerBlob.scale.toArray()).toEqual(workerZeroBlob.scale.toArray())
+    expect(workerAirBlob.position.y).not.toBe(workerZeroBlob.position.y)
+    expect(workerAirBlob.scale.toArray()).not.toEqual(workerZeroBlob.scale.toArray())
+
+    const workerArms = worker.trunk.children.slice(1, 3)
+    const workerZeroArms = workerZero.trunk.children.slice(1, 3)
+    const workerAirArms = workerAir.trunk.children.slice(1, 3)
+    expect(workerArms.map((a) => a.rotation.z)).toEqual(workerZeroArms.map((a) => a.rotation.z))
+    expect(workerAirArms.map((a) => a.rotation.z)).not.toEqual(workerZeroArms.map((a) => a.rotation.z))
 
     const beforeWorkerY = worker.trunk.position.y
     const badWorker: [number, number, number, number, number][] = [
