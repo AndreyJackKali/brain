@@ -66,11 +66,25 @@ class BountyStoreSafetyTest(unittest.TestCase):
                 store.payable(self.conn, "1", "Addr1", "USDC", 1)
 
     def test_payable_blocks_non_finite_public_at_bypass(self):
-        self._insert_claimed(prize_raw=5, public_at=math.nan)
-        with mock.patch.object(hand, "now", return_value=100_000.0):
-            with self.assertRaises(hand.Refused) as ctx:
-                store.payable(self.conn, "1", "Addr1", "USDC", 5)
-            self.assertEqual(ctx.exception.detail["rule"], "bounty")
+        for bad_ts in (math.nan, math.inf, -math.inf, True):
+            with self.subTest(public_at=bad_ts):
+                fake_row = {
+                    "id": 1,
+                    "title": "t",
+                    "status": "claimed",
+                    "payment_id": None,
+                    "winner_entry_id": 1,
+                    "public_at": bad_ts,
+                    "claim_address": "Addr1",
+                    "prize_raw": 5,
+                }
+                with (
+                    mock.patch.object(store, "get", return_value=fake_row),
+                    mock.patch.object(hand, "now", return_value=100_000.0),
+                ):
+                    with self.assertRaises(hand.Refused) as ctx:
+                        store.payable(self.conn, "1", "Addr1", "USDC", 5)
+                    self.assertEqual(ctx.exception.detail["rule"], "bounty")
 
     def test_tag_and_get_reject_bool_and_non_positive_ids(self):
         for bad in (True, False, 0, -1, "1"):
