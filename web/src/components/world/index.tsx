@@ -45,11 +45,99 @@ export function computeStick(
   return { x, y }
 }
 
+export interface StageBoot {
+  getCanvas: () => HTMLCanvasElement | null
+  getOverlay: () => { bubbles: HTMLDivElement; job: HTMLParagraphElement; teeny: HTMLParagraphElement } | null
+  loadGame: () => Promise<{ createWorld: typeof import('./game').createWorld }>
+  fontsReady: Promise<unknown>
+  loadFont: (font: string) => Promise<unknown>
+  getFonts: () => { display: string; mono: string }
+  reducedMotion: () => boolean
+}
+
+/** Coordinates world boot and pre-load topic opens so hash links stay in sync once the world mounts. */
+export function createStageSession(opts: {
+  worldRef: { current: World | null }
+  loadStorage?: (key: string) => string | null
+  saveStorage?: (key: string, value: unknown) => void
+  onLook: (look: Look) => void
+  onHud: (updater: (h: Hud) => Hud) => void
+  onState: (state: 'building' | 'ready' | 'broken') => void
+}) {
+  const readKey = opts.loadStorage ?? load
+  const writeKey = opts.saveStorage ?? save
+  let pendingTopic: TopicId | null = null
+  let gone = false
+
+  const read = (id: TopicId | null) => {
+    if (opts.worldRef.current) {
+      pendingTopic = null
+      opts.worldRef.current.read(id)
+    } else {
+      pendingTopic = id
+      opts.onHud((h) => ({ ...h, topic: id }))
+    }
+  }
+
+  const followHash = (hash: string) => {
+    const id = topicFor(hash)
+    if (id) read(id)
+  }
+
+  const start = async (boot: StageBoot) => {
+    gone = false
+    try {
+      const [{ createWorld }] = await Promise.all([boot.loadGame(), boot.fontsReady])
+      if (gone || !boot.getCanvas()) return
+      const fonts = boot.getFonts()
+      // The boards are painted once, so their letters should be here first. A font that
+      // won't load costs its looks, not the world.
+      await Promise.allSettled([boot.loadFont(`700 64px ${fonts.display}`), boot.loadFont(`600 64px ${fonts.mono}`)])
+      const currentCanvas = boot.getCanvas()
+      const overlay = boot.getOverlay()
+      if (gone || !currentCanvas || !overlay) return
+      const still = boot.reducedMotion()
+      const saved = {
+        look: readLook(readKey(LOOK_KEY)),
+        purse: readPurse(readKey(PURSE_KEY)),
+        seen: readSeen(readKey(SEEN_KEY)),
+      }
+      opts.onLook(saved.look)
+      opts.worldRef.current = createWorld(currentCanvas, overlay, fonts, still, saved, (change) => {
+        if (change.purse) writeKey(PURSE_KEY, change.purse)
+        if (change.seen) writeKey(SEEN_KEY, change.seen)
+        opts.onHud((h) => ({ ...h, ...change }))
+      })
+      opts.onHud((h) => ({ ...h, seen: saved.seen }))
+      if (pendingTopic) {
+        const initialTopic = pendingTopic
+        pendingTopic = null
+        opts.worldRef.current.read(initialTopic)
+      }
+      opts.onState('ready')
+    } catch (error) {
+      console.error(error)
+      if (gone) return
+      opts.onState('broken')
+      // No world to walk round, so here is what it would have told you.
+      opts.onHud((h) => ({ ...h, topic: h.topic ?? 'me' }))
+    }
+  }
+
+  const dispose = () => {
+    gone = true
+    opts.worldRef.current?.dispose()
+    opts.worldRef.current = null
+  }
+
+  return { read, followHash, start, dispose }
+}
+
 /** The whole site: my world, the few words over it, and everything about me beside it. */
 export function WorldStage({ snapshot }: { snapshot: HomeSnapshot }) {
   const canvas = useRef<HTMLCanvasElement>(null)
   const world = useRef<World | null>(null)
-  const pendingTopic = useRef<TopicId | null>(null)
+  const sessionRef = useRef<ReturnType<typeof createStageSession> | null>(null)
   const bubbles = useRef<HTMLDivElement>(null)
   const job = useRef<HTMLParagraphElement>(null)
   const teeny = useRef<HTMLParagraphElement>(null)
@@ -59,57 +147,45 @@ export function WorldStage({ snapshot }: { snapshot: HomeSnapshot }) {
   const [hud, setHud] = useState<Hud>(FIRST_HUD)
   const [state, setState] = useState<'building' | 'ready' | 'broken'>('building')
 
+  const getSession = useCallback(() => {
+    if (!sessionRef.current) {
+      sessionRef.current = createStageSession({
+        worldRef: world,
+        onLook: setLook,
+        onHud: setHud,
+        onState: setState,
+      })
+    }
+    return sessionRef.current
+  }, [])
+
   useEffect(() => {
-    let gone = false
+    const session = getSession()
     const root = document.documentElement
     const scroll = root.style.overflow
     root.style.overflow = 'hidden'
-    const start = async () => {
-      try {
-        const [{ createWorld }] = await Promise.all([import('./game'), document.fonts.ready])
-        if (gone || !canvas.current) return
+    void session.start({
+      getCanvas: () => canvas.current,
+      getOverlay: () => (bubbles.current && job.current && teeny.current
+        ? { bubbles: bubbles.current, job: job.current, teeny: teeny.current }
+        : null),
+      loadGame: () => import('./game'),
+      fontsReady: document.fonts.ready,
+      loadFont: (font) => document.fonts.load(font),
+      getFonts: () => {
         const css = getComputedStyle(document.documentElement)
-        const fonts = {
+        return {
           display: css.getPropertyValue('--font-chakra').trim() || 'sans-serif',
           mono: css.getPropertyValue('--font-jetbrains').trim() || 'monospace',
         }
-        // The boards are painted once, so their letters should be here first. A font that
-        // won't load costs its looks, not the world.
-        await Promise.allSettled([document.fonts.load(`700 64px ${fonts.display}`), document.fonts.load(`600 64px ${fonts.mono}`)])
-        if (gone || !canvas.current) return
-        const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-        if (!bubbles.current || !job.current || !teeny.current) return
-        const overlay = { bubbles: bubbles.current, job: job.current, teeny: teeny.current }
-        const saved = { look: readLook(load(LOOK_KEY)), purse: readPurse(load(PURSE_KEY)), seen: readSeen(load(SEEN_KEY)) }
-        setLook(saved.look)
-        world.current = createWorld(canvas.current, overlay, fonts, still, saved, (change) => {
-          if (change.purse) save(PURSE_KEY, change.purse)
-          if (change.seen) save(SEEN_KEY, change.seen)
-          setHud((h) => ({ ...h, ...change }))
-        })
-        setHud((h) => ({ ...h, seen: saved.seen }))
-        if (pendingTopic.current) {
-          const initialTopic = pendingTopic.current
-          pendingTopic.current = null
-          world.current.read(initialTopic)
-        }
-        setState('ready')
-      } catch (error) {
-        console.error(error)
-        if (gone) return
-        setState('broken')
-        // No world to walk round, so here is what it would have told you.
-        setHud((h) => ({ ...h, topic: h.topic ?? 'me' }))
-      }
-    }
-    void start()
+      },
+      reducedMotion: () => window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+    })
     return () => {
-      gone = true
       root.style.overflow = scroll
-      world.current?.dispose()
-      world.current = null
+      session.dispose()
     }
-  }, [])
+  }, [getSession])
 
   // A line stays up long enough to read, then goes.
   const line = hud.line
@@ -121,26 +197,17 @@ export function WorldStage({ snapshot }: { snapshot: HomeSnapshot }) {
 
   // With no world running the page still opens and shuts by itself.
   const read = useCallback((id: TopicId | null) => {
-    if (world.current) {
-      pendingTopic.current = null
-      world.current.read(id)
-    } else {
-      pendingTopic.current = id
-      setHud((h) => ({ ...h, topic: id }))
-    }
-  }, [])
+    getSession().read(id)
+  }, [getSession])
   const shut = useCallback(() => read(null), [read])
 
   // Links to parts of the old page still land on the right words.
   useEffect(() => {
-    const follow = () => {
-      const id = topicFor(window.location.hash)
-      if (id) read(id)
-    }
+    const follow = () => getSession().followHash(window.location.hash)
     follow()
     window.addEventListener('hashchange', follow)
     return () => window.removeEventListener('hashchange', follow)
-  }, [read])
+  }, [getSession])
 
   const shopping = hud.shop
   useEffect(() => {

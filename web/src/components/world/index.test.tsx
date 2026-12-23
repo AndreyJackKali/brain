@@ -1,5 +1,13 @@
-import { describe, expect, it } from 'vitest'
-import { computeStick, readSeen } from './index'
+import { describe, expect, it, vi } from 'vitest'
+import type { TopicId } from './about'
+import { FIRST_HUD, type Hud, type World } from './game'
+import { computeStick, createStageSession, readSeen } from './index'
+
+function makeDeferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((r) => { resolve = r })
+  return { promise, resolve }
+}
 
 describe('computeStick', () => {
   it('returns zero vector when the stick bounding box has zero or negative dimensions', () => {
@@ -24,5 +32,124 @@ describe('readSeen', () => {
     expect(readSeen('not-json')).toEqual([])
     expect(readSeen('{}')).toEqual([])
     expect(readSeen(JSON.stringify(['me', 'bogus', 'me', 42, 'x']))).toEqual(['me', 'x'])
+  })
+})
+
+describe('createStageSession startup topic sync', () => {
+  const dummyCanvas = {} as HTMLCanvasElement
+  const dummyOverlay = {
+    bubbles: {} as HTMLDivElement,
+    job: {} as HTMLParagraphElement,
+    teeny: {} as HTMLParagraphElement,
+  }
+
+  it('replays the latest pre-load hash topic once world creation resolves and saves it as seen', async () => {
+    const storage = new Map<string, string>()
+    const worldRef: { current: World | null } = { current: null }
+    let hud: Hud = FIRST_HUD
+    let state: 'building' | 'ready' | 'broken' = 'building'
+    const readSpy = vi.fn<(id: TopicId | null) => void>()
+
+    const session = createStageSession({
+      worldRef,
+      loadStorage: (key) => storage.get(key) ?? null,
+      saveStorage: (key, value) => storage.set(key, JSON.stringify(value)),
+      onLook: () => {},
+      onHud: (updater) => { hud = updater(hud) },
+      onState: (next) => { state = next },
+    })
+
+    const gameDeferred = makeDeferred<{ createWorld: typeof import('./game').createWorld }>()
+    const bootPromise = session.start({
+      getCanvas: () => dummyCanvas,
+      getOverlay: () => dummyOverlay,
+      loadGame: () => gameDeferred.promise,
+      fontsReady: Promise.resolve(),
+      loadFont: () => Promise.resolve(),
+      getFonts: () => ({ display: 'sans-serif', mono: 'monospace' }),
+      reducedMotion: () => false,
+    })
+
+    // User opens hash topics while world creation is still pending.
+    session.followHash('#me')
+    expect(hud.topic).toBe('me')
+    session.followHash('#find')
+    expect(hud.topic).toBe('x')
+    expect(readSpy).not.toHaveBeenCalled()
+
+    // Finish world creation: fake world.read records the topic as seen and notifies onHud.
+    gameDeferred.resolve({
+      createWorld: ((_canvas, _overlay, _fonts, _still, saved, onHud) => {
+        const seen = [...saved.seen]
+        return {
+          read(id: TopicId | null) {
+            readSpy(id)
+            if (id && !seen.includes(id)) {
+              seen.push(id)
+              onHud({ seen: [...seen] })
+            }
+            onHud({ topic: id })
+          },
+          dispose: vi.fn(),
+        } as unknown as World
+      }) as typeof import('./game').createWorld,
+    })
+
+    await bootPromise
+
+    expect(state).toBe('ready')
+    expect(readSpy).toHaveBeenCalledTimes(1)
+    expect(readSpy).toHaveBeenCalledWith('x')
+    expect(hud.topic).toBe('x')
+    expect(hud.seen).toEqual(['x'])
+    expect(JSON.parse(storage.get('teeny-world-seen') ?? '[]')).toEqual(['x'])
+  })
+
+  it('does not reopen the topic panel if it was closed before world creation finished', async () => {
+    const storage = new Map<string, string>()
+    const worldRef: { current: World | null } = { current: null }
+    let hud: Hud = FIRST_HUD
+    let state: 'building' | 'ready' | 'broken' = 'building'
+    const readSpy = vi.fn<(id: TopicId | null) => void>()
+
+    const session = createStageSession({
+      worldRef,
+      loadStorage: (key) => storage.get(key) ?? null,
+      saveStorage: (key, value) => storage.set(key, JSON.stringify(value)),
+      onLook: () => {},
+      onHud: (updater) => { hud = updater(hud) },
+      onState: (next) => { state = next },
+    })
+
+    const gameDeferred = makeDeferred<{ createWorld: typeof import('./game').createWorld }>()
+    const bootPromise = session.start({
+      getCanvas: () => dummyCanvas,
+      getOverlay: () => dummyOverlay,
+      loadGame: () => gameDeferred.promise,
+      fontsReady: Promise.resolve(),
+      loadFont: () => Promise.resolve(),
+      getFonts: () => ({ display: 'sans-serif', mono: 'monospace' }),
+      reducedMotion: () => false,
+    })
+
+    session.followHash('#me')
+    expect(hud.topic).toBe('me')
+    // User closes the panel before world creation finishes.
+    session.read(null)
+    expect(hud.topic).toBeNull()
+
+    gameDeferred.resolve({
+      createWorld: (() => ({
+        read: readSpy,
+        dispose: vi.fn(),
+      }) as unknown as World) as typeof import('./game').createWorld,
+    })
+
+    await bootPromise
+
+    expect(state).toBe('ready')
+    expect(readSpy).not.toHaveBeenCalled()
+    expect(hud.topic).toBeNull()
+    expect(storage.has('teeny-world-seen')).toBe(false)
   })
 })
