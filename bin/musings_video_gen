@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Art film scripts from my raw voice: my own model (hands/musings) is asked
+# to predict the future of ai, after a headline with --news. What it says back is the narration word for word, and a
+# director turns it into a setting and shots.
+#
+#   bin/musings_video_gen [--news [TEXT]]... [--takes 1|2|3] [--aspect 16:9|9:16|1:1]
+#                                         write up to three scripts and print them;
+#                                         --news alone takes the day's top stories
+#   bin/musings_video_gen --redo ID [--note TEXT] [--takes 1|2|3]
+#                                         make a script again, better
+#   bin/musings_video_gen --show ID       print a script again
+#
+# Scripts only: it draws, renders and posts nothing. They are kept in
+# state/musings_video/<id>.json. The logic is bin/lib/musings_video.py
+# (docs/video.md §14).
+set -euo pipefail
+# shellcheck source=bin/lib/teeny.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/teeny.sh"
+need jq python3 curl
+export TEENY_HANDS="${TEENY_HANDS:-$TEENY_ROOT/hands}"
+cd "$TEENY_ROOT"
+exec python3 "$TEENY_ROOT/bin/lib/musings_video.py" "$@"
