@@ -188,6 +188,31 @@ class VoiceDataGateTest(unittest.TestCase):
             self.assertIn("error", out)
             self.assertFalse(self.log()[-1]["pass"])
 
+    def test_bom_prefixed_dataset_and_manifest_are_accepted(self):
+        records = [record(n) for n in range(10)]
+        labels = {f"r{n}": "own" for n in range(10)}
+        (self.home / "data.jsonl").write_bytes(b"\xef\xbb\xbf" + "".join(json.dumps(r) + "\n" for r in records).encode("utf-8"))
+        (self.home / "labels.json").write_bytes(b"\xef\xbb\xbf" + json.dumps(labels).encode("utf-8"))
+        code, out = self.run_tool()
+        self.assertEqual((code, out["pass"], out["total"]), (0, True, 10))
+
+    def test_non_standard_json_nan_or_infinity_is_refused(self):
+        (self.home / "data.jsonl").write_text('{"id": "r0", "score": NaN}\n', encoding="utf-8")
+        (self.home / "labels.json").write_text('{"r0": "own"}', encoding="utf-8")
+        code, out = self.run_tool()
+        self.assertEqual((code, out["pass"]), (2, False))
+        self.assertIn("error", out)
+
+    def test_log_append_starts_a_new_line_after_unterminated_existing_log(self):
+        log_path = self.home / "work" / "voice-data-gate.jsonl"
+        log_path.write_text('{"partial": true}', encoding="utf-8")
+        code, out = self.mix(85)
+        self.assertEqual((code, out["pass"]), (0, True))
+        lines = log_path.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(lines), 2)
+        self.assertEqual(json.loads(lines[1]), out)
+
+
 
 class PromptTest(unittest.TestCase):
     def test_the_mind_needs_a_passing_report_before_a_voice_run(self):
