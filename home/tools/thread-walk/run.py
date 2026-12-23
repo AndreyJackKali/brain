@@ -208,6 +208,7 @@ def summarize(post_id, rows, meta, errors, targets):
 def main():
     args = sys.argv[1:]
     threads, targets, out, quiet, sort = [], [], None, False, "new"
+    sort_set = False
     cfg = None
     i = 0
     def need_value(flag):
@@ -220,7 +221,7 @@ def main():
     while i < len(args):
         a = args[i]
         if a == "--sort":
-            sort = need_value(a); i += 2
+            sort = need_value(a); sort_set = True; i += 2
         elif a == "--find":
             value = need_value(a)
             if "," not in value:
@@ -235,14 +236,19 @@ def main():
             cfg = need_value(a); i += 2
         elif a.startswith("-"):
             sys.exit(__doc__)
-        elif "=" in a and "," in a:
-            # box-safe flag form: find=<prefix>,<label>
+        elif "=" in a:
+            # box-safe flag form: find=<prefix>,<label>, sort=<value>
             key, val = a.split("=", 1)
             if key == "find":
+                if "," not in val:
+                    sys.exit("find= takes <id-prefix>,<label>")
                 prefix, label = val.split(",", 1)
                 targets.append((label, prefix))
             elif key == "sort":
+                if not val:
+                    sys.exit("sort= needs a value")
                 sort = val
+                sort_set = True
             else:
                 sys.exit(f"unknown config arg {a!r}")
             i += 1
@@ -283,7 +289,7 @@ def main():
         targets = targets + [tuple(x) for x in cfg_find]
         out = out or c.get("json")
         quiet = quiet or c.get("quiet", False)
-        if "--sort" not in args:
+        if not sort_set:
             sort = c.get("sort", sort)
     if not threads:
         sys.exit(f"no threads given: pass ids or --config {config_path()}")
