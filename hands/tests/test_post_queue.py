@@ -474,6 +474,19 @@ class PostQueueTest(unittest.TestCase):
         self.assertIn("unreadable line", err.getvalue())
         self.assertNotIn("Traceback", err.getvalue())
 
+    def test_a_queue_file_with_invalid_utf8_exits_2_instead_of_crashing(self):
+        # A corrupt queue file with invalid UTF-8 bytes must exit 2 with a
+        # clean error message instead of crashing with UnicodeDecodeError.
+        Path(self.queue).write_bytes(b"\xff\xfe\n")
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(err):
+            with self.assertRaises(SystemExit) as caught:
+                post_queue.main(["--queue", self.queue, "next", "--now", T1])
+        self.assertEqual(caught.exception.code, 2)
+        self.assertIn("cannot read", err.getvalue())
+        self.assertNotIn("Traceback", err.getvalue())
+
     def test_the_mind_prompt_names_a_command_its_shell_can_run(self):
         # The mind's home has bin/teeny only, not bin/box: it runs a tool from
         # its copy of the repo, as the voice-data-gate skill does.
