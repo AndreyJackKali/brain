@@ -566,3 +566,18 @@ class AuditTest(StoryScratch):
                              {i["source"]: None for i in items})
         finally:
             resolver.close()
+
+    def test_an_unreadable_file_ref_is_flagged_as_unsourced_not_a_crash(self):
+        (self.root / "loop_a").symlink_to(self.root / "loop_b")
+        (self.root / "loop_b").symlink_to(self.root / "loop_a")
+        (self.root / "ok.txt").write_text("ok", encoding="utf-8")
+        long_ref = "file:" + "a" * 260
+        store.beat({**BEAT, "refs": ["file:ok.txt", "file:foo\x00bar", "file:loop_a", long_ref]})
+        got = audit.audit("rent")
+        flagged = {u["ref"]: u["why"] for u in got["storylines"][0]["unsourced"]}
+        self.assertEqual(flagged, {
+            "file:foo\x00bar": "unreadable file ref",
+            "file:loop_a": "unreadable file ref",
+            long_ref: "unreadable file ref",
+        })
+        self.assertFalse(got["clean"])
