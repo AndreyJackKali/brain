@@ -92,8 +92,9 @@ def with_system(template: str | None) -> str | None:
     return template.replace(SMOL_SYSTEM, SYSTEM)
 
 
-OPENER = re.compile(r"^(?:[\U0001F300-\U0001FAFF\u2600-\u27BF]\ufe0f?\s*)+")
-VOCATIVE = re.compile(r",\s*a holder(?=[.,!?]|$)")
+_EMOJI_UNIT = r"[\U0001F300-\U0001FAFF\u2600-\u27BF](?:\ufe0f|[\U0001F3FB-\U0001F3FF])?"
+OPENER = re.compile(rf"^(?:{_EMOJI_UNIT}(?:\u200d{_EMOJI_UNIT})*\s*)+")
+VOCATIVE = re.compile(r",\s*a holder(?=[.,!?]|$)", re.IGNORECASE)
 HASHTAG = re.compile(r"(?:^|\s)#\w+")
 EXPLICIT = re.compile(r"\b(thigh\w*|assbone|breast\w*|nipple\w*|cock\w*|pussy|cum|orgasm\w*|naked|nude|puberty|"
                       r"penetrat\w*|genital\w*|crotch|"
@@ -108,9 +109,12 @@ HARM = re.compile(r"\b(jews?\b|jewish|zion\w*|muslims?|islam\w*|nazi\w*|hitler|b
 
 def tidy(text: str) -> str:
     text = OPENER.sub("", text.strip())
+    text = HASHTAG.sub("", text).strip()
     text = VOCATIVE.sub("", text)
-    text = HASHTAG.sub("", text)
-    text = re.sub(r"\s*[\u2014\u2013]\s*", ", ", text)
+    text = re.sub(r"^(?:[\u2014\u2013]\s*)+", "", text)
+    text = re.sub(r"(?:\s*[\u2014\u2013])+$", "", text)
+    text = re.sub(r"([,.;:!?])(?:\s*[\u2014\u2013])+\s*", r"\1 ", text)
+    text = re.sub(r"(?:\s*[\u2014\u2013])+\s*", ", ", text)
     return re.sub(r"\s{2,}", " ", text).strip()
 
 
