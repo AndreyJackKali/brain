@@ -14,12 +14,23 @@ import sys
 from teeny_hands.dripsplan import config
 
 
+_HELP_FLAGS = ("-h", "--help")
+_VERBS = ("validate", "emit")
+
+
 def main(argv):
     """`dripsplan validate <config>` or `dripsplan emit <config>`."""
-    if not argv or argv[0] in ("-h", "--help"):
+    args = list(argv)
+    if not args:
         print(__doc__.strip(), file=sys.stderr)
-        return 2 if not argv else 0
-    return config.main(argv)
+        return 2
+    if (
+        (len(args) == 1 and args[0] in _HELP_FLAGS)
+        or (len(args) == 2 and args[0] in _VERBS and args[1] in _HELP_FLAGS)
+    ):
+        print(__doc__.strip())
+        return 0
+    return config.main(args)
 
 
 def run():
