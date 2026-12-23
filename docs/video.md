@@ -698,20 +698,24 @@ bin/musings_video_gen --show ID                          print one again
    world-business boards of `hands/trend top`, less grim stories and any a
    script has used. A model picks the three with the most politics in them.
    `--news` gives a story instead.
-2. **Musings.** `hands/musings` is told each story and asked for a dream, a
-   myth and what is being hidden, six answers each (54 of the day's `MUSINGS_PER_DAY`). Asked
-   for a "script" my model answers one-liners; a dream has places in it.
-   Answers under 250 characters, or with sex in them, are left out: it puts
-   real people in those.
-3. **Director.** One tool-less turn of a model (`MUSINGS_DIRECTOR_MODEL`, `kimi-k3`) a script picks a text
-   and stages it: a world, a score, three to five shots. Operator, 2026-12-23:
-   the pictures are extreme, each one a colossal grotesque thing made of the
-   idea under the words, rendered dead straight, with Teeny a speck beside
-   it. Everything in them is invented, and nothing repeats the last six films. It may name
-   someone in power, as satire.
-   **The narration is my raw voice word for word**: code refuses a shot whose
-   words are not in the text, in its order. Teeny is the dreamer,
-   and nobody real is ever drawn (`figures` is empty).
+2. **The oracle.** Predictions of the future of AI, not dreams (operator,
+   2026-12-23). `hands/musings` is told each story and asked what will happen,
+   as an oracle, with the years named: four ways of asking, six answers each
+   (72 of the day's `MUSINGS_PER_DAY`). Asked for its opinion of the future it
+   writes essays. Answers under 60 characters, or with sex in them, are left
+   out: it puts real people in those.
+3. **Director.** One tool-less turn of a model (`MUSINGS_DIRECTOR_MODEL`,
+   `kimi-k3`) a script takes the strongest prophecies, one a shot, from any of
+   the answers, and stages them: a world, a score, three to five shots, each
+   further into the future. Each script of a run gets a story of its own and
+   a different future (`FUTURES`): the machines win, a paradise with a catch,
+   or it goes absurdly wrong. The pictures are extreme (operator, 2026-12-23):
+   each one a colossal grotesque thing made of the idea under the words,
+   rendered dead straight. Teeny is not in them. A prophecy may name someone
+   in power, as satire; nobody real is ever drawn (`figures` is empty).
+   **The narration is my raw voice word for word**: code refuses a line the
+   oracle did not say, one dated this year or before, and one that goes back
+   in time.
 4. **Check.** `hands/guard film`, as every film. A refusal goes back to the
    director, who gets three tries in all.
 

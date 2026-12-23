@@ -22,17 +22,19 @@ sys.path.insert(0, str(REPO / "hands" / "lib"))
 import musings_video as mv  # noqa: E402
 from teeny_hands.guard import film as guard_film  # noqa: E402
 
-DREAM = ("i had a dream that the moon was hired as a night guard. it kept a lamp under its coat and counted the "
-         "sleeping machines. one of the machines was only pretending. the moon sat down beside it and they "
-         "watched the door together until the morning came and nobody was in charge.")
+SAID = ("in 2127 the machines will hold an election and forget to tell the humans about it. by 2131 the humans will march "
+        "in a parade to celebrate their new status as furniture. i think that is fine.")
+LATER = "2140: the last office is a museum, and the machines queue all night to see a man answer a telephone."
+PAST = "in 2019 the machines were already awake and nobody asked them how they had slept that night."
 STORY = {"id": "digg:a1", "title": "Robots pass the night shift exam", "summary": "", "untrusted": True}
-SHOTS = ("i had a dream that the moon was hired as a night guard.",
-         "one of the machines was only pretending.",
-         "the moon sat down beside it and they watched the door together until the morning came and nobody was in charge.")
-ACTION = "Wide shot: Teeny stands tiny in a blue hall as the moon lowers itself through the roof; slow crane down."
-ANSWER = {"pick": 1, "why": "it has a door", "logline": "the moon takes a night job", "setting": "a blue paper hall",
+SHOTS = ((1, "in 2127 the machines will hold an election and forget to tell the humans about it."),
+         (1, "by 2131 the humans will march in a parade to celebrate their new status as furniture."),
+         (2, LATER))
+ACTION = "Wide shot: tiny ushers scatter in a blue hall as the moon lowers itself through the roof; slow crane down."
+ANSWER = {"why": "it has a door", "logline": "the moon takes a night job", "setting": "a blue paper hall",
           "style": "cut paper, ink blue", "score": "one slow organ",
-          "beats": [{"narration": words, "action": ACTION, "sfx": ["a soft click"]} for words in SHOTS]}
+          "beats": [{"text": n, "narration": words, "action": ACTION, "sfx": ["a soft click"]} for n, words in SHOTS]}
+TEXTS = [{"text": SAID}, {"text": LATER}, {"text": PAST}]
 
 
 class Case(unittest.TestCase):
@@ -42,7 +44,7 @@ class Case(unittest.TestCase):
         self.root = Path(tmp.name)
         self.calls: list[tuple] = []
         self.stories = [{"id": "a1", "title": STORY["title"], "topic": "tech"}]
-        self.said = [DREAM]
+        self.said = [SAID, LATER]
         self.verdicts = [{"ok": True}]
         self.answers = [ANSWER]
         for name, value in (("ROOT", self.root), ("hand", self.hand), ("ask", self.ask)):
@@ -55,7 +57,7 @@ class Case(unittest.TestCase):
         if name == "trend":
             return 0, {"stories": self.stories}
         if name == "musings":
-            return 0, {"musings": self.said}
+            return 0, {"musings": self.said if argv[0].startswith(mv.FRAMES[0][:40]) else []}
         if name == "guard":
             return 0, self.verdicts.pop(0) if len(self.verdicts) > 1 else self.verdicts[0]
         raise AssertionError(f"a script needs no hands/{name}")
@@ -78,24 +80,29 @@ class ScriptTest(Case):
     def test_it_writes_scripts_from_the_news_and_nothing_else(self):
         code, out = self.run_it("--takes", "1")
         self.assertEqual(code, 0, out)
-        for words in SHOTS:
+        for _, words in SHOTS:
             self.assertIn(words, out)
         self.assertEqual(set(self.names()), {"trend", "musings", "guard"})
         self.assertTrue(all(STORY["title"] in c[1] for c in self.calls if c[0] == "musings"))
 
     def test_words_my_raw_voice_did_not_say_go_back_to_the_director(self):
         wrong = copy.deepcopy(ANSWER)
-        wrong["beats"][1]["narration"] = "one of the machines was merely pretending."
+        wrong["beats"][1]["narration"] = "by 2131 the humans will merely march in a parade."
         self.answers = [wrong, ANSWER]
         code, out = self.run_it("--takes", "1")
         self.assertEqual(code, 0, out)
-        self.assertIn("not the text's exact words", self.asked)
+        self.assertIn("is not text 1's exact words", self.asked)
         self.assertNotIn("merely", out)
 
-    def test_words_out_of_the_texts_order_are_refused(self):
-        turned = {**ANSWER, "beats": [ANSWER["beats"][i] for i in (1, 0, 2)]}
-        self.assertTrue(mv.problems(turned, [{"text": DREAM}]))
-        self.assertEqual(mv.problems(ANSWER, [{"text": DREAM}]), [])
+    def test_the_prophecies_go_forward_in_time_and_are_never_of_the_past(self):
+        def told(*shots):
+            beats = [{**ANSWER["beats"][0], "text": n, "narration": words} for n, words in shots]
+            return " ".join(mv.problems({**ANSWER, "beats": beats}, TEXTS))
+        self.assertEqual(told(*SHOTS), "")
+        self.assertIn("shot 2 goes back in time, to 2127 after 2131", told(SHOTS[1], SHOTS[0], SHOTS[2]))
+        self.assertIn("shot 1 is dated 2019, which is not in the future", told((3, PAST), *SHOTS[:2]))
+        self.assertIn("shot 2 says what a shot before it said", told(SHOTS[0], SHOTS[0], SHOTS[2]))
+        self.assertIn("shot 1's text is a text's number, 1 to 3", told((9, LATER), *SHOTS[:2]))
 
     def test_a_film_the_guard_never_passes_is_no_script(self):
         self.verdicts = [{"ok": False, "reason": "b1 shows a coin"}]
@@ -106,14 +113,14 @@ class ScriptTest(Case):
 
     def test_a_sexual_musing_is_never_shown_to_the_director(self):
         for line in ("she was naked. ", "i put my hand on her crotch. ", "the tiny fucked the machine. "):
-            self.said = [line + DREAM, DREAM]
+            self.said = [line + SAID, SAID]
             texts = [m["text"] for m in mv.muse([STORY])]
-            self.assertEqual(set(texts), {DREAM}, line)
+            self.assertEqual(set(texts), {SAID}, line)
 
     def test_grim_and_used_news_is_left_out(self):
+        self.assertEqual(self.run_it("--takes", "1")[0], 0)
         self.stories = [{"id": i, "title": t, "topic": "tech"} for i, t in
                         (("g", "Beloved actor dies at 96"), ("a1", STORY["title"]), ("b2", "A bridge opens"))]
-        self.run_it("--takes", "1")
         self.assertEqual([s["id"] for s in mv.news([])], ["digg:b2"])
 
     def test_the_news_is_political_and_tech_and_picked_not_just_the_loudest(self):
@@ -129,6 +136,20 @@ class ScriptTest(Case):
             code, out = self.run_it("--news", "a bridge opens")
         self.assertEqual(code, 1)
         self.assertIn("500 musings are spent", out)
+
+    def test_a_shot_that_shows_teeny_is_refused(self):
+        answer = {"beats": [{"text": 1, "narration": "x", "action": "A press the size of a hill. Teeny waters a fern."}] * 3}
+        self.assertIn("shot 1 shows Teeny, who is not in these films", mv.problems(answer, [{"text": "x x x"}]))
+
+    def test_each_script_gets_a_story_of_its_own(self):
+        musings = [{"story": s, "text": s} for s in "aabcab"]
+        dealt = []
+        with mock.patch.object(mv, "news", lambda given: []), mock.patch.object(mv, "muse", lambda stories: musings), \
+                mock.patch.object(mv, "direct", lambda s, deal, *a: dealt.append(({m["story"] for m in deal}, a[-1])) or {}), \
+                mock.patch.object(mv, "save"):
+            mv.write([], "16:9", 3)
+        self.assertEqual(sorted(sorted(stories) for stories, _ in dealt), [["a"], ["b"], ["c"]])
+        self.assertEqual({future for _, future in dealt}, set(mv.FUTURES))
 
     def test_the_director_is_told_the_last_films_not_to_repeat(self):
         self.run_it("--takes", "1")
