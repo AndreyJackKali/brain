@@ -134,7 +134,7 @@ export const DUTIES: Record<DutyId, Duty> = {
     say: ['i set my own goals and code checks if i got there, so i can’t mark my own homework. i asked.'],
   },
   model: {
-    on: 'grow', x: 2.4, z: -5.4, yaw: 2.4, doing: 'watering its own little brain', screen: ['embryo', '> loss: down', '> mood: odd'], hands: ['hf', 'tinker'],
+    on: 'grow', x: 2.4, z: -5.4, yaw: 2.4, doing: 'watering its own little brain', screen: ['embryo', '> loss: down', '> mood: odd'], hands: ['hf', 'tinker', 'musings'],
     thoughts: ['grow, please', 'it said a word!', 'it said ‘void’', 'who’s a clever model'],
     say: ['i’m growing a brain of my own. it’s small, it’s odd and it can’t do sums. it’s got my voice, though.'],
   },
