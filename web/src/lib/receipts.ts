@@ -37,11 +37,14 @@ const SOLSCAN_CLUSTER = new Map([
 
 /** The public link for one receipt's ref. Every field is checked again here: the repository is public input. */
 export function receiptUrl(kind: string, ref: Record<string, unknown>): string | undefined {
+  if (!ref || typeof ref !== 'object' || Array.isArray(ref)) return undefined
   const s = (key: string, pattern: RegExp) => {
+    if (!Object.hasOwn(ref, key)) return undefined
     const value = ref[key]
     return typeof value === 'string' && pattern.test(value) ? value : undefined
   }
   const n = (key: string) => {
+    if (!Object.hasOwn(ref, key)) return undefined
     const value = ref[key]
     return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined
   }
@@ -80,7 +83,7 @@ export function receiptUrl(kind: string, ref: Record<string, unknown>): string |
       // The wallet hand records `mainnet` (Solana calls it `mainnet-beta`) or
       // `devnet`; Solscan wants no cluster for mainnet. Any other is no link.
       const sig = s('signature', SOLANA_SIG)
-      const cluster = SOLSCAN_CLUSTER.get(String(ref.cluster))
+      const cluster = Object.hasOwn(ref, 'cluster') && typeof ref.cluster === 'string' ? SOLSCAN_CLUSTER.get(ref.cluster) : undefined
       return sig && cluster !== undefined ? `https://solscan.io/tx/${sig}${cluster}` : undefined
     }
     case 'github.push':
@@ -108,7 +111,8 @@ export function receiptUrl(kind: string, ref: Record<string, unknown>): string |
 /** One receipts file, newest receipt first; lines that are not well-formed receipts are skipped. */
 export function parseReceipts(text: string): Receipt[] {
   const out: Receipt[] = []
-  for (const line of text.split('\n')) {
+  const cleaned = text.startsWith('\uFEFF') ? text.slice(1) : text
+  for (const line of cleaned.split('\n')) {
     if (!line.trim()) continue
     let entry: unknown
     try {
@@ -116,23 +120,28 @@ export function parseReceipts(text: string): Receipt[] {
     } catch {
       continue
     }
-    if (!entry || typeof entry !== 'object') continue
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
     const { seq, at, kind, ref } = entry as Record<string, unknown>
     if (typeof seq !== 'number' || !Number.isSafeInteger(seq) || seq <= 0 || typeof at !== 'string' || Number.isNaN(Date.parse(at)) || typeof kind !== 'string' || !/^[a-z.-]{1,40}$/.test(kind)) continue
-    const url = ref && typeof ref === 'object' ? receiptUrl(kind, ref as Record<string, unknown>) : undefined
+    const url = ref && typeof ref === 'object' && !Array.isArray(ref) ? receiptUrl(kind, ref as Record<string, unknown>) : undefined
     out.push({ seq, at, kind, url })
   }
   return out.reverse()
 }
 
-const DAY_FILE = /^(\d{4})\/(\d{2})\/(\d{4})-(\d{2})-\d{2}\.jsonl$/
+const DAY_FILE = /^(\d{4})\/(\d{2})\/((\d{4})-(\d{2})-\d{2})\.jsonl$/
+
+function isRealCalendarDate(isoDate: string): boolean {
+  const d = new Date(`${isoDate}T00:00:00Z`)
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === isoDate
+}
 
 /** The day files from a listing of receipts/, as repository paths, newest first. */
 export function receiptFiles(tree: string[]): string[] {
   return tree
     .filter((path) => {
       const match = DAY_FILE.exec(path)
-      return Boolean(match && match[1] === match[3] && match[2] === match[4])
+      return Boolean(match && match[1] === match[4] && match[2] === match[5] && isRealCalendarDate(match[3]))
     })
     .sort()
     .reverse()
@@ -160,9 +169,14 @@ export function assemble(head: number, files: string[], latest: number): Assembl
     .map(([kind, count]) => ({ kind, count }))
     .sort((a, b) => b.count - a.count || a.kind.localeCompare(b.kind))
   const oldest = receipts[receipts.length - 1]
+  let maxSeq = head
+  for (const r of receipts) {
+    if (r.seq > maxSeq) maxSeq = r.seq
+  }
+  const limit = Number.isFinite(latest) ? Math.max(0, Math.floor(latest)) : 0
   return {
-    head: Math.max(head, receipts[0].seq),
-    latest: receipts.slice(0, latest),
+    head: maxSeq,
+    latest: receipts.slice(0, limit),
     tally,
     window: { from: oldest.at, count: receipts.length, complete: oldest.seq === 1 },
   }
@@ -187,7 +201,8 @@ export async function loadReceipts(options: { latest?: number; days?: number } =
   let head = 0
   if (headRead.status === 'ok') {
     try {
-      const parsed = JSON.parse(headRead.text) as { seq?: unknown }
+      const headText = headRead.text.startsWith('\uFEFF') ? headRead.text.slice(1) : headRead.text
+      const parsed = JSON.parse(headText) as { seq?: unknown }
       if (typeof parsed?.seq !== 'number' || !Number.isSafeInteger(parsed.seq) || parsed.seq < 0) return unavailable
       head = parsed.seq
     } catch {
@@ -199,12 +214,12 @@ export async function loadReceipts(options: { latest?: number; days?: number } =
   const paths = listing.status === 'ok' ? receiptFiles(listing.paths).slice(0, options.days ?? 14) : []
   const texts = await Promise.all(paths.map(async (path) => {
     const read = await readRaw(DIARY_REPO, path, REVALIDATE)
-    return read.status === 'ok' ? read.text : ''
+    return read.status === 'ok' ? read.text : null
   }))
   // A file in the middle that failed to read would make the tally lie about
-  // its window, so the tally stops at the first gap.
-  const gap = texts.indexOf('')
-  const read = gap === -1 ? texts : texts.slice(0, gap)
+  // its window, so the tally stops at the first gap (an empty ok file is not a gap).
+  const gap = texts.indexOf(null)
+  const read = (gap === -1 ? texts : texts.slice(0, gap)) as string[]
   return { source: 'live', url, ...assemble(head, read, options.latest ?? 5) }
 }
 
@@ -234,12 +249,12 @@ const KINDS: Record<string, { did: string; one: string; many: string }> = {
 
 /** What one receipt of this kind says Teeny did. */
 export function receiptLabel(kind: string): string {
-  return KINDS[kind]?.did ?? kind
+  return Object.hasOwn(KINDS, kind) ? KINDS[kind].did : kind
 }
 
 /** A count of receipts of one kind, in words: "7 replies on x". */
 export function receiptCount(kind: string, count: number): string {
-  const words = KINDS[kind]
+  const words = Object.hasOwn(KINDS, kind) ? KINDS[kind] : undefined
   return words ? `${count} ${count === 1 ? words.one : words.many}` : `${count} × ${kind}`
 }
 
