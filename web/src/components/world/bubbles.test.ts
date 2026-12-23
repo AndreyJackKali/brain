@@ -68,18 +68,28 @@ describe('createBubbles', () => {
   it('sets transform immediately on think and lets teeny evict a nearby slot', () => {
     vi.stubGlobal('document', { createElement: () => new FakeElement() })
     const box = new FakeElement()
-    const bubbles = createBubbles(box as unknown as HTMLElement, makeCamera(), 1)
+    const camera = makeCamera()
+    const bubbles = createBubbles(box as unknown as HTMLElement, camera, 1)
+    const expectedTransform = (o: THREE.Object3D) => {
+      const p = o.position.clone()
+      p.y += 2.3
+      p.project(camera)
+      return `translate(${((p.x * 0.5 + 0.5) * box.clientWidth).toFixed(1)}px, ${((0.5 - p.y * 0.5) * box.clientHeight).toFixed(1)}px)`
+    }
 
     const worker = new THREE.Object3D()
     worker.position.set(0, 0, 0)
     expect(bubbles.think(worker, 'hi', 'worker')).toBe(true)
-    expect(box.children[0].style.transform).toMatch(/^translate\(\d+\.\dpx, \d+\.\dpx\)$/)
+    const workerTransform = expectedTransform(worker)
+    expect(box.children[0].style.transform).toBe(workerTransform)
 
     const teeny = new THREE.Object3D()
-    teeny.position.set(0.1, 0, 0)
+    teeny.position.set(0.4, 0, 0)
     expect(bubbles.think(teeny, 'my turn', 'teeny')).toBe(true)
+    const teenyTransform = expectedTransform(teeny)
+    expect(teenyTransform).not.toBe(workerTransform)
     expect(box.children[0].dataset.who).toBe('teeny')
-    expect(box.children[0].style.transform).toMatch(/^translate\(\d+\.\dpx, \d+\.\dpx\)$/)
+    expect(box.children[0].style.transform).toBe(teenyTransform)
   })
 
   it('ignores negative or NaN dt in tick instead of making bubbles immortal', () => {
