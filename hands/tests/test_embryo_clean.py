@@ -21,6 +21,8 @@ class CleanTidyEdgeTest(unittest.TestCase):
         self.assertEqual(clean.tidy("ship it now \u2014"), "ship it now")
         self.assertEqual(clean.tidy("ship it, \u2014 now"), "ship it, now")
         self.assertEqual(clean.tidy("ship it! \u2014 now"), "ship it! now")
+        self.assertEqual(clean.tidy("ship it, \u2014 \u2014 now"), "ship it, now")
+        self.assertEqual(clean.tidy("ship it \u2014 \u2014 now"), "ship it, now")
         self.assertEqual(clean.tidy("ship it \u2014 now"), "ship it, now")
 
     def test_skin_tone_and_zwj_emoji_openers_leave_no_orphan_modifiers(self) -> None:

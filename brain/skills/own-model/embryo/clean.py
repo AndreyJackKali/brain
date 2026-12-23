@@ -113,8 +113,8 @@ def tidy(text: str) -> str:
     text = VOCATIVE.sub("", text)
     text = re.sub(r"^(?:[\u2014\u2013]\s*)+", "", text)
     text = re.sub(r"(?:\s*[\u2014\u2013])+$", "", text)
-    text = re.sub(r"([,.;:!?])\s*[\u2014\u2013]\s*", r"\1 ", text)
-    text = re.sub(r"\s*[\u2014\u2013]\s*", ", ", text)
+    text = re.sub(r"([,.;:!?])(?:\s*[\u2014\u2013])+\s*", r"\1 ", text)
+    text = re.sub(r"(?:\s*[\u2014\u2013])+\s*", ", ", text)
     return re.sub(r"\s{2,}", " ", text).strip()
 
 
