@@ -719,6 +719,7 @@ export function buildTerrain(materials: Materials, shared: Shared, fonts: Fonts)
 
   const beyond = new THREE.Mesh(new THREE.PlaneGeometry(4.7, 6.8), new THREE.MeshBasicMaterial({ color: new THREE.Color(5, 5.4, 6) }))
   beyond.position.set(g.x, g.y + 3.3, doorZ - 0.5)
+  beyond.visible = false
   group.add(beyond)
   const leaves = [-1, 1].map((s) => {
     const leaf = new Batch()
@@ -773,30 +774,39 @@ export function buildTerrain(materials: Materials, shared: Shared, fonts: Fonts)
 
   for (const b of Object.values(batches)) group.add(b.build(materials))
 
-  let shown = -1
+  const awakeColor = new THREE.Color('#1dff7a')
+  let shown = 0
   return {
     group,
     pods,
     say: (lines) => reflect.repaint(writing(lines, fonts)),
     tick(time, awake) {
-      heart.rotation.set(time * 0.3, time * 0.5, 0)
-      heart.position.y = 3.1 + Math.sin(time * 1.1) * 0.16
-      halo.rotation.set(-time * 0.2, time * 0.24, 0)
-      ring.rotation.y = -time * 0.16
-      stoneMaterial.emissive.set('#1b9dff').lerp(new THREE.Color('#1dff7a'), awake)
+      const t = Number.isFinite(time) ? time : 0
+      const a = Number.isFinite(awake) ? Math.min(1, Math.max(0, awake)) : 0
+      heart.rotation.set(t * 0.3, t * 0.5, 0)
+      heart.position.y = 3.1 + Math.sin(t * 1.1) * 0.16
+      halo.rotation.set(-t * 0.2, t * 0.24, 0)
+      ring.rotation.y = -t * 0.16
+      stoneMaterial.emissive.set('#1b9dff').lerp(awakeColor, a)
     },
     door(open) {
-      if (open === shown) return
-      if (shown <= 0 && open > 0) sign.repaint(signPainter('EXIT', '#35d07a', fonts))
-      if (open === 0) sign.repaint(signPainter('NO EXIT', '#ff4f3d', fonts))
-      shown = open
-      leaves[0].position.x = g.x - 1.19 - open * 2.3
-      leaves[1].position.x = g.x + 1.19 + open * 2.3
-      beyond.visible = open > 0
+      const next = Number.isFinite(open) ? Math.min(1, Math.max(0, open)) : 0
+      if (next === shown) return
+      if (shown === 0 && next > 0) sign.repaint(signPainter('EXIT', '#35d07a', fonts))
+      if (shown > 0 && next === 0) sign.repaint(signPainter('NO EXIT', '#ff4f3d', fonts))
+      shown = next
+      leaves[0].position.x = g.x - 1.19 - next * 2.3
+      leaves[1].position.x = g.x + 1.19 + next * 2.3
+      beyond.visible = next > 0
     },
   }
 }
 
 const signPainter = (text: string, color: string, fonts: Fonts) => (g: CanvasRenderingContext2D) => {
-  g.drawImage(signBoard(text, color, fonts).texture.image as HTMLCanvasElement, 0, 0)
+  const temp = signBoard(text, color, fonts)
+  try {
+    g.drawImage(temp.texture.image as HTMLCanvasElement, 0, 0)
+  } finally {
+    temp.texture.dispose()
+  }
 }
