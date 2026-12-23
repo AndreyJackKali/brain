@@ -185,7 +185,7 @@ class RestApi:
             try:
                 # With a LIMIT, an error's body is held to it as well.
                 error_body = exc.read() if limit is None else exc.read(limit + 1)
-            except OSError:
+            except (OSError, http.client.HTTPException):
                 error_body = b""
             finally:
                 exc.close()

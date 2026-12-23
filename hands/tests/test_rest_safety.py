@@ -43,5 +43,23 @@ class RestSafetyTest(unittest.TestCase):
         self.assertNotIn("api.example.com", str(caught.exception))
 
 
+    def test_incomplete_read_on_http_error_body_returns_rest_error_with_retry_after(self):
+        import email.message
+        import urllib.error
+
+        hdrs = email.message.Message()
+        hdrs["Retry-After"] = "7"
+        err = urllib.error.HTTPError("https://api.example.com/v1", 429, "Too Many Requests", hdrs, None)
+        err.read = mock.Mock(side_effect=http.client.IncompleteRead(b"part", 10))
+        err.close = mock.Mock()
+        api = rest.RestApi("svc", "https://api.example.com", "secret-key", "agent")
+        with mock.patch.object(rest._OPENER, "open", side_effect=err):
+            with self.assertRaises(rest.RestError) as caught:
+                api.call("GET", "/v1")
+        self.assertEqual(caught.exception.status, 429)
+        self.assertEqual(caught.exception.retry_after, 7.0)
+        err.close.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()
