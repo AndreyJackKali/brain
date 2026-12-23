@@ -156,7 +156,7 @@
 }
 .ballot dl > div {
   display: grid;
-  grid-template-columns: 2.1em minmax(0, 1fr);
+  grid-template-columns: clamp(6rem, 11vw, 8rem) minmax(0, 1fr);
   align-items: center;
   gap: 20px;
   padding: 6px 0;
@@ -165,9 +165,6 @@
   font: 400 clamp(2.6rem, 5vw, 3.6rem)/1 var(--font-poster), sans-serif;
   color: #c93c0c;
   width: 2.1em;
-}
-.ballot dl > div {
-  grid-template-columns: clamp(6rem, 11vw, 8rem) minmax(0, 1fr);
 }
 .ballot dd {
   font-size: 1.25rem;

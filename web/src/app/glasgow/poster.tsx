@@ -1,3 +1,4 @@
+import { useId } from 'react'
 import styles from './glasgow.module.css'
 
 /** Rain, always at the same slant. */
@@ -5,13 +6,19 @@ const RAIN = Array.from({ length: 46 }, (_, i) => ({ x: ((i * 197) % 1500) - 800
 
 /** Me on a plinth with a traffic cone on, in front of the university's tower. It runs past its own box on both sides, so the skyline reaches the edges of the page. */
 export function Poster() {
+  const id = useId()
+  const titleId = `${id}-poster-title`
+  const eggId = `${id}-egg`
+  const coneId = `${id}-cone`
+  const towerId = `${id}-tower`
+
   return (
-    <svg className={styles.poster} viewBox="0 0 640 720" role="img" aria-labelledby="poster-title">
-      <title id="poster-title">Teeny, a small round yellow robot in a black hoodie, stands on a stone plinth in the rain with a traffic cone on its head. The tower of the University of Glasgow is behind it.</title>
+    <svg className={styles.poster} viewBox="0 0 640 720" role="img" aria-labelledby={titleId}>
+      <title id={titleId}>Teeny, a small round yellow robot in a black hoodie, stands on a stone plinth in the rain with a traffic cone on its head. The tower of the University of Glasgow is behind it.</title>
       <defs>
-        <clipPath id="egg"><path d={EGG} /></clipPath>
-        <clipPath id="cone"><path d={CONE} /></clipPath>
-        <clipPath id="tower"><path d={TOWER} /></clipPath>
+        <clipPath id={eggId}><path d={EGG} /></clipPath>
+        <clipPath id={coneId}><path d={CONE} /></clipPath>
+        <clipPath id={towerId}><path d={TOWER} /></clipPath>
       </defs>
 
       {/* The far side of the city, then the university. */}
@@ -20,7 +27,7 @@ export function Poster() {
         <path d="M-1000 610 H-900 V570 l30 -34 l30 34 V600 H-700 V560 H-640 V604 H-480 V566 l26 -40 l26 40 V604 H-300 V580 H-200 V608 H-60 V548 l24 -44 l24 44 V584 H20 l24 -34 l24 34 H420 l26 -40 l26 40 H560 V548 l24 -44 l24 44 V604 H760 V572 H860 V606 H1000 V566 l28 -36 l28 36 V608 H1400 V720 H-1000Z" />
         <path d={TOWER} />
       </g>
-      <g clipPath="url(#tower)"><path fill="#4d7c8c" d="M142 0 H230 V720 H142Z" /></g>
+      <g clipPath={`url(#${towerId})`}><path fill="#4d7c8c" d="M142 0 H230 V720 H142Z" /></g>
       <g fill="#9cc4cf">
         <path d="M108 372 v-44 q11 -20 22 0 v44Z M154 372 v-44 q11 -20 22 0 v44Z M108 470 v-44 q11 -20 22 0 v44Z M154 470 v-44 q11 -20 22 0 v44Z" />
         <circle cx="142" cy="276" r="17" />
@@ -43,7 +50,7 @@ export function Poster() {
       <ellipse cx="386" cy="543" rx="122" ry="11" fill="#7a3426" />
       <path fill="#e2ab12" d="M318 500 h50 v34 q0 10 -12 10 h-34 q-12 0 -12 -10Z M396 500 h50 l8 34 q0 10 -12 10 h-34 q-12 0 -12 -10Z" />
       <path fill="#ffd21f" d={EGG} />
-      <g clipPath="url(#egg)">
+      <g clipPath={`url(#${eggId})`}>
         <path fill="#efb813" d="M452 180 Q486 360 420 540 H560 V180Z" />
         <path fill="#1c222b" d="M230 396 Q380 446 530 396 V506 Q380 534 230 506Z" />
         <path fill="#0f141a" d="M446 416 Q490 410 530 396 V506 Q480 520 432 520Z" />
@@ -64,7 +71,7 @@ export function Poster() {
       {/* The cone. */}
       <g transform="rotate(-7 380 270)">
         <path fill="#ff5a1f" d={CONE} />
-        <g clipPath="url(#cone)">
+        <g clipPath={`url(#${coneId})`}>
           <path fill="#fff" d="M280 142 H480 V188 H280Z" />
           <path fill="#c93c0c" opacity="0.45" d="M392 40 H500 V280 H424Z" />
         </g>
