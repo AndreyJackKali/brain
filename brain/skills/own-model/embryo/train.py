@@ -66,13 +66,18 @@ def unfrozen_layers(layers, unfrozen: int) -> list:
 
 
 def row_weight(row: dict) -> float:
-    """Sampling weight for a chat row; negative or boolean likes never crash sqrt."""
+    """Sampling weight for a chat row; negative, empty, or boolean likes never crash sqrt."""
     raw_likes = row.get("likes")
     if isinstance(raw_likes, bool) or raw_likes is None:
         likes = 0
     else:
-        likes = max(0, int(raw_likes))
+        likes = max(0, int(raw_likes or 0))
     return math.sqrt(1 + likes) * (2.0 if row.get("spicy") else 1.0)
+
+
+def resume_weights_match(saved_weights: dict | None, expected_names: list[str]) -> bool:
+    """Ensure a resumed checkpoint's trainable parameter set matches the current run."""
+    return isinstance(saved_weights, dict) and set(saved_weights.keys()) == set(expected_names)
 
 
 def parse_chat_lines(lines) -> tuple[list[dict], int]:
@@ -167,7 +172,7 @@ def main() -> None:
         cut = int(len(ids) * 0.95)
         train_ids += ids[:cut] + [EOS]
         hold_ids += ids[cut:] + [EOS]
-    max_id = max(train_ids + hold_ids, default=0)
+    max_id = max(max(train_ids, default=0), max(hold_ids, default=0))
     token_dtype = np.uint16 if max_id <= 65535 else np.int32
     books, books_hold = np.array(train_ids, dtype=token_dtype), np.array(hold_ids, dtype=token_dtype)
     books_max_start = book_window_max_start(len(books), SEQ)
@@ -288,6 +293,9 @@ def main() -> None:
         if st.get("fingerprint") != FINGERPRINT:
             sys.exit(f"{state_path} is from a run with other inputs (base, layers, books or chat changed); "
                      "move it away to start fresh, or put the old inputs back to resume")
+        if not resume_weights_match(st.get("weights"), names) or not resume_weights_match(st.get("best_snap"), names):
+            sys.exit(f"{state_path} has an incompatible trainable parameter set (e.g. older UNFROZEN=0 checkpoint); "
+                     "move it away to start fresh")
         restore(st["weights"])
         log(event="resume", stage=st["stage"], step=st["step"])
     else:
@@ -326,8 +334,6 @@ def main() -> None:
             torch.nn.utils.clip_grad_norm_(trainable, 1.0)
             opt.step()
             opt.zero_grad(set_to_none=True)
-            if out_of_time():
-                stop_for_now(opt)
             run.append(loss.item())
             if st["step"] % 10 == 0:
                 loss_row("books", st["step"], float(np.mean(run[-10:])), None)
@@ -342,6 +348,8 @@ def main() -> None:
                 log(event="eval1", step=st["step"], books=e, best=st["best"], bad=st["bad"])
                 if st["bad"] >= 3:
                     break
+            if st["step"] < STEPS1 and out_of_time():
+                stop_for_now(opt)
         restore(st["best_snap"])
         after = eval_chat(model)
         st.update(stage=2, step=0, opt=None, books_after_stage1=st["best"], chat_after_stage1=after, bad=0)
@@ -371,8 +379,6 @@ def main() -> None:
             torch.nn.utils.clip_grad_norm_(trainable, 1.0)
             opt.step()
             opt.zero_grad(set_to_none=True)
-            if out_of_time():
-                stop_for_now(opt)
             if st["step"] % 10 == 0 and run:
                 loss_row("chat", st["step"], float(np.mean(run[-8:])), None)
             if should_eval_step(st["step"], STEPS2):
@@ -386,6 +392,8 @@ def main() -> None:
                 log(event="eval2", step=st["step"], **e, best=st["best"], bad=st["bad"])
                 if st["bad"] >= 4:
                     break
+            if st["step"] < STEPS2 and out_of_time():
+                stop_for_now(opt)
         restore(st["best_snap"])
         st.update(stage=3, opt=None)
         save_state(opt)

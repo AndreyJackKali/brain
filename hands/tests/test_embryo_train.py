@@ -36,6 +36,8 @@ class EmbryoTrainEdgeTest(unittest.TestCase):
         self.assertEqual(train.row_weight({"likes": -5}), 1.0)
         self.assertEqual(train.row_weight({"likes": -5, "spicy": True}), 2.0)
         self.assertEqual(train.row_weight({"likes": True}), 1.0)
+        self.assertEqual(train.row_weight({"likes": ""}), 1.0)
+        self.assertEqual(train.row_weight({"likes": None}), 1.0)
         self.assertAlmostEqual(train.row_weight({"likes": 3, "spicy": False}), 2.0)
 
     def test_parse_chat_lines_skips_blank_lines_and_strips_bom(self):
@@ -73,6 +75,22 @@ class EmbryoTrainEdgeTest(unittest.TestCase):
         train = _load_train()
         self.assertTrue(math.isnan(train.safe_mean_loss(0.0, 0.0)))
         self.assertEqual(train.safe_mean_loss(10.0, 4.0), 2.5)
+
+
+
+    def test_resume_weights_match_rejects_mismatched_unfrozen_zero_checkpoint(self):
+        train = _load_train()
+        expected = ["model.norm.weight"]
+        self.assertTrue(train.resume_weights_match({"model.norm.weight": 1}, expected))
+        self.assertFalse(train.resume_weights_match({"model.layers.0.weight": 1, "model.norm.weight": 1}, expected))
+        self.assertFalse(train.resume_weights_match(None, expected))
+
+    def test_eval_runs_before_out_of_time_pause_and_no_list_concat_in_max_id(self):
+        src = (EMBRYO / "train.py").read_text(encoding="utf-8")
+        self.assertNotIn("train_ids + hold_ids", src)
+        s2 = src.split("# ---- stage 2:", 1)[1]
+        self.assertLess(s2.index('should_eval_step(st["step"], STEPS2)'), s2.index("stop_for_now(opt)"))
+        self.assertIn('if st["step"] < STEPS2 and out_of_time():', s2)
 
 
 if __name__ == "__main__":
