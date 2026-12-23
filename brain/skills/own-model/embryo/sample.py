@@ -39,6 +39,10 @@ def ask(mode: str, text: str) -> str:
 
 
 def candidates(model, tok, user: str, n: int, max_new_tokens: int = 90) -> list[str]:
+    if isinstance(n, bool) or not isinstance(n, int) or n < 1:
+        raise ValueError(f"n must be a positive integer, got {n!r}")
+    if isinstance(max_new_tokens, bool) or not isinstance(max_new_tokens, int) or max_new_tokens < 1:
+        raise ValueError(f"max_new_tokens must be a positive integer, got {max_new_tokens!r}")
     import torch  # noqa: PLC0415
 
     text = tok.apply_chat_template([{"role": "user", "content": user}], tokenize=False, add_generation_prompt=True)
@@ -46,7 +50,10 @@ def candidates(model, tok, user: str, n: int, max_new_tokens: int = 90) -> list[
     with torch.no_grad():
         out = model.generate(x, do_sample=True, temperature=0.8, top_p=0.9, repetition_penalty=1.1, no_repeat_ngram_size=4,
                              max_new_tokens=max_new_tokens, num_return_sequences=n, pad_token_id=tok.eos_token_id)
-    return [tok.decode(o[x.shape[1]:], skip_special_tokens=True).strip().replace("\n", " / ") for o in out]
+    return [
+        " / ".join(tok.decode(o[x.shape[1]:], skip_special_tokens=True).strip().replace("\r\n", "\n").replace("\r", "\n").split("\n"))
+        for o in out
+    ]
 
 
 def unique(lines: list[str]) -> list[str]:
@@ -62,7 +69,14 @@ def load():
     import torch  # noqa: PLC0415
     from transformers import AutoModelForCausalLM, AutoTokenizer  # noqa: PLC0415
 
-    torch.set_num_threads(int(os.environ.get("THREADS", "16")))
+    raw_threads = os.environ.get("THREADS", "16")
+    try:
+        threads = int(raw_threads)
+    except ValueError as exc:
+        raise ValueError(f"THREADS must be a positive integer, got {raw_threads!r}") from exc
+    if threads < 1:
+        raise ValueError(f"THREADS must be a positive integer, got {raw_threads!r}")
+    torch.set_num_threads(threads)
     name = os.environ.get("MODEL", "teenydroid/embryo")
     return AutoModelForCausalLM.from_pretrained(name).eval(), AutoTokenizer.from_pretrained(name)
 
@@ -73,6 +87,8 @@ def main(argv: list[str]) -> int:
     ap.add_argument("text", nargs="*")
     ap.add_argument("-n", type=int, default=8)
     args = ap.parse_args(argv)
+    if args.n < 1:
+        ap.error("-n must be at least 1")
     model, tok = load()
     for text in args.text or [""]:
         user = ask(args.mode, text)
