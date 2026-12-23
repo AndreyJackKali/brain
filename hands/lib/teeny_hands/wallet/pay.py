@@ -247,7 +247,10 @@ def native_balance(core: Core = hand.core, chain: str = chains.SOLANA) -> int:
         if isinstance(raw, str):
             text = raw.strip()
             if text.isascii() and text.isdigit():
-                return int(text)
+                try:
+                    return int(text)
+                except ValueError:
+                    break
         break
     raise hand.HandError(f"the core reported no {symbol} balance on {chain}")
 

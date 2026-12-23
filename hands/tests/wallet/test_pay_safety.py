@@ -35,7 +35,7 @@ class WalletPaySafetyTest(support.Scratch):
                 self.assertEqual(ctx.exception.detail["rule"], rule)
 
     def test_native_balance_rejects_bool_negative_float_and_non_ascii_digits(self):
-        for bad_raw in (True, False, -5, 1.5, "١٢٣", "not-a-number"):
+        for bad_raw in (True, False, -5, 1.5, "١٢٣", "not-a-number", "9" * 5000):
             with self.subTest(raw=bad_raw):
                 fake_core = lambda _m, _p=None, **_kw: [{"chain": "solana", "providerStatus": "ready", "raw": bad_raw}]
                 with self.assertRaises(hand.HandError):
