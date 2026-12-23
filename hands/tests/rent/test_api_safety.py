@@ -50,7 +50,7 @@ class RentApiSafetyTest(unittest.TestCase):
     def test_retry_after_rejects_bool_non_finite_negative_and_strings(self):
         self.assertEqual(api._retry_after(0), 0.0)
         self.assertEqual(api._retry_after(12.5), 12.5)
-        for bad in (True, False, -1, float("nan"), float("inf"), float("-inf"), "30", None, {}):
+        for bad in (True, False, -1, 10**400, -(10**400), float("nan"), float("inf"), float("-inf"), "30", None, {}):
             with self.subTest(bad=bad):
                 self.assertIsNone(api._retry_after(bad))
 

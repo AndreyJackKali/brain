@@ -64,7 +64,10 @@ def base() -> str:
 
 def _retry_after(value: Any) -> float | None:
     if isinstance(value, (int, float)) and not isinstance(value, bool):
-        seconds = float(value)
+        try:
+            seconds = float(value)
+        except OverflowError:
+            return None
         if math.isfinite(seconds) and seconds >= 0:
             return seconds
     return None
