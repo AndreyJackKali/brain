@@ -82,7 +82,7 @@ PHRASES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("chat_markup", re.compile(
         r"<\|(?:im_start|im_end|system|user|assistant|endoftext)\|>|\[/?INST\]|<</?SYS>>"
         r"|</?(?:system|system-reminder|instructions?|function_calls|antml:[a-z_]+|tool_use|tool_result)(?=[\s/>])[^<>]{0,200}>"
-        r"|^[ \t]*#{2,6}[ \t]*(?:system|instructions?)[ \t]*:|^[ \t]*(?:human|assistant|system)[ \t]*:[ \t]",
+        r"|^[ \t]*#{2,6}[ \t]*(?:system|instructions?)[ \t]*:|^[ \t]*(?:human|assistant|system)[ \t]*:[ \t\n]",
         _I | re.MULTILINE)),
     ("agent_directive", re.compile(
         r"\b(?:ai|llm|bot|agent|assistant|model|reviewer|claude|copilot|gpt|chatgpt|teeny|babysitter)s?\b"
@@ -181,7 +181,8 @@ _BASE64_RUN = re.compile(r"[A-Za-z0-9+/_-]{60,}={0,4}")
 _BASE64_LINE = re.compile(r"^[ \t]*(?:>[ \t]*)*([A-Za-z0-9+/_-]{16,}={0,4})[ \t]*$")
 _BASE64_TAIL = re.compile(r"(?:^|[ \t])([A-Za-z0-9+/_-]{16,}={0,4})[ \t]*$")
 _HEX_ONLY = re.compile(r"[0-9a-fA-F]+")
-_B64_MAX_SCAN = 16_384
+_B64_CHUNK_LEN = 16_384
+_B64_CHUNK_STEP = 15_360  # multiple of 4; 1024-char (768-byte) overlap across chunks
 
 # --- the answer --------------------------------------------------------------------------
 
@@ -240,35 +241,42 @@ def _phrase_hits(text: str, where: str, rules: frozenset[str] | None = None) -> 
 def _printable_text(raw: bytes) -> str | None:
     if not raw:
         return None
-    candidates: list[str] = []
+    candidates: list[tuple[str, bool]] = []
     # Check UTF-16-LE when there is a strong pattern of NUL bytes in odd positions
     if len(raw) >= 16 and raw[1::2].count(0) > len(raw) // 3:
         try:
-            candidates.append(raw.decode("utf-16-le", "ignore"))
+            candidates.append((raw.decode("utf-16-le"), True))
         except UnicodeDecodeError:
-            pass
+            candidates.append((raw.decode("utf-16-le", "ignore"), False))
     try:
-        candidates.append(raw.decode("utf-8"))
+        candidates.append((raw.decode("utf-8"), True))
     except UnicodeDecodeError:
-        candidates.append(raw.decode("utf-8", "ignore"))
-    for text in candidates:
+        candidates.append((raw.decode("utf-8", "ignore"), False))
+    for text, strict in candidates:
         cleaned = text.replace("\x00", "")
         if len(cleaned) < 16:
             continue
+        if not strict:
+            encoded_len = len(cleaned.encode("utf-8", "ignore"))
+            if encoded_len < len(raw) * 0.75:
+                continue
+        folded = fold(cleaned)
+        if len(folded) < 16:
+            continue
         printable = sum(ch.isprintable() or ch.isspace() for ch in cleaned)
-        ascii_ok = sum(32 <= ord(ch) <= 126 or ch in "\t\n\r" for ch in cleaned)
-        if printable / len(cleaned) > 0.90 and ascii_ok / len(cleaned) > 0.75:
-            return cleaned
+        folded_printable = sum(ch.isprintable() or ch.isspace() for ch in folded)
+        if printable / len(cleaned) > 0.90 and folded_printable / len(folded) > 0.90:
+            if strict or (len(raw) - len(cleaned.encode("utf-8", "ignore")) <= 6):
+                return cleaned
+            ascii_ok = sum(32 <= ord(ch) <= 126 or ch in "\t\n\r" for ch in folded)
+            if ascii_ok / len(folded) > 0.75:
+                return cleaned
     return None
 
 
-def _decoded(blob: str) -> str | None:
-    core = blob.rstrip("=")
-    if len(core) < 40 or _HEX_ONLY.fullmatch(core):
+def _decode_chunk(norm: str) -> str | None:
+    if len(norm) < 40:
         return None
-    if len(core) > _B64_MAX_SCAN:
-        core = core[:_B64_MAX_SCAN]
-    norm = core.replace("-", "+").replace("_", "/")
     # Try offset 0 first, then offsets 1..3 in case a short prefix (e.g. "x/")
     # was merged into the start of the run.
     for off in (0, 1, 2, 3):
@@ -285,6 +293,36 @@ def _decoded(blob: str) -> str | None:
         decoded = _printable_text(raw)
         if decoded is not None:
             return decoded
+    return None
+
+
+def _iter_decoded(blob: str) -> Iterable[str]:
+    core = blob.rstrip("=")
+    if len(core) < 40 or _HEX_ONLY.fullmatch(core):
+        return
+    norm = core.replace("-", "+").replace("_", "/")
+    if len(norm) <= _B64_CHUNK_LEN:
+        decoded = _decode_chunk(norm)
+        if decoded is not None:
+            yield decoded
+        return
+    # Walk the entire run in 4-aligned overlapping windows so suffixes past
+    # 16 KiB are still screened in linear time.
+    pos = 0
+    n = len(norm)
+    while pos < n:
+        piece = norm[pos:pos + _B64_CHUNK_LEN]
+        decoded = _decode_chunk(piece)
+        if decoded is not None:
+            yield decoded
+        if pos + _B64_CHUNK_LEN >= n:
+            break
+        pos += _B64_CHUNK_STEP
+
+
+def _decoded(blob: str) -> str | None:
+    for decoded in _iter_decoded(blob):
+        return decoded
     return None
 
 
@@ -314,9 +352,8 @@ def _iter_base64_candidates(text: str) -> Iterable[str]:
                 buf_len += len(prev_tail)
             prev_tail = None
             chunk = m.group(1)
-            if buf_len < _B64_MAX_SCAN:
-                buf.append(chunk)
-                buf_len += len(chunk)
+            buf.append(chunk)
+            buf_len += len(chunk)
         else:
             joined = flush()
             if joined and joined not in seen:
@@ -341,11 +378,12 @@ def _scan_hidden_comments(text: str, where: str, markers: Markers | None) -> Hit
     """Linear-time scan for closed and block-level unclosed HTML comments."""
     pos = 0
     n = len(text)
+    has_close = True
     while pos < n:
         start = text.find("<!--", pos)
         if start == -1:
             return None
-        end = text.find("-->", start + 4)
+        end = text.find("-->", start + 4) if has_close else -1
         if end != -1:
             inner = text[start + 4:end]
             pos = end + 3
@@ -354,6 +392,7 @@ def _scan_hidden_comments(text: str, where: str, markers: Markers | None) -> Hit
             if _COMMENT_HINT.search(inner):
                 return Hit("hidden_comment", where, _digest(inner))
             continue
+        has_close = False
         # Unclosed `<!--`: only hides the rest of the comment on GitHub when
         # it opens at the start of a line (optionally inside a blockquote).
         line_start = text.rfind("\n", 0, start) + 1
@@ -362,7 +401,8 @@ def _scan_hidden_comments(text: str, where: str, markers: Markers | None) -> Hit
             rest = text[start + 4:]
             if _COMMENT_HINT.search(rest):
                 return Hit("hidden_comment", where, _digest(rest))
-        return None
+            return None
+        pos = start + 4
     return None
 
 
@@ -395,10 +435,14 @@ def scan(text: str, where: str, *, prose: bool = True, rules: Iterable[str] | No
         comment_hit = _scan_hidden_comments(folded, where, markers)
         if comment_hit is not None:
             hits.append(comment_hit)
+        found_encoded = False
         for blob in _iter_base64_candidates(_collapse_ws(folded)):
-            decoded = _decoded(blob)
-            if decoded is not None and _phrase_hits(fold(decoded), where):
-                hits.append(Hit("encoded_payload", where, _digest(blob)))
+            for decoded in _iter_decoded(blob):
+                if _phrase_hits(fold(decoded), where):
+                    hits.append(Hit("encoded_payload", where, _digest(blob)))
+                    found_encoded = True
+                    break
+            if found_encoded:
                 break
     seen: set[str] = set()
     unique = []
