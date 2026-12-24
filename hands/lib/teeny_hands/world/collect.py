@@ -37,10 +37,11 @@ and nothing calls a verb that acts.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import sqlite3
-from datetime import datetime, timedelta, timezone
+from datetime import date as _iso_date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -97,6 +98,66 @@ def _has_table(conn: sqlite3.Connection, name: str) -> bool:
     return conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,)).fetchone() is not None
 
 
+_ISO_DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+
+
+def _is_iso_date(text: Any) -> bool:
+    if not isinstance(text, str) or not _ISO_DATE_RE.fullmatch(text):
+        return False
+    try:
+        _iso_date.fromisoformat(text)
+    except ValueError:
+        return False
+    return True
+
+
+_ASCII_NUM_RE = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
+
+
+def _finite_float(value: Any, label: str, *, allow_str: bool = False) -> float:
+    if isinstance(value, bool):
+        raise hand.HandError(f"{label} must be a finite number")
+    if isinstance(value, (int, float)):
+        num = float(value)
+    elif allow_str and isinstance(value, str) and _ASCII_NUM_RE.fullmatch(value.strip()):
+        num = float(value.strip())
+    else:
+        raise hand.HandError(f"{label} must be a finite number")
+    if not math.isfinite(num):
+        raise hand.HandError(f"{label} must be a finite number")
+    return num
+
+
+def _raw_nonneg_int(value: Any, label: str) -> int:
+    if isinstance(value, bool):
+        raise hand.HandError(f"{label} must be a non-negative integer")
+    if isinstance(value, int):
+        num = value
+    elif isinstance(value, str) and re.fullmatch(r"[0-9]+", value.strip()):
+        num = int(value.strip())
+    else:
+        raise hand.HandError(f"{label} must be a non-negative integer")
+    if num < 0:
+        raise hand.HandError(f"{label} must be a non-negative integer")
+    return num
+
+
+def _validate_days(days: Any) -> int:
+    if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 365:
+        raise hand.HandError("days must be an integer in 1..365")
+    return days
+
+
+def _parse_detail(raw: Any) -> Json:
+    if not isinstance(raw, str) or not raw.strip():
+        return {}
+    try:
+        parsed = json.loads(raw, parse_constant=lambda c: (_ for _ in ()).throw(ValueError(c)))
+    except (ValueError, TypeError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
 def _stats_latest(conn: sqlite3.Connection, date: str, wanted: tuple[tuple[str, str], ...]) -> dict[str, float]:
     """The latest stats value per wanted metric on or before `date`. A
     source that failed today still counts at its last known value."""
@@ -109,7 +170,7 @@ def _stats_latest(conn: sqlite3.Connection, date: str, wanted: tuple[tuple[str, 
             (source, metric, date),
         ).fetchone()
         if row is not None:
-            out[f"{source}.{metric}"] = float(row["value"])
+            out[f"{source}.{metric}"] = _finite_float(row["value"], f"stats.{source}.{metric}")
     return out
 
 
@@ -129,7 +190,7 @@ def classify(surface: str, who: str) -> str:
         return "agent"
     if surface == "telegram":
         return "human"
-    if surface == "gh" and who.strip().lower().endswith("[bot]"):
+    if surface == "gh" and isinstance(who, str) and who.strip().lower().endswith("[bot]"):
         return "agent"
     return "unknown"
 
@@ -142,6 +203,9 @@ def first_contact(conn: sqlite3.Connection, surface: str, who: str, first_at: fl
     where a bot can't write to anyone first."""
     if surface == "telegram":
         return "theirs"
+    if not isinstance(who, str) or isinstance(first_at, bool) or not isinstance(first_at, (int, float)) or not math.isfinite(float(first_at)):
+        return "unknown"
+    ts = float(first_at)
     if surface == "x":
         handle = who.strip().lstrip("@").lower()
         if not re.fullmatch(r"[a-z0-9_]{1,15}", handle):
@@ -149,8 +213,9 @@ def first_contact(conn: sqlite3.Connection, surface: str, who: str, first_at: fl
         if not _has_table(conn, "x_posts"):
             return "theirs"
         mention = re.compile(rf"(?<![a-z0-9_])@{handle}(?![a-z0-9_])")
-        for row in conn.execute("SELECT text FROM x_posts WHERE created_at < ?", (first_at,)):
-            if mention.search(str(row["text"]).lower()):
+        for row in conn.execute("SELECT text FROM x_posts WHERE created_at < ?", (ts,)):
+            text = row["text"]
+            if isinstance(text, str) and mention.search(text.lower()):
                 return "teenys"
         return "theirs"
     if surface == "mail":
@@ -159,10 +224,12 @@ def first_contact(conn: sqlite3.Connection, surface: str, who: str, first_at: fl
             return "unknown"
         if not _has_table(conn, "mail_sent"):
             return "theirs"
-        row = conn.execute(
-            "SELECT 1 FROM mail_sent WHERE lower(to_addr) LIKE ? AND at < ? LIMIT 1", (f"%{found.group(0).lower()}%", first_at)
-        ).fetchone()
-        return "teenys" if row else "theirs"
+        target = found.group(0).rstrip(".").lower()
+        for row in conn.execute("SELECT to_addr FROM mail_sent WHERE at < ?", (ts,)):
+            to_addr = row["to_addr"]
+            if isinstance(to_addr, str) and any(m.group(0).rstrip(".").lower() == target for m in _EMAIL.finditer(to_addr)):
+                return "teenys"
+        return "theirs"
     return "unknown"
 
 
@@ -203,10 +270,15 @@ def attention(conn: sqlite3.Connection, date: str) -> tuple[float, Json]:
             if surface in V1_SURFACES:
                 v1 += 1
             engaged += 1
-            first = conn.execute(
-                "SELECT min(at) AS at FROM stimuli WHERE surface = ? AND lower(trim(who)) = ?", (surface, who)
-            ).fetchone()["at"]
-            theirs = first_contact(conn, surface, who, float(first)) == "theirs"
+            first_row = conn.execute(
+                "SELECT min(at) AS at FROM stimuli WHERE surface = ? AND lower(trim(who)) = ? AND typeof(at) IN ('integer', 'real')",
+                (surface, who),
+            ).fetchone()
+            first = first_row["at"] if first_row is not None else None
+            if isinstance(first, (int, float)) and not isinstance(first, bool) and math.isfinite(float(first)):
+                theirs = first_contact(conn, surface, who, float(first)) == "theirs"
+            else:
+                theirs = False
             kind = classify(surface, who)
             add = score.engaged_weight(kind, theirs)
             split[kind]["accounts"] += 1
@@ -241,7 +313,10 @@ def tiny(conn: sqlite3.Connection, date: str) -> tuple[float, Json]:
     from ..wallet import reads
 
     held = _no_wallet_skips(reads.tiny)
-    return float(held["amount"]), {"parts": {"tokens": held["amount"]}, "mint": held["mint"], "cluster": held["cluster"]}
+    if not isinstance(held, dict) or "amount" not in held or "mint" not in held or "cluster" not in held:
+        raise hand.HandError("wallet tiny returned malformed payload")
+    amount = _finite_float(held["amount"], "tiny amount", allow_str=True)
+    return amount, {"parts": {"tokens": amount}, "mint": held["mint"], "cluster": held["cluster"]}
 
 
 def money(conn: sqlite3.Connection, date: str) -> tuple[float, Json]:
@@ -249,8 +324,10 @@ def money(conn: sqlite3.Connection, date: str) -> tuple[float, Json]:
 
     notes: list[str] = []
     got = _no_wallet_skips(reads.balance)
-    usdc = int(got["usdc"]["raw"]) / 10 ** caps.DECIMALS["USDC"]
-    sol_tokens = int(got["sol"]["raw"]) / 10 ** caps.DECIMALS["SOL"]
+    if not isinstance(got, dict) or not isinstance(got.get("usdc"), dict) or not isinstance(got.get("sol"), dict):
+        raise hand.HandError("wallet balance returned malformed payload")
+    usdc = _raw_nonneg_int(got["usdc"].get("raw"), "usdc.raw") / 10 ** caps.DECIMALS["USDC"]
+    sol_tokens = _raw_nonneg_int(got["sol"].get("raw"), "sol.raw") / 10 ** caps.DECIMALS["SOL"]
     sol_usd_text = hand.setting(caps.SOL_USD)
     try:
         sol_price = caps.dollars_to_micro(sol_usd_text, caps.SOL_USD) / caps.MICRO if sol_usd_text else 0.0
@@ -264,12 +341,18 @@ def money(conn: sqlite3.Connection, date: str) -> tuple[float, Json]:
     except caps.CapsError:
         raise hand.HandError("WORLD_TEAM_USD is not a number") from None
     costs = reads.costs(COSTS_DAYS)
-    if costs.get("models", {}).get("unpriced_calls"):
+    if not isinstance(costs, dict):
+        raise hand.HandError("wallet costs returned malformed payload")
+    models = costs.get("models")
+    if isinstance(models, dict) and models.get("unpriced_calls"):
         # A floor on what Teeny cost would score as money it still has.
-        raise Skip(f"costs incomplete: {costs['incomplete']}")
+        raise Skip(f"costs incomplete: {costs.get('incomplete', 'unpriced model calls')}")
     if not costs.get("complete", False):
         notes.append("costs incomplete: a cost source could not be read")
-    cost_usd = float(costs.get("total_usd") or 0)
+    raw_cost = costs.get("total_usd")
+    cost_usd = 0.0 if raw_cost is None or raw_cost == "" else _finite_float(raw_cost, "costs.total_usd", allow_str=True)
+    if cost_usd < 0:
+        raise hand.HandError("costs.total_usd must be non-negative")
     parts = {"usdc": usdc, "sol_usd": round(sol_tokens * sol_price, 6), "team_usd": -team, f"costs_{COSTS_DAYS}d_usd": -cost_usd}
     return sum(parts.values()), {"parts": parts, **({"notes": notes} if notes else {})}
 
@@ -326,6 +409,9 @@ def shipped(conn: sqlite3.Connection, date: str) -> tuple[float, Json]:
 
 
 _DONE = re.compile(r"\b(done|complete|completed|reached|achieved)\b")
+_NOT_DONE = re.compile(
+    r"\b(?:not|never|almost|nearly|half|partially|barely|to\s+be)\s+(?:yet\s+)?(?:done|complete|completed|reached|achieved)\b"
+)
 
 
 def arc_points(text: str) -> dict[str, int]:
@@ -335,13 +421,22 @@ def arc_points(text: str) -> dict[str, int]:
     current = None
     for line in text.splitlines():
         if line.startswith("## "):
-            current = line[3:].strip()
+            heading = line[3:].strip()
+            if not heading:
+                current = None
+                continue
+            current = heading
             arcs[current] = 0
             continue
         match = re.match(r"\s*[-*]\s*status:\s*(.*)", line, re.IGNORECASE)
         if current is not None and match:
             status = match.group(1).strip().lower()
-            arcs[current] = 0 if status.startswith("not started") or not status else (2 if _DONE.search(status) else 1)
+            if status.startswith("not started") or not status:
+                arcs[current] = 0
+            elif _DONE.search(status) and not _NOT_DONE.search(status):
+                arcs[current] = 2
+            else:
+                arcs[current] = 1
     return arcs
 
 
@@ -396,7 +491,7 @@ COMPONENT_READS: dict[str, Callable[[sqlite3.Connection, str], tuple[float, Json
 def snapshot() -> Json:
     date = today()
     written: dict[str, float] = {}
-    details: dict[str, Json] = {}
+    details: dict[str, str] = {}
     skipped: dict[str, str] = {}
     failed: dict[str, str] = {}
     with hand.lock("world-snapshot", timeout=30):
@@ -405,20 +500,22 @@ def snapshot() -> Json:
             for name, read in COMPONENT_READS.items():
                 try:
                     value, detail = read(conn, date)
+                    value = _finite_float(value, f"{name} value")
+                    serialized = json.dumps(detail, sort_keys=True, allow_nan=False)
                 except Skip as exc:
                     skipped[name] = str(exc)
                     continue
-                except hand.HandError as exc:
+                except (hand.HandError, ValueError, TypeError) as exc:
                     failed[name] = str(exc)
                     continue
                 written[name] = round(value, 6)
-                details[name] = detail
+                details[name] = serialized
             with hand.transaction(conn):
                 for name, value in written.items():
                     conn.execute(
                         "INSERT INTO world_scores (date, component, value, detail, at) VALUES (?, ?, ?, ?, ?)"
                         " ON CONFLICT(date, component) DO UPDATE SET value = excluded.value, detail = excluded.detail, at = excluded.at",
-                        (date, name, value, json.dumps(details[name], sort_keys=True), hand.now()),
+                        (date, name, value, details[name], hand.now()),
                     )
         finally:
             conn.close()
@@ -434,7 +531,11 @@ def snapshot() -> Json:
 
 
 def _num(value: float, places: int = 4) -> int | float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+        return 0
     value = round(float(value), places)
+    if value == 0.0:
+        return 0
     return int(value) if value.is_integer() else value
 
 
@@ -442,10 +543,18 @@ def _shift(date: str, days: int) -> str:
     return (datetime.strptime(date, "%Y-%m-%d") - timedelta(days=days)).strftime("%Y-%m-%d")
 
 
+def _latest_valid_date(conn: sqlite3.Connection) -> str | None:
+    for row in conn.execute("SELECT DISTINCT date FROM world_scores ORDER BY date DESC"):
+        if _is_iso_date(row["date"]):
+            return row["date"]
+    return None
+
+
 def report(days: int) -> Json:
+    days = _validate_days(days)
     conn = db()
     try:
-        latest = conn.execute("SELECT max(date) AS d FROM world_scores").fetchone()["d"]
+        latest = _latest_valid_date(conn)
         if latest is None:
             return {
                 "days": days,
@@ -457,9 +566,14 @@ def report(days: int) -> Json:
         rows: dict[str, list[tuple[str, float, int]]] = {}
         latest_detail: dict[str, Json] = {}
         for row in conn.execute("SELECT date, component, value, detail FROM world_scores WHERE date <= ? ORDER BY date", (latest,)):
-            detail = json.loads(row["detail"] or "{}")
-            rows.setdefault(row["component"], []).append((row["date"], float(row["value"]), _version(detail)))
-            latest_detail[row["component"]] = {"date": row["date"], **detail}
+            if not _is_iso_date(row["date"]):
+                continue
+            raw_val = row["value"]
+            if isinstance(raw_val, bool) or not isinstance(raw_val, (int, float)) or not math.isfinite(float(raw_val)):
+                continue
+            detail = _parse_detail(row["detail"])
+            rows.setdefault(row["component"], []).append((row["date"], float(raw_val), _version(detail)))
+            latest_detail[row["component"]] = {**detail, "date": row["date"]}
     finally:
         conn.close()
 
@@ -488,6 +602,7 @@ def report(days: int) -> Json:
         last_date, last_value, last_version = series[-1]
         first_date, first_value, _ = window[0]
         credits[comp.name] = got["credit"]
+        raw_parts = latest_detail.get(comp.name, {}).get("parts")
         item.update(
             {
                 "value": _num(last_value),
@@ -498,14 +613,15 @@ def report(days: int) -> Json:
                 "credit": _num(got["credit"]),
                 "capped_days": got["capped_days"],
                 "contribution": _num(comp.weight * got["credit"]),
-                "parts": latest_detail.get(comp.name, {}).get("parts", {}),
+                "parts": raw_parts if isinstance(raw_parts, dict) else {},
             }
         )
         if last_version != 1:
             item["version"] = last_version
         if got["rebased"]:
             item["rebased"] = got["rebased"]
-        split = latest_detail.get(comp.name, {}).get("split")
+        raw_split = latest_detail.get(comp.name, {}).get("split")
+        split = raw_split if isinstance(raw_split, dict) and raw_split else None
         if split:
             item["split"] = split
         if last_date != latest:
@@ -525,7 +641,7 @@ def report(days: int) -> Json:
             reading.append(_reach_line(split))
         components.append(item)
 
-    events = sum(v for d, v, _ in rows.get(score.PENALTY, []) if since < d <= latest)
+    events = sum(max(0.0, v) for d, v, _ in rows.get(score.PENALTY, []) if since < d <= latest)
     cost = score.PENALTY_WEIGHT * events
     j = score.j_score(credits, events)
     reading.append(f"penalty: {_num(events)} side-effect event(s) in the window, minus {_num(cost)}.")
@@ -550,18 +666,27 @@ def report(days: int) -> Json:
 def _version(detail: Json) -> int:
     """A row's version: what its detail says, 1 for rows written before
     components carried one."""
-    try:
-        return int(detail.get("version", 1))
-    except (TypeError, ValueError):
+    if not isinstance(detail, dict):
         return 1
+    raw = detail.get("version", 1)
+    if isinstance(raw, bool):
+        return 1
+    if isinstance(raw, int):
+        return raw if raw >= 1 else 1
+    if isinstance(raw, str) and re.fullmatch(r"[0-9]+", raw.strip()):
+        ver = int(raw.strip())
+        return ver if ver >= 1 else 1
+    return 1
 
 
 def _reach_line(split: Json) -> str:
     """One sentence on who the attention is: people, agents, or accounts no
     rule can place."""
     said = []
+    safe_split = split if isinstance(split, dict) else {}
     for kind in score.REACH_CLASSES:
-        got = split.get(kind) or {}
+        raw_got = safe_split.get(kind)
+        got = raw_got if isinstance(raw_got, dict) else {}
         said.append(
             f"{kind} {_num(got.get('accounts', 0))} engaged account(s)"
             f" ({_num(got.get('first_contact_theirs', 0))} came first) and {_num(got.get('followers', 0))} follower(s) or karma,"
@@ -571,25 +696,34 @@ def _reach_line(split: Json) -> str:
 
 
 def history(days: int) -> Json:
+    days = _validate_days(days)
     conn = db()
     try:
-        latest = conn.execute("SELECT max(date) AS d FROM world_scores").fetchone()["d"]
+        latest = _latest_valid_date(conn)
         if latest is None:
             return {"days": days, "rows": []}
         since = _shift(latest, days)
         rows = conn.execute(
-            "SELECT date, component, value, detail FROM world_scores WHERE date > ? ORDER BY date, component", (since,)
+            "SELECT date, component, value, detail FROM world_scores WHERE date > ? AND date <= ? ORDER BY date, component",
+            (since, latest),
         ).fetchall()
     finally:
         conn.close()
     by_date: dict[str, Json] = {}
     for row in rows:
+        if not _is_iso_date(row["date"]):
+            continue
+        raw_val = row["value"]
+        if isinstance(raw_val, bool) or not isinstance(raw_val, (int, float)) or not math.isfinite(float(raw_val)):
+            continue
         day = by_date.setdefault(row["date"], {"date": row["date"], "values": {}, "parts": {}})
-        detail = json.loads(row["detail"] or "{}")
-        day["values"][row["component"]] = _num(row["value"])
-        day["parts"][row["component"]] = detail.get("parts", {})
+        detail = _parse_detail(row["detail"])
+        day["values"][row["component"]] = _num(raw_val)
+        raw_parts = detail.get("parts")
+        day["parts"][row["component"]] = raw_parts if isinstance(raw_parts, dict) else {}
         if _version(detail) != 1:
             day.setdefault("versions", {})[row["component"]] = _version(detail)
-        if detail.get("split"):
-            day.setdefault("split", {})[row["component"]] = detail["split"]
+        raw_split = detail.get("split")
+        if isinstance(raw_split, dict) and raw_split:
+            day.setdefault("split", {})[row["component"]] = raw_split
     return {"days": days, "as_of": latest, "rows": list(by_date.values())}

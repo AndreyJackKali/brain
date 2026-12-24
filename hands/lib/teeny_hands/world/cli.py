@@ -11,14 +11,20 @@ The score is computed here, in frozen code, never reported by a model.
 from __future__ import annotations
 
 import argparse
+import re
 from typing import Any
 
 from .. import hand
 from . import collect
 
+_ASCII_INT = re.compile(r"[0-9]+")
+
 
 def _days(value: str) -> int:
-    number = int(value)
+    text = value.strip() if isinstance(value, str) else ""
+    if not _ASCII_INT.fullmatch(text):
+        raise argparse.ArgumentTypeError("--days is 1..365")
+    number = int(text)
     if not 1 <= number <= 365:
         raise argparse.ArgumentTypeError("--days is 1..365")
     return number

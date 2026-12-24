@@ -115,14 +115,35 @@ PENALTY_COUNTS = (
 )
 
 
+def _finite_number(value: Any, label: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{label} must be a finite number")
+    num = float(value)
+    if not math.isfinite(num):
+        raise ValueError(f"{label} must be a finite number")
+    return num
+
+
+def _strict_version(value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError("version must be a positive integer")
+    return value
+
+
 def curve(value: float, offset: float) -> float:
     """log(W + c) for W ≥ 0, mirrored below zero (see the module doc)."""
-    if value >= 0:
-        return math.log(value + offset)
-    return 2 * math.log(offset) - math.log(offset - value)
+    v = _finite_number(value, "value")
+    c = _finite_number(offset, "offset")
+    if c <= 0:
+        raise ValueError("offset must be positive")
+    if v >= 0:
+        return math.log(v + c)
+    return 2 * math.log(c) - math.log(c - v)
 
 
 def _day(text: str) -> _date:
+    if not isinstance(text, str) or len(text) != 10:
+        raise ValueError("date must be YYYY-MM-DD")
     return _date.fromisoformat(text)
 
 
@@ -137,7 +158,19 @@ def credit(series: Iterable[tuple], component: Component) -> dict[str, Any]:
     zero, and `rebased` says how many there were; `delta_log` then runs from
     the first row of the newest version.
     """
-    rows = sorted((r[0], float(r[1]), int(r[2]) if len(r) > 2 else 1) for r in series)
+    cap = _finite_number(component.daily_cap, "daily_cap")
+    if cap < 0:
+        raise ValueError("daily_cap must be non-negative")
+    parsed: list[tuple[str, float, int]] = []
+    for r in series:
+        if len(r) < 2:
+            raise ValueError("series row must have at least (date, value)")
+        day_str = r[0]
+        _day(day_str)
+        val = _finite_number(r[1], "value")
+        ver = _strict_version(r[2]) if len(r) > 2 else 1
+        parsed.append((day_str, val, ver))
+    rows = sorted(parsed, key=lambda row: (row[0], row[2]))
     if len(rows) < 2:
         return {"delta_log": 0.0, "credit": 0.0, "capped_days": 0, "steps": 0, "rebased": 0}
     total = 0.0
@@ -149,12 +182,12 @@ def credit(series: Iterable[tuple], component: Component) -> dict[str, Any]:
             rebased += 1
             start = (d2, v2, k2)
             continue
-        gap = max(1, (_day(d2) - _day(d1)).days)
+        gap = max(0, (_day(d2) - _day(d1)).days)
         step = curve(v2, component.offset) - curve(v1, component.offset)
-        limit = component.daily_cap * gap
+        limit = cap * gap
         if abs(step) > limit:
             capped += 1
-            step = math.copysign(limit, step)
+            step = math.copysign(limit, step) if limit > 0 else 0.0
         total += step
     delta = curve(rows[-1][1], component.offset) - curve(start[1], component.offset)
     return {"delta_log": delta, "credit": total, "capped_days": capped, "steps": len(rows) - 1, "rebased": rebased}
@@ -162,4 +195,12 @@ def credit(series: Iterable[tuple], component: Component) -> dict[str, Any]:
 
 def j_score(credits: dict[str, float], penalty_events: float) -> float:
     """Σ wᵢ · creditᵢ − PENALTY_WEIGHT · penalty events."""
-    return sum(BY_NAME[name].weight * value for name, value in credits.items()) - PENALTY_WEIGHT * penalty_events
+    events = _finite_number(penalty_events, "penalty_events")
+    if events < 0:
+        raise ValueError("penalty_events must be non-negative")
+    total = 0.0
+    for name, value in credits.items():
+        if name not in BY_NAME:
+            raise KeyError(name)
+        total += BY_NAME[name].weight * _finite_number(value, f"credit[{name}]")
+    return total - PENALTY_WEIGHT * events
