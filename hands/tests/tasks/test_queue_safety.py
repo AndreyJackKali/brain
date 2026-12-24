@@ -7,6 +7,7 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -220,6 +221,75 @@ class MalformedRowAndValidationTest(QueueSafetyBase):
         for bad_kind in ("", 0, False):
             with self.subTest(kind=bad_kind), self.assertRaises(hand.HandError):
                 self.add_task(kind=bad_kind)
+
+
+class ConcurrentLockSerializationTest(QueueSafetyBase):
+    def test_done_and_next_task_do_not_overlap_inside_captured(self):
+        tid = self.add_task(goal="overlap")["task_id"]
+        queue.next_task()
+        # Advance clock past stale cutoff so next_task() will try to reclaim and call _captured() too.
+        os.environ["TEENY_NOW"] = str(T0 + queue.STALE_CLAIM_SECONDS + 10)
+        captures = self.root / "state" / "browser" / "screenshots"
+        captures.mkdir(parents=True)
+        pic = captures / "1789369260000-000001.png"
+        pic.write_bytes(PNG_A)
+        os.utime(pic, (T0 + 60, T0 + 60))
+
+        entered = threading.Event()
+        release = threading.Event()
+        concurrent_overlap = []
+        active_in_captured = []
+        guard = threading.Lock()
+        real_captured = queue._captured
+
+        def wrapped_captured(task_id, since, room):
+            with guard:
+                if active_in_captured:
+                    concurrent_overlap.append(True)
+                active_in_captured.append(threading.get_ident())
+            try:
+                if not entered.is_set():
+                    entered.set()
+                    release.wait(timeout=5.0)
+                return real_captured(task_id, since, room)
+            finally:
+                with guard:
+                    active_in_captured.remove(threading.get_ident())
+
+        done_result = {}
+        next_result = {}
+        errors = []
+
+        def run_done():
+            try:
+                done_result["out"] = queue.done({"task_id": tid, "outcome": "ok", "notes": "finished"})
+            except BaseException as exc:
+                errors.append(("done", exc))
+
+        def run_next():
+            try:
+                next_result["out"] = queue.next_task()
+            except BaseException as exc:
+                errors.append(("next", exc))
+
+        with mock.patch.object(queue, "_captured", side_effect=wrapped_captured):
+            t_done = threading.Thread(target=run_done)
+            t_done.start()
+            self.assertTrue(entered.wait(timeout=5.0))
+            t_next = threading.Thread(target=run_next)
+            t_next.start()
+            # While done() holds hand.lock("tasks-queue") inside _captured(), next_task() must wait.
+            t_next.join(timeout=0.25)
+            self.assertTrue(t_next.is_alive(), "next_task() did not wait for done() to release tasks-queue lock")
+            release.set()
+            t_done.join(timeout=5.0)
+            t_next.join(timeout=5.0)
+
+        self.assertEqual(errors, [])
+        self.assertEqual(concurrent_overlap, [])
+        self.assertEqual(done_result["out"]["status"], "ok")
+        self.assertEqual(done_result["out"]["screenshots"], [f"state/media/tasks/{tid}/page-1789369260000-000001.png"])
+        self.assertIsNone(next_result["out"]["task"])
 
 
 if __name__ == "__main__":
