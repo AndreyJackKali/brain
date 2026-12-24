@@ -243,6 +243,14 @@ class WalletInflowTest(Scratch):
                 self.assertIs(checks._wallet_eval(goal, 0.0)["passed"], passed)
 
 
+
+    def test_a_sub_micro_usdc_wallet_target_never_rounds_down(self):
+        g = {"params": {"at_least_usdc": 1.0000004}, "proposed_at": 100.0, "baseline_at": 100.0}
+        with mock.patch.object(checks, "usdc_paid_out", return_value=0.0),              mock.patch.object(checks, "_wallet_baseline", return_value=1_000_000.0):
+            self.assertFalse(checks._wallet_eval(g, 0.0)["passed"])
+        with mock.patch.object(checks, "usdc_paid_out", return_value=0.0),              mock.patch.object(checks, "_wallet_baseline", return_value=1_000_001.0):
+            self.assertTrue(checks._wallet_eval(g, 0.0)["passed"])
+
 class WorldDeltaTest(Scratch):
     def propose_world(self):
         return self.propose(instruction="move attention in W by half a point", component="attention", channel="web",

@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import json
+from decimal import Decimal
 import math
 import re
 import subprocess
@@ -334,8 +335,9 @@ def _wallet_eval(goal: Mapping[str, Any], base: float) -> Result:
     out = usdc_paid_out(goal.get("baseline_at") or goal["proposed_at"])
     now = _wallet_baseline(goal)
     inflow = now - base + out
-    # Whole micro-USDC: 4.03 * 1_000_000 is a hair over 4_030_000 in floats.
-    want = max(1, round(goal["params"]["at_least_usdc"] * USDC_MICRO))
+    # Whole micro-USDC via Decimal ceil: 4.03 is exact (4_030_000) and a finer
+    # target like 1.0000004 never rounds down to 1_000_000.
+    want = math.ceil(Decimal(str(goal["params"]["at_least_usdc"])) * USDC_MICRO)
     return {"passed": inflow >= want, "evidence": {"usdc_raw_now": now, "usdc_raw_baseline": base,
                                                     "usdc_raw_paid_out": out, "inflow_usdc": inflow / USDC_MICRO,
                                                     "at_least_usdc": goal["params"]["at_least_usdc"]}}
