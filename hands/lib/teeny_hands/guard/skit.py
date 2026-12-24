@@ -404,10 +404,13 @@ def named_in(name: str, text: str) -> bool:
     return re.search(rf"(?<![{word_ch}])" + re.escape(last[-1]) + rf"(?![{word_ch}])", text) is not None
 
 
-def _found(pattern: re.Pattern, text: str) -> str:
-    """What PATTERN finds in the text as written, else in it `_folded`."""
-    match = pattern.search(text) or pattern.search(_folded(text))
-    return match.group(0).strip() if match else ""
+def _found(pattern: re.Pattern, text: str, *, skip: re.Pattern | None = None) -> str:
+    """What PATTERN finds in the text as written, else in it `_folded`,
+    with any SKIP phrases removed from each reading separately."""
+    for reading in dict.fromkeys((text, _folded(text))):
+        if (match := pattern.search(skip.sub(" ", reading) if skip is not None else reading)):
+            return match.group(0).strip()
+    return ""
 
 
 def screen(skit: Any, words: Any, story: Any) -> list[str]:

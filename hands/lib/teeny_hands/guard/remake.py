@@ -351,7 +351,7 @@ def _teeny_reasons(n: int, teeny: str, figures: list[str], where: str = "") -> l
         reasons.append(f"{where} puts words in the shot ({hit!r}): Teeny's part carries no text")
     if (hit := _found(MONEY_SHOT, teeny)):
         reasons.append(f"{where} brings in {hit!r}: no coin, money, token, ticker or TINY near Teeny")
-    if (hit := _found(LOGO, NO_LOGOS.sub(" ", teeny))):
+    if (hit := _found(LOGO, teeny, skip=NO_LOGOS)):
         reasons.append(f"{where} stages {hit!r}: no logo near Teeny")
     if (hit := _found(LINKS, teeny)):
         reasons.append(f"{where} carries a link or a handle ({hit!r})")
@@ -412,7 +412,7 @@ def screen(remake: Any, words: Any, story: Any, study: Any) -> list[str]:
                        "never meets a token, a wallet or an investment (the scam pattern)")
     if (hit := _found(ENDORSE_WORDS, words)):
         reasons.append(f"the post's words pitch {hit!r} beside a real figure (the scam pattern)")
-    if (hit := _found(LOGO, NO_LOGOS.sub(" ", staged))):
+    if (hit := _found(LOGO, staged, skip=NO_LOGOS)):
         reasons.append(f"the shots stage {hit!r}: no logo, brand or sponsorship presented as an endorsement")
     for shot in shots:
         spoken = [m.group(1) for m in _SPOKEN.finditer(shot["motion"])]

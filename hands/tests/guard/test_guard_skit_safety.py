@@ -160,3 +160,10 @@ class NeverRaisesTest(support.WithCore):
         for bit in ("a title", "a summary", "a body", "the people in it: Elon Musk, a passer-by"):
             self.assertIn(bit, message)
         self.assertNotIn("not shown", message)
+
+    def test_no_logos_is_stripped_in_both_raw_and_folded_readings(self):
+        allowed = {**SKIT, "teeny": "it naps beside a crate with no lo\u00adgos"}
+        self.assertEqual(skit.screen(allowed, WORDS, STORY), [])
+        blocked = {**SKIT, "teeny": "it naps beside a crate with a lo\u00adgo"}
+        reasons = skit.screen(blocked, WORDS, STORY)
+        self.assertTrue(any("no logo near Teeny" in r for r in reasons), reasons)
