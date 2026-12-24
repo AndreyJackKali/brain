@@ -121,6 +121,9 @@ def _safe_inline(value: Any) -> str:
     return cleaned or "(invalid)"
 
 
+_PATH_DIGEST = re.compile(r"path#[0-9a-f]{8,64}")
+
+
 def blocked_places() -> set[str]:
     """The paths (as injection.place names them) of every bad deploy in the
     last ROLLBACK_BLOCK_HOURS."""
@@ -136,7 +139,7 @@ def blocked_places() -> set[str]:
             continue
         for p in paths:
             if isinstance(p, str) and p:
-                out.add(injection.place(p))
+                out.add(p if _PATH_DIGEST.fullmatch(p) else injection.place(p))
     return out
 
 
@@ -241,7 +244,7 @@ def _read_marker(name: str) -> tuple[bool, Json | None]:
         raw = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         return False, None
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return True, None
     try:
         value = json.loads(raw)
@@ -279,7 +282,7 @@ def _doctor_failures(start: float, end: float) -> list[str]:
     Names only (bin/doctor's), never their detail."""
     names: list[str] = []
     exists, report = _read_marker(DOCTOR)
-    if exists and report is None:
+    if exists and (report is None or _when(report.get("at")) is None):
         try:
             mtime = (hand.state_dir() / DOCTOR).stat().st_mtime
         except OSError:
@@ -294,7 +297,7 @@ def _doctor_failures(start: float, end: float) -> list[str]:
             names.append("doctor")
     try:
         lines = (hand.state_dir() / DOCTOR_FAILURES).read_text(encoding="utf-8").splitlines()
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         lines = []
     for line in lines:
         if not line.strip():
