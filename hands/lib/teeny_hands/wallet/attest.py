@@ -18,6 +18,7 @@ Verdicts:
 No network, no accounts, no keys. Stdlib only.
 """
 
+import json
 import re
 
 # Bare "of" attests multiply ("half of 12", "15% of 80") but not after
@@ -29,12 +30,22 @@ OF = ("(?<!sum )(?<!total )(?<!product )(?<!difference )(?<!average )"
       "(?<!group )(?<!set )(?<!list )(?<!part )(?<!instead )"
       "(?<!because )(?<!course )\\bof\\b")
 
+# The operands either side of an operator glyph: a number, which may sit
+# inside brackets ("(3 + 4) / 2") or carry a sign, a currency mark or a
+# percent ("10*-4", "$10 - $4", "50%*8").
+LEFT = r"\d%?(?:\s*[)\]])*\s*"
+RIGHT = r"\s*(?:[(\[]\s*)*[-+−]?[$€£]?\.?\d"
+
+# "x" standing alone, or against a number ("3x4", "3x 4", "3 x4"), where
+# \b sees no edge. The x of a hex literal ("0x12") is not an operator.
+TIMES_X = r"\bx\b|(?<=[\d)\]])(?<![^\d.]0)(?<!^0)x(?![a-z])|\d\s+x\d"
+
 # operation -> glyph patterns (label -> regex) and cue phrases.
 # Glyph patterns demand operator context so prose hyphens, markdown
 # bold and URLs do not count as operators.
 OPERATIONS = {
     "multiply": {
-        "glyphs": {"*": r"\d\s*\*\s*\d|\s\*\s", "×": r"×", "x": r"\bx\b"},
+        "glyphs": {"*": LEFT + "[*＊]" + RIGHT + r"|\s[*＊]\s", "×": r"×", "x": TIMES_X},
         "phrases": ["times", "multiplied by", "multiply", "product",
                     "doubled", "tripled", "quadrupled", OF],
     },
@@ -44,15 +55,30 @@ OPERATIONS = {
                     "combined", "altogether"],
     },
     "subtract": {
-        "glyphs": {"-": r"\d\s*-\s*\d", "−": r"−", "–": r"\d\s*–\s*\d"},
+        "glyphs": {"-": LEFT + "[-－]" + RIGHT, "−": r"−", "–": LEFT + "–" + RIGHT},
         "phrases": ["minus", "difference", "subtract", "less",
                     "fewer", "remaining"],
     },
     "divide": {
-        "glyphs": {"/": r"\d\s*/\s*\d", "÷": r"÷"},
-        "phrases": ["divided by", "divided", "per", "split",
+        "glyphs": {"/": LEFT + "[/／]" + RIGHT, "÷": r"÷"},
+        "phrases": ["divide", "divided by", "divided", "per", "split",
                     "shared equally", "quotient", "ratio"],
     },
+}
+
+# How a solver names an operation, matched against whole words: as bare
+# substrings "per" is in "operation", "add" in "address", "sum" in "assume".
+APPLIED = {
+    "multiply": r"mult|multipl[yi][a-z]*",
+    "add": r"add(?:s|ed|ing|ition|itive)?",
+    "subtract": r"subt|subtr[a-z]*",
+    "divide": r"divi|divi[ds][a-z]*",
+}
+SYNONYMS = {
+    r"times|products?": "multiply",
+    r"sum(?:s|med|ming|mation)?|total(?:s|l?ed|l?ing)?|plus": "add",
+    r"minus|differences?": "subtract",
+    r"per|quotients?": "divide",
 }
 
 
@@ -64,6 +90,9 @@ def _context(text, start, end, width=24):
 
 def find_evidence(text):
     """Return {operation: [evidence strings]} for every attested operation."""
+    # One space for every run of whitespace: the phrases and OF's lookbehinds
+    # are written with one, and a challenge may wrap ("shared\nequally").
+    text = " ".join(text.split())
     found = {}
     for op, spec in OPERATIONS.items():
         hits = []
@@ -81,25 +110,35 @@ def find_evidence(text):
 
 
 def recognise_applied(operation):
-    """Map the solver's applied-operation string to a known operation."""
-    applied = operation.strip().lower()
-    for op in OPERATIONS:
-        if op in applied or applied.startswith(op[:4]):
-            return op
-    synonyms = {"times": "multiply", "product": "multiply",
-                "sum": "add", "total": "add", "plus": "add",
-                "minus": "subtract", "difference": "subtract",
-                "divided": "divide", "per": "divide", "quotient": "divide"}
-    for word, op in synonyms.items():
-        if word in applied:
+    """Map the solver's applied-operation string to a known operation, or
+    None when it names none, or more than one ("add then multiply")."""
+    if not isinstance(operation, str):
+        return None
+    words = re.findall(r"[a-z]+", operation.lower())
+    named = {op for op, pattern in APPLIED.items() if any(re.fullmatch(pattern, w) for w in words)}
+    if named:
+        return next(iter(named)) if len(named) == 1 else None
+    for pattern, op in SYNONYMS.items():
+        if any(re.fullmatch(pattern, w) for w in words):
             return op
     return None
+
+
+def _echo(answer):
+    """The answer as the report repeats it: None when it has no JSON form (a
+    NaN or an Infinity), which would make the whole paid reply unreadable."""
+    try:
+        json.dumps(answer, allow_nan=False)
+    except (TypeError, ValueError, RecursionError):
+        return None
+    return answer
 
 
 def grade(text, operation, answer=None):
     """One grading: returns the report dict. `verdict` is 'attested',
     'attested-but-ambiguous' or 'not-attested'."""
     applied_op = recognise_applied(operation)
+    answer = _echo(answer)
     if applied_op is None:
         return {"applied_operation": None, "applied_raw": operation, "answer": answer,
                 "attested": False, "ambiguous": False, "attested_operations": {},
