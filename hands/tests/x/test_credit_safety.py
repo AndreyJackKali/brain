@@ -83,6 +83,25 @@ class CreditSafetyTest(Scratch):
             with self.subTest(ts=bad_ts), self.assertRaises(ValueError):
                 credit.iso(bad_ts)  # type: ignore[arg-type]
 
+    def test_probed_caps_max_int64_corrupt_strikes_without_sqlite_overflow(self) -> None:
+        credit.ran_out()
+        conn = credit.open_db(credit.SCHEMA)
+        try:
+            conn.execute("UPDATE x_credit_pause SET strikes = ? WHERE id = 1", (9223372036854775807,))
+            conn.commit()
+        finally:
+            conn.close()
+
+        self.at(T0 + 15 * MINUTE)
+        at, token = credit.enter()
+        self.assertIsNone(at)
+        self.assertIsNotNone(token)
+        nxt = credit.probed(token, 402)
+        self.assertEqual(nxt, T0 + 15 * MINUTE + credit.MAX_WAIT)
+        r = _row()
+        self.assertIsNotNone(r)
+        self.assertLessEqual(r["strikes"], credit._MAX_STRIKES)
+
 
 if __name__ == "__main__":
     unittest.main()

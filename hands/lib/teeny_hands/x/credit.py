@@ -53,6 +53,7 @@ CREATE TABLE IF NOT EXISTS x_credit_pause (
 """
 
 _BROKEN = (sqlite3.Error, OSError)
+_MAX_STRIKES = 10_000
 
 
 def _finite_float(value: Any, default: float = 0.0) -> float:
@@ -65,7 +66,7 @@ def _finite_float(value: Any, default: float = 0.0) -> float:
 def _safe_strikes(value: Any) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
         return 1
-    return max(value, 1)
+    return min(max(value, 1), _MAX_STRIKES)
 
 
 def _wait(strikes: int) -> float:
@@ -165,7 +166,7 @@ def probed(token: str, status: int | None) -> float | None:
                     conn.execute("DELETE FROM x_credit_pause WHERE id = 1")
                     return None
                 is_402 = _is_402(status)
-                strikes = _safe_strikes(row["strikes"]) + (1 if is_402 else 0)
+                strikes = min(_MAX_STRIKES, _safe_strikes(row["strikes"]) + (1 if is_402 else 0))
                 until = now + (_wait(strikes) if is_402 else FIRST_WAIT)
                 conn.execute("UPDATE x_credit_pause SET strikes = ?, until = ?, probe = NULL, probe_until = 0 WHERE id = 1",
                              (strikes, until))
