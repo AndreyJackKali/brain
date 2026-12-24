@@ -203,7 +203,13 @@ def _block_time(value: Any) -> float | None:
     return float(value)
 
 
-def _signatures(cluster: str, address: str, since: float, deadline: float | None = None) -> tuple[list[tuple[float, str]], bool]:
+def _signatures(
+    cluster: str,
+    address: str,
+    since: float,
+    deadline: float | None = None,
+    undated_out: set[str] | None = None,
+) -> tuple[list[tuple[float, str]], bool]:
     """(blockTime, signature) of successful transactions touching `address`
     after `since`, and whether there were more than MAX_PAGES pages.
 
@@ -215,6 +221,8 @@ def _signatures(cluster: str, address: str, since: float, deadline: float | None
     undated: list[str] = []
 
     def dated(at: float) -> None:
+        if undated_out is not None:
+            undated_out.update(undated)
         out.extend((max(at, since + 1), sig) for sig in undated)
         undated.clear()
 
@@ -411,9 +419,11 @@ def _cursor(since: float, through: float, left: list[tuple[str, float]]) -> floa
 
 
 def _save_cursor(conn, through: float) -> None:
-    """The cursor, and the reads at or before it no longer worth keeping."""
+    """The cursor, and the dated reads at or before it no longer worth keeping.
+    Undated reads are stored with `at = 0.0` so they survive cursor advances
+    and are never re-fetched on every scan."""
     with hand.transaction(conn):
-        conn.execute("DELETE FROM wallet_scanned WHERE at <= ?", (through,))
+        conn.execute("DELETE FROM wallet_scanned WHERE at > 0 AND at <= ?", (through,))
         conn.execute("INSERT INTO wallet_scan (name, through, updated_at) VALUES ('inflows', ?, ?)"
                      " ON CONFLICT (name) DO UPDATE SET through = excluded.through, updated_at = excluded.updated_at",
                      (through, hand.now()))
@@ -443,9 +453,10 @@ def scan() -> Json:
         try:
             since = _through(conn)
             found: dict[str, float] = {}
+            undated_sigs: set[str] = set()
             truncated = False
             for address in [own, *_token_accounts(cluster, own, mint, deadline)]:
-                sigs, more = _signatures(cluster, address, since, deadline)
+                sigs, more = _signatures(cluster, address, since, deadline, undated_out=undated_sigs)
                 truncated = truncated or more
                 for at, sig in sigs:
                     found.setdefault(sig, at)
@@ -460,7 +471,8 @@ def scan() -> Json:
             for sig, at in everything:
                 if conn.execute("SELECT 1 FROM wallet_inflows WHERE signature = ? UNION ALL"
                                 " SELECT 1 FROM wallet_scanned WHERE signature = ?", (sig, sig)).fetchone():
-                    through = max(through, at)
+                    if sig not in undated_sigs:
+                        through = max(through, at)
                     done += 1
                     continue
                 if calls >= MAX_TXS or _clock() + (PACE_SECS if calls else 0) > deadline:
@@ -481,7 +493,8 @@ def scan() -> Json:
                 except solana.RpcError as exc:
                     _unreadable(conn, sig, at, str(exc))
                     unreadable += 1
-                    through = max(through, at)
+                    if sig not in undated_sigs:
+                        through = max(through, at)
                     done += 1
                     read += 1
                     continue
@@ -492,13 +505,16 @@ def scan() -> Json:
                 legs = read_deposit(tx, own, mint)
                 memo, held = _screen(_memo(tx), sig) if legs else (None, 0)
                 # The transaction's own time: the listing's is a floor when it had none.
-                sent_at = _block_time(tx.get("blockTime")) or at
+                tx_at = _block_time(tx.get("blockTime"))
+                sent_at = tx_at or at
                 rows = [{"signature": sig, "cluster": cluster, "asset": leg["asset"], "amount_raw": leg["amount_raw"],
                          "usd_micro": leg["usd_micro"], "sender": leg["sender"], "at": sent_at, "seen_at": hand.now(),
                          "category": _category(leg, team), "memo": memo, "memo_held": held} for leg in legs]
                 # The deposits and the record that this one was read, together
                 # and only once it was read through: one that failed midway is
-                # read again next time.
+                # read again next time. Undated listing entries keep a lasting
+                # marker (`at = 0.0`) so cursor advances never re-fetch them.
+                scanned_at = 0.0 if sig in undated_sigs else at
                 with hand.transaction(conn):
                     for row in rows:
                         cur = conn.execute(
@@ -507,8 +523,9 @@ def scan() -> Json:
                         if cur.rowcount:
                             new.append(_public(row, int(cur.lastrowid)))
                     conn.execute("DELETE FROM wallet_unreadable WHERE signature = ?", (sig,))
-                    conn.execute("INSERT OR IGNORE INTO wallet_scanned (signature, at) VALUES (?, ?)", (sig, at))
-                through = max(through, at)
+                    conn.execute("INSERT OR IGNORE INTO wallet_scanned (signature, at) VALUES (?, ?)", (sig, scanned_at))
+                if sig not in undated_sigs:
+                    through = max(through, at)
                 done += 1
                 read += 1
             if read == 0 and done < len(everything):

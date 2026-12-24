@@ -179,6 +179,78 @@ class AccountsFlowSafetyTests(Scratch):
             self.assertFalse(second["closed"])
             self.assertEqual(second["why"], "already closed")
 
+    def test_undated_non_deposits_keep_lasting_scanned_markers_and_do_not_starve_newer_deposits(self) -> None:
+        undated_sigs = [f"u{i}" + "U" * 85 for i in range(2)]
+        newer_sig = "9" + "D" * 87
+        non_deposit_tx = {
+            "meta": {
+                "err": None,
+                "preBalances": [5_000_000, 5_000_000],
+                "postBalances": [5_000_000, 5_000_000],
+                "preTokenBalances": [],
+                "postTokenBalances": [],
+            },
+            "transaction": {"message": {"accountKeys": [
+                {"pubkey": STRANGER, "signer": True},
+                {"pubkey": OWN, "signer": False},
+            ]}},
+        }
+        deposit_tx = {
+            "blockTime": int(T0 - 60),
+            "meta": {
+                "err": None,
+                "preBalances": [5_000_000, 5_000_000],
+                "postBalances": [5_000_000, 5_000_000],
+                "preTokenBalances": [
+                    {"mint": USDC_MAINNET, "owner": STRANGER, "uiTokenAmount": {"amount": "2000000"}},
+                    {"mint": USDC_MAINNET, "owner": OWN, "uiTokenAmount": {"amount": "0"}},
+                ],
+                "postTokenBalances": [
+                    {"mint": USDC_MAINNET, "owner": STRANGER, "uiTokenAmount": {"amount": "0"}},
+                    {"mint": USDC_MAINNET, "owner": OWN, "uiTokenAmount": {"amount": "2000000"}},
+                ],
+            },
+            "transaction": {"message": {"accountKeys": [
+                {"pubkey": STRANGER, "signer": True},
+                {"pubkey": OWN, "signer": False},
+            ]}},
+        }
+        fetched: list[str] = []
+        self.chain.answers["getTokenAccountsByOwner"] = token_accounts(0, USDC_MAINNET)
+        self.chain.answers["getSignaturesForAddress"] = lambda params: (
+            [
+                {"signature": newer_sig, "blockTime": int(T0 - 60), "err": None},
+                {"signature": undated_sigs[0], "blockTime": None, "err": None},
+                {"signature": undated_sigs[1], "blockTime": None, "err": None},
+                {"signature": "old" + "O" * 85, "blockTime": int(T0 - 40 * 86400), "err": None},
+            ]
+            if params[0] == OWN
+            else []
+        )
+
+        def get_tx(params: list[Any]) -> dict[str, Any]:
+            fetched.append(params[0])
+            return deposit_tx if params[0] == newer_sig else non_deposit_tx
+
+        self.chain.answers["getTransaction"] = get_tx
+
+        with mock.patch.object(accounts, "MAX_TXS", 2):
+            first = accounts.scan()
+            self.assertEqual(first["count"], 0)
+            self.assertEqual(first["left"], 1)
+            # Second scan must skip already-scanned undated txs and reach the newer deposit.
+            second = accounts.scan()
+            self.assertEqual(second["count"], 1)
+            self.assertEqual(second["left"], 0)
+        self.assertEqual(fetched, [undated_sigs[0], undated_sigs[1], newer_sig])
+        conn = accounts.db()
+        try:
+            markers = {r["signature"]: r["at"] for r in conn.execute("SELECT signature, at FROM wallet_scanned")}
+        finally:
+            conn.close()
+        for u in undated_sigs:
+            self.assertEqual(markers.get(u), 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()
