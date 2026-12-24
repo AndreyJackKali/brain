@@ -35,12 +35,16 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sqlite3
 import subprocess
 from pathlib import Path
 from typing import Any
 
 from . import hand
+
+_SQLITE_INT_MAX = 2**63 - 1
+_ASCII_UINT = re.compile(r"^[0-9]+$")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS briefs (
@@ -110,10 +114,24 @@ def _public(row) -> Json:
     return out
 
 
+def _valid_id(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= _SQLITE_INT_MAX
+
+
+def _post_id(value: Any) -> str:
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return str(value)
+    return ""
+
+
 def add(text: str, surface: str = "x") -> Json:
     if surface not in SURFACES:
         raise hand.Refused(f"a brief is for one of {', '.join(SURFACES)}")
-    text = (text or "").strip()
+    if not isinstance(text, str):
+        raise hand.Refused("a brief needs some text")
+    text = text.strip()
     if not text:
         raise hand.Refused("a brief needs some text")
     if len(text) > MAX_TEXT:
@@ -156,6 +174,8 @@ def leads(surface: str = "moltbook") -> Json:
 
 
 def listing(limit: int) -> Json:
+    if not _valid_id(limit):
+        raise hand.HandError("limit must be a positive integer")
     conn = _db()
     try:
         rows = conn.execute("SELECT * FROM briefs ORDER BY created_at DESC, id DESC LIMIT ?", (limit,)).fetchall()
@@ -165,18 +185,21 @@ def listing(limit: int) -> Json:
 
 
 def cancel(brief_id: int) -> Json:
-    conn = _db()
-    try:
-        with hand.transaction(conn):
-            changed = conn.execute(
-                "UPDATE briefs SET status = 'cancelled', done_at = ? WHERE id = ? AND status = 'open'",
-                (hand.now(), brief_id),
-            ).rowcount
-        if not changed:
-            raise hand.Refused(f"brief {brief_id} is not open")
-        return {"cancelled": brief_id}
-    finally:
-        conn.close()
+    if not _valid_id(brief_id):
+        raise hand.Refused(f"brief {brief_id} is not open")
+    with hand.lock("brief"):
+        conn = _db()
+        try:
+            with hand.transaction(conn):
+                changed = conn.execute(
+                    "UPDATE briefs SET status = 'cancelled', done_at = ? WHERE id = ? AND status = 'open'",
+                    (hand.now(), brief_id),
+                ).rowcount
+            if not changed:
+                raise hand.Refused(f"brief {brief_id} is not open")
+            return {"cancelled": brief_id}
+        finally:
+            conn.close()
 
 
 def _x_hand() -> Path:
@@ -188,12 +211,13 @@ def post(body: Any) -> Json:
     if not isinstance(body, dict):
         raise hand.HandError("post takes {id, text} on stdin")
     brief_id, text = body.get("id"), body.get("text")
-    if not isinstance(brief_id, int) or isinstance(brief_id, bool):
+    if not _valid_id(brief_id):
         raise hand.Refused("post needs the brief's id")
     if not isinstance(text, str) or not text.strip():
         raise hand.Refused("post needs the text to post")
-    media_ids = body.get("media_ids") or []
-    if not isinstance(media_ids, list) or not all(isinstance(m, str) and m for m in media_ids):
+    raw_media = body.get("media_ids")
+    media_ids = [] if raw_media is None else raw_media
+    if not isinstance(media_ids, list) or not all(isinstance(m, str) and m.strip() for m in media_ids):
         raise hand.HandError('"media_ids" must be a list of media ids')
     # The brief is what the post is about: its anchor (hands/x refuses a post without one).
     x_body: Json = {"text": text, "anchor": f"brief:{brief_id}", "producer": "brief",
@@ -201,19 +225,25 @@ def post(body: Any) -> Json:
     with hand.lock("brief"):
         conn = _db()
         try:
-            row = conn.execute("SELECT status FROM briefs WHERE id = ?", (brief_id,)).fetchone()
+            row = conn.execute("SELECT status, surface FROM briefs WHERE id = ?", (brief_id,)).fetchone()
             if row is None or row["status"] != "open":
                 raise hand.Refused(f"brief {brief_id} is not open")
-            done = subprocess.run(
-                [str(_x_hand()), "post"],
-                input=json.dumps(x_body),
-                capture_output=True,
-                text=True,
-                cwd=str(hand.root()),
-                timeout=300,
-            )
+            if row["surface"] != "x":
+                raise hand.Refused(f"brief {brief_id} is a {row['surface']} lead, not an X brief")
             try:
-                result = json.loads(done.stdout.strip().splitlines()[-1]) if done.stdout.strip() else {}
+                done = subprocess.run(
+                    [str(_x_hand()), "post"],
+                    input=json.dumps(x_body),
+                    capture_output=True,
+                    text=True,
+                    cwd=str(hand.root()),
+                    timeout=300,
+                )
+            except (subprocess.TimeoutExpired, OSError) as exc:
+                raise hand.HandError(f"hands/x post failed: {exc}") from None
+            try:
+                parsed = json.loads(done.stdout.strip().splitlines()[-1]) if done.stdout.strip() else {}
+                result: Json = parsed if isinstance(parsed, dict) else {"raw": parsed}
             except json.JSONDecodeError:
                 result = {"raw": done.stdout[-500:]}
             if done.returncode == 2:
@@ -222,10 +252,15 @@ def post(body: Any) -> Json:
                 raise hand.HandError(f"hands/x post failed: {result.get('error') or done.stderr[-300:]}")
             if result.get("dry_run"):
                 return {"brief": brief_id, "x": result, "marked": False}
+            pid = _post_id(result.get("id"))
+            if not pid:
+                raise hand.HandError("hands/x post returned no post id")
+            saved_text = result.get("text") if isinstance(result.get("text"), str) and result.get("text") else text
             with hand.transaction(conn):
                 conn.execute(
-                    "UPDATE briefs SET status = 'posted', post_id = ?, post_text = ?, done_at = ? WHERE id = ?",
-                    (str(result.get("id") or ""), result.get("text") or text, hand.now(), brief_id),
+                    "UPDATE briefs SET status = 'posted', post_id = ?, post_text = ?, done_at = ?"
+                    " WHERE id = ? AND status = 'open' AND surface = 'x'",
+                    (pid, saved_text, hand.now(), brief_id),
                 )
             return {"brief": brief_id, "x": result, "marked": True}
         finally:
@@ -234,7 +269,13 @@ def post(body: Any) -> Json:
 
 def _bounded(low: int, high: int, what: str):
     def parse(value: str) -> int:
-        number = int(value)
+        raw = value.strip()
+        if not _ASCII_UINT.fullmatch(raw):
+            raise argparse.ArgumentTypeError(f"{what} is {low}..{high}")
+        trimmed = raw.lstrip("0") or "0"
+        if len(trimmed) > len(str(high)):
+            raise argparse.ArgumentTypeError(f"{what} is {low}..{high}")
+        number = int(trimmed)
         if not low <= number <= high:
             raise argparse.ArgumentTypeError(f"{what} is {low}..{high}")
         return number
