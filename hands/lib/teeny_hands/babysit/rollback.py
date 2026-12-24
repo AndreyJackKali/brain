@@ -296,10 +296,14 @@ def _doctor_failures(start: float, end: float) -> list[str]:
         if not names and (report.get("ok") is False or _failed_count_positive(report) or (checks is not None and not isinstance(checks, list))):
             names.append("doctor")
     try:
-        lines = (hand.state_dir() / DOCTOR_FAILURES).read_text(encoding="utf-8").splitlines()
-    except (OSError, UnicodeDecodeError):
-        lines = []
-    for line in lines:
+        raw_lines = (hand.state_dir() / DOCTOR_FAILURES).read_bytes().splitlines()
+    except OSError:
+        raw_lines = []
+    for raw_line in raw_lines:
+        try:
+            line = raw_line.decode("utf-8")
+        except UnicodeDecodeError:
+            continue
         if not line.strip():
             continue
         try:

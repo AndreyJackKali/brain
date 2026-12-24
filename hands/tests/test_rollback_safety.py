@@ -43,15 +43,16 @@ class RollbackSafetyTest(RollbackScratch):
     def test_doctor_failures_filters_ok_checks_and_none_names(self):
         self.deployed()
         at_str = dt.datetime.fromtimestamp(T0 + 60, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        (hand.state_dir() / "doctor-failures.jsonl").write_text(
-            json.dumps({
+        (hand.state_dir() / "doctor-failures.jsonl").write_bytes(
+            b"\xff\xfeinvalid-line\n"
+            + (json.dumps({
                 "at": at_str,
                 "checks": [
                     {"check": "storage", "status": "ok"},
                     {"check": None, "status": "fail"},
                     {"check": "cron.toml", "status": "fail"},
                 ],
-            }) + "\n"
+            }) + "\n").encode("utf-8")
         )
         start, end = int(T0), T0 + WINDOW
         failed = rollback._doctor_failures(start, end)
