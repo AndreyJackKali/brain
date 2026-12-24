@@ -32,6 +32,9 @@ _SLUG = re.compile(
     r"/(?!\.{1,2}\Z)(?![^\n]*\.git\Z)[A-Za-z0-9._-]{1,100}\Z")
 _ADDR = re.compile(r"^0x[0-9a-fA-F]{40}\Z")
 _INT = re.compile(r"^[+-]?[0-9]+\Z")
+# YAML's own line breaks. `str.splitlines` also breaks on U+2028, U+0085, form
+# feeds and more, which would cut a note short and read its tail as a new key.
+_LINE_BREAK = re.compile(r"\r\n|\r|\n")
 
 
 class ConfigError(Exception):
@@ -40,6 +43,14 @@ class ConfigError(Exception):
     def __init__(self, issues):
         self.issues = issues
         super().__init__("; ".join(issues))
+
+
+def _whole(digits):
+    """int(), with Python's cap on very long numbers as a ConfigError."""
+    try:
+        return int(digits)
+    except ValueError:
+        raise ConfigError([f"number too long: {len(digits)} characters"]) from None
 
 
 def _scalar(raw):
@@ -73,7 +84,7 @@ def _value(text):
             raise ConfigError(["nested too deeply"]) from None
     scalar = _scalar(text)
     if _INT.match(scalar):
-        return int(scalar)
+        return _whole(scalar)
     return scalar
 
 
@@ -170,10 +181,12 @@ def _read_yaml(text):
     """
     doc, current = {}, None
     list_key = None
-    for lineno, raw in enumerate(text.splitlines(), start=1):
+    for lineno, raw in enumerate(_LINE_BREAK.split(text), start=1):
         line = _strip_comment(raw)
         if not line.strip():
             continue
+        if line.startswith("\t"):  # else a nested key would read as top level
+            raise ConfigError([f"line {lineno}: indent with spaces, not a tab"])
         indent = len(line) - len(line.lstrip(" "))
         body = line.strip()
         if body.startswith("- "):
@@ -235,7 +248,8 @@ def read_text(text, source="<config>"):
         raise ConfigError([f"{source}: invalid JSON constant {token!r}"])
 
     try:
-        doc = json.loads(text, object_pairs_hook=no_repeats, parse_constant=no_constants)
+        doc = json.loads(text, object_pairs_hook=no_repeats,
+                         parse_constant=no_constants, parse_int=_whole)
     except RecursionError:
         raise ConfigError([f"{source}: nested too deeply"]) from None
     except ValueError:
@@ -288,6 +302,10 @@ def _check_weights(weights, count):
         if item < 0:
             issues.append(f"weights[{i}]: must be 0 or more percent points, "
                           f"got {item}")
+            return issues
+        if item > TOTAL_WEIGHT:  # not echoed: it may be too long to print
+            issues.append(f"weights[{i}]: must be {TOTAL_WEIGHT} or fewer "
+                          f"percent points")
             return issues
         cleaned.append(item)
     total = sum(cleaned)
