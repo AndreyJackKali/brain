@@ -6,13 +6,17 @@ records what it was given."""
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "lib"))
@@ -198,6 +202,94 @@ class CalendarTest(Scratch):
         out = calendar.announce({"text": "100 of you on x now. thank you", "round": "x.followers:100"})
         self.assertTrue(out["recorded"])
         self.assertEqual(calendar.due()["rounds"], [])
+
+    def test_a_post_hands_x_recorded_is_announced_even_when_this_hand_did_not_record_it(self):
+        # A held draft a person released, or an announce that died after the
+        # post went out: only hands/x's ledger knows, by the post's anchor.
+        self.replies(50)
+        self.stats([("2026-09-07", "x", "followers", 96), ("2026-09-14", "x", "followers", 104)])
+        self.assertEqual((len(calendar.due()["firsts"]), len(calendar.due()["rounds"])), (1, 1))
+        conn = hand.db()
+        posting_rules.record_post(conn, "7001", "post", "fifty real replies", anchor="first:fifty-replies")
+        posting_rules.record_post(conn, "7002", "post", "100 of you", anchor="round:x.followers:100")
+        conn.close()
+        self.assertEqual(calendar.due(), {"firsts": [], "rounds": []})
+        self.assertEqual(self.refused({"text": "fifty replies", "first": "fifty-replies"}).detail["rule"], "unproven")
+        self.assertEqual(self.refused({"text": "100 of you", "round": "x.followers:100"}).detail["rule"], "unproven")
+        self.assertEqual(self.x_calls(), [])
+        listed = {f["id"]: f for f in calendar.listing()["firsts"]}["fifty-replies"]
+        self.assertEqual(listed["announced"]["post_id"], "7001")
+
+    def test_a_reply_or_another_anchor_announces_nothing(self):
+        self.replies(50)
+        conn = hand.db()
+        posting_rules.record_post(conn, "7001", "reply", "hi", anchor="first:fifty-replies")
+        posting_rules.record_post(conn, "7002", "post", "hi", anchor="first:fifty-replies-more")
+        conn.close()
+        self.assertEqual([d["first"] for d in calendar.due()["firsts"]], ["fifty-replies"])
+
+    def test_a_post_that_went_out_is_never_reported_as_an_error(self):
+        self.replies(50)
+        real, opened = calendar.db, []
+
+        def db():
+            # listing() and due() read; the third open is the record.
+            opened.append(1)
+            if len(opened) > 2:
+                raise sqlite3.OperationalError("database is locked")
+            return real()
+
+        err = io.StringIO()
+        with mock.patch.object(calendar, "db", db), contextlib.redirect_stderr(err):
+            out = calendar.announce({"text": "fifty real replies", "first": "fifty-replies"})
+        self.assertEqual((out["recorded"], out["post"]["id"]), (False, "9001"))
+        self.assertIn("9001", err.getvalue())
+        self.assertEqual(len(self.x_calls()), 1)
+
+    def test_a_magnitude_is_part_of_the_number(self):
+        self.stats([("2026-09-07", "x", "followers", 96), ("2026-09-14", "x", "followers", 104)])
+        for text in ("100k of you on x", "100K followers", "104M followers", "100 thousand of you", "100-million strong",
+                     "100bn followers"):
+            with self.subTest(text=text):
+                self.assertEqual(self.refused({"text": text, "round": "x.followers:100"}).detail["rule"], "number")
+        self.assertEqual(self.x_calls(), [])
+        self.assertTrue(calendar.announce({"text": "100 kind people and 104 more to thank", "round": "x.followers:100"})["recorded"])
+
+    def test_a_round_number_may_be_written_short(self):
+        self.stats([("2026-09-07", "x", "followers", 2400), ("2026-09-14", "x", "followers", 2510)])
+        self.assertEqual(self.refused({"text": "2.6k of you", "round": "x.followers:2500"}).detail["rule"], "number")
+        self.assertTrue(calendar.announce({"text": "2.5k of you on x (2,510!)", "round": "x.followers:2500"})["recorded"])
+
+    def test_a_lower_round_number_is_never_due_after_a_higher_one(self):
+        self.stats([("2026-09-07", "x", "followers", 90), ("2026-09-14", "x", "followers", 252),
+                    ("2026-09-07", "github", "stars", 90), ("2026-09-14", "github", "stars", 104)])
+        calendar.announce({"text": "250 of you", "round": "x.followers:250"})
+        # A few leave the next day: 100 is now the highest crossed this week.
+        self.stats([("2026-09-15", "x", "followers", 248), ("2026-09-08", "x", "followers", 90)])
+        os.environ["TEENY_NOW"] = str(T0 + DAY)
+        # Another metric's milestone is its own.
+        self.assertEqual([r["round"] for r in calendar.due()["rounds"]], ["github.stars:100"])
+
+    def test_a_round_number_goes_stale_with_its_stats(self):
+        self.stats([("2026-09-07", "x", "followers", 96), ("2026-09-14", "x", "followers", 104)])
+        os.environ["TEENY_NOW"] = str(T0 + 6 * DAY)
+        self.assertEqual(len(calendar.due()["rounds"]), 1)
+        os.environ["TEENY_NOW"] = str(T0 + 7 * DAY)
+        self.assertEqual(calendar.due()["rounds"], [])
+        self.assertEqual(self.refused({"text": "100 of you", "round": "x.followers:100"}).detail["rule"], "unproven")
+
+    def test_a_ledger_that_cannot_be_read_is_an_error_not_nothing_due(self):
+        class Locked:
+            def execute(self, *_):
+                raise sqlite3.OperationalError("database is locked")
+
+        for read in (calendar._stat_rows, calendar._posted):
+            with self.subTest(read=read.__name__), self.assertRaises(sqlite3.OperationalError):
+                read(Locked())
+        with contextlib.closing(sqlite3.connect(":memory:")) as empty:
+            self.assertEqual((calendar._stat_rows(empty), calendar._posted(empty)), ({}, {}))
+            empty.execute("CREATE TABLE x_posts (id TEXT, kind TEXT, created_at REAL)")  # before `anchor` was kept
+            self.assertEqual(calendar._posted(empty), {})
 
     def test_a_body_names_exactly_one_thing(self):
         for body in ({"text": "x"}, {"text": "x", "first": "a", "round": "b"}, {"first": "a"}, "text"):

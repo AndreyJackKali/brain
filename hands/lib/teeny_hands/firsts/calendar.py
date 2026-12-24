@@ -5,13 +5,15 @@ A first is due when its `bin/proofs` entry is `met` and it was never
 announced. A proof whose last step lives outside the ledgers (a PR merged
 upstream) is never `met` there, so it is never due here. A round-number
 milestone is due when a metric's latest value in `stats` is at or above a
-round number its value seven days before was below, and that crossing was
-never announced.
+round number its value seven days before was below, and neither that crossing
+nor a higher one of the same metric was ever announced.
 
 `announce` takes a draft for one due item, checks it again (in code, at the
 moment of posting), refuses a number the ledger doesn't hold, and hands the
 text to `hands/x post`. Only a post that went out (an id back, not a dry
-run) is recorded, so a rehearsal can run any number of times.
+run) is recorded, so a rehearsal can run any number of times. What hands/x
+posted under an item's key counts as announced too: a held draft a person
+released, or a post this hand could not record.
 """
 
 from __future__ import annotations
@@ -20,7 +22,9 @@ import importlib.util
 import json
 import re
 import sqlite3
+import sys
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -44,7 +48,10 @@ ROUND_METRICS = (("x", "followers"), ("moltbook", "karma"), ("github", "stars"),
 ROUNDS = tuple(sorted({m * 10**e for e in range(2, 8) for m in (1, 2.5, 5) if (m * 10**e) >= 100}))
 ROUND_WINDOW_DAYS = 7
 _ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
-_NUMBER = re.compile(r"\d[\d,]*(?:\.\d+)?")
+#: A number and the magnitude it is written with ("100k", "2.5 million").
+_NUMBER = re.compile(r"(\d[\d,]*(?:\.\d+)?)(?:(k|m|mil|bn?)\b|[\s-]*(hundred|thousand|million|billion)\b)?", re.IGNORECASE)
+_MAGNITUDES = {"hundred": 100, "k": 10**3, "thousand": 10**3, "m": 10**6, "mil": 10**6, "million": 10**6,
+               "b": 10**9, "bn": 10**9, "billion": 10**9}
 TEXT_MAX = 1000
 
 
@@ -91,8 +98,28 @@ def parse(text: str) -> list[Json]:
     return firsts
 
 
+def _absent(exc: sqlite3.OperationalError) -> bool:
+    """Whether a ledger is not there yet, which reads as empty; a locked or
+    broken one is an error, never "nothing"."""
+    return "no such table" in str(exc) or "no such column" in str(exc)
+
+
+def _posted(conn: sqlite3.Connection) -> dict[str, Json]:
+    """What hands/x posted under an item's key (its `anchor`), the earliest
+    post of each."""
+    try:
+        rows = conn.execute("SELECT anchor AS key, id AS post_id, created_at AS at FROM x_posts WHERE kind = 'post'"
+                            " AND (anchor LIKE 'first:%' OR anchor LIKE 'round:%') ORDER BY created_at DESC").fetchall()
+    except sqlite3.OperationalError as exc:
+        if not _absent(exc):
+            raise
+        return {}
+    return {r["key"]: dict(r) for r in rows}
+
+
 def _announced(conn: sqlite3.Connection) -> dict[str, Json]:
-    return {r["key"]: dict(r) for r in conn.execute("SELECT key, post_id, at FROM firsts_announced")}
+    own = {r["key"]: dict(r) for r in conn.execute("SELECT key, post_id, at FROM firsts_announced")}
+    return {**_posted(conn), **own}
 
 
 def listing() -> Json:
@@ -135,7 +162,9 @@ def listing() -> Json:
 def _stat_rows(conn: sqlite3.Connection) -> dict[str, list[tuple[str, float]]]:
     try:
         rows = conn.execute("SELECT date, source, metric, value FROM stats ORDER BY date").fetchall()
-    except sqlite3.OperationalError:
+    except sqlite3.OperationalError as exc:
+        if not _absent(exc):
+            raise
         return {}
     out: dict[str, list[tuple[str, float]]] = {}
     wanted = {f"{s}.{m}" for s, m in ROUND_METRICS}
@@ -148,14 +177,18 @@ def _stat_rows(conn: sqlite3.Connection) -> dict[str, list[tuple[str, float]]]:
 
 def rounds_due(conn: sqlite3.Connection, announced: Mapping[str, Any]) -> list[Json]:
     """Round numbers crossed in the last ROUND_WINDOW_DAYS, per metric: the
-    highest one only, and never one already announced."""
-    today = datetime.fromtimestamp(hand.now(), timezone.utc).date().isoformat()
+    highest one only, and never one at or below a round number already
+    announced. A metric with no reading in those days crossed nothing."""
+    now = datetime.fromtimestamp(hand.now(), timezone.utc).date()
+    today, stale = now.isoformat(), (now - timedelta(days=ROUND_WINDOW_DAYS)).isoformat()
     due = []
     for name, series in _stat_rows(conn).items():
         series = [(d, v) for d, v in series if d <= today]
         if not series:
             continue
         last_date, value = series[-1]
+        if last_date <= stale:
+            continue
         before_day = (date.fromisoformat(last_date) - timedelta(days=ROUND_WINDOW_DAYS)).isoformat()
         earlier = [v for d, v in series if d <= before_day]
         if not earlier:
@@ -166,7 +199,7 @@ def rounds_due(conn: sqlite3.Connection, announced: Mapping[str, Any]) -> list[J
             continue
         mark = int(max(crossed))
         key = f"round:{name}:{mark}"
-        if key in announced:
+        if any(f"round:{name}:{int(n)}" in announced for n in ROUNDS if n >= mark):
             continue
         due.append({"key": key, "round": f"{name}:{mark}", "metric": name, "crossed": mark,
                     "value": _plain(value), "was": _plain(was), "date": last_date})
@@ -198,7 +231,9 @@ def due() -> Json:
 
 
 def _numbers(text: str) -> set[float]:
-    return {float(n.replace(",", "")) for n in _NUMBER.findall(text)}
+    """Every number `text` quotes, at its magnitude: "100k" is 100000."""
+    return {float(Decimal(n.replace(",", "")) * _MAGNITUDES.get((short or word).lower(), 1))
+            for n, short, word in _NUMBER.findall(text)}
 
 
 def announce(body: Any) -> Json:
@@ -236,12 +271,19 @@ def announce(body: Any) -> Json:
         if posted.get("dry_run") or not posted.get("id"):
             out["recorded"] = False
             return out
-        conn = db()
+        # The post is out. A ledger that cannot record it is logged, not
+        # raised: an error here would invite a retry that posts it twice.
         try:
-            with hand.transaction(conn):
-                conn.execute("INSERT OR IGNORE INTO firsts_announced (key, post_id, text, at) VALUES (?, ?, ?, ?)",
-                             (item["key"], str(posted["id"]), text, hand.now()))
-        finally:
-            conn.close()
+            conn = db()
+            try:
+                with hand.transaction(conn):
+                    conn.execute("INSERT OR IGNORE INTO firsts_announced (key, post_id, text, at) VALUES (?, ?, ?, ?)",
+                                 (item["key"], str(posted["id"]), text, hand.now()))
+            finally:
+                conn.close()
+        except sqlite3.Error as exc:
+            print(f"hands/firsts: posted {posted['id']} but could not record it: {type(exc).__name__}", file=sys.stderr)
+            out["recorded"] = False
+            return out
         out["recorded"] = True
         return out
