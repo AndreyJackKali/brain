@@ -457,8 +457,11 @@ minutes (`teeny_hands.guard.rescreen`):
 
 Re-screening never touches a hold from a real verdict (the lexicon, the links,
 the judge naming a reason) or one an operator has decided, and it never
-releases a verdict. With `SAFETY_JUDGE=0` it asks nothing. Each hold
-records `rescreened_at` and `rescreen` (`cleared`, `prohibited`,
+releases a verdict. With `SAFETY_JUDGE=0` it asks nothing. Invalid `limit`
+(negative or non-integer) or `grace` (negative or non-finite) values are
+rejected before querying the store, naive hold timestamps are interpreted as
+UTC, and `media_known` on X originals must be strictly boolean `True`. Each
+hold records `rescreened_at` and `rescreen` (`cleared`, `prohibited`,
 `unreachable`, `unreadable`, `expired`, `release_failed`, `would_send`);
 `bin/health` prints the counts as `rescreen`, with `sent` and `refused` for
 the Moltbook re-sends.

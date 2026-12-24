@@ -58,6 +58,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from typing import Any, Callable
 
 from .. import hand
@@ -154,21 +155,35 @@ def _moltbook_body(held: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
     """("post" or "comment", the body `hands/moltbook` takes) to send a held
     draft again exactly as it was written, or None when the hold does not say
     enough (a hold from before its context named the parent or the url)."""
-    context, fields = held["context"], _fields(held)
-    if fields is None:
+    context = held.get("context")
+    fields = _fields(held)
+    if not isinstance(context, dict) or fields is None:
         return None
     tags = {key: context[key] for key in ("format", "experiment") if context.get(key) is not None}
     kind = context.get("post_kind")
-    if kind == "post" and isinstance(context.get("submolt"), str) and "type" in context and "title" in fields:
+    if (
+        kind == "post"
+        and isinstance(context.get("submolt"), str)
+        and context["submolt"]
+        and isinstance(context.get("type"), str)
+        and context["type"]
+        and "title" in fields
+    ):
         body = {"submolt": context["submolt"], "title": fields["title"], "type": context["type"], **tags}
         if "body" in fields:
             body["body"] = fields["body"]
-        if context.get("url"):
+        if isinstance(context.get("url"), str) and context["url"]:
             body["url"] = context["url"]
         return "post", body
-    if kind == "comment" and isinstance(context.get("post_id"), str) and "parent_id" in context and "body" in fields:
+    if (
+        kind == "comment"
+        and isinstance(context.get("post_id"), str)
+        and context["post_id"]
+        and "parent_id" in context
+        and "body" in fields
+    ):
         body = {"post_id": context["post_id"], "body": fields["body"], **tags}
-        if context.get("parent_id"):
+        if isinstance(context.get("parent_id"), str) and context["parent_id"]:
             body["parent_id"] = context["parent_id"]
         return "comment", body
     return None
@@ -181,7 +196,10 @@ def _no_post_since(held: dict[str, Any]) -> None:
     the stale draft out on top of the post Teeny wrote instead."""
     from ..moltbook import rules
 
-    since = hand.now() - _age(held)
+    age = _age(held)
+    if not math.isfinite(age):
+        raise hand.Refused("cannot verify Moltbook post window for hold with invalid timestamp", rule="resend")
+    since = hand.now() - age
     conn = hand.open_db(rules.SCHEMA)
     try:
         statuses = ",".join("?" for _ in rules.COUNTED)
@@ -211,15 +229,16 @@ def _resend_moltbook(held: dict[str, Any]) -> str:
 def _reddit_body(held: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
     """(the hands/reddit verb, its body) to send a held Reddit draft again
     exactly as it was written, or None when the hold does not say enough."""
-    context, fields = held["context"], _fields(held)
-    if fields is None or "body" not in fields:
+    context = held.get("context")
+    fields = _fields(held)
+    if not isinstance(context, dict) or fields is None or "body" not in fields:
         return None
     kind = context.get("post_kind")
-    if kind == "comment" and isinstance(context.get("thread"), str):
+    if kind == "comment" and isinstance(context.get("thread"), str) and context["thread"]:
         return "comment", {"thread": context["thread"], "body": fields["body"]}
-    if kind == "reply" and isinstance(context.get("comment"), str):
+    if kind == "reply" and isinstance(context.get("comment"), str) and context["comment"]:
         return "reply", {"comment": context["comment"], "body": fields["body"]}
-    if kind == "post" and isinstance(context.get("subreddit"), str) and "title" in fields:
+    if kind == "post" and isinstance(context.get("subreddit"), str) and context["subreddit"] and "title" in fields:
         return "post", {"subreddit": context["subreddit"], "title": fields["title"], "body": fields["body"]}
     return None
 
@@ -246,14 +265,19 @@ def _x_body(held: dict[str, Any]) -> dict[str, Any] | None:
     re-screen cannot tell a words-only draft from one that had a picture or
     GIF, so it expires unsent rather than guessing). The anchor is kept
     when the hold names one."""
-    context = held["context"]
+    context = held.get("context")
+    if not isinstance(context, dict):
+        return None
     if context.get("post_kind") != "post" or "thread_index" in context:
         return None
-    if not context.get("media_known"):
+    if context.get("media_known") is not True:
         return None
     if context.get("media_ids") or context.get("gif_id"):
         return None
-    body: dict[str, Any] = {"text": held["text"]}
+    text = held.get("text")
+    if not isinstance(text, str):
+        return None
+    body: dict[str, Any] = {"text": text}
     anchor = context.get("anchor")
     if isinstance(anchor, str) and anchor:
         body["anchor"] = anchor
@@ -324,17 +348,25 @@ def _inbound(hold: dict[str, Any]) -> str:
 def _age(hold: dict[str, Any]) -> float:
     import datetime as dt
 
-    try:
-        at = dt.datetime.fromisoformat(str(hold["at"]).replace("Z", "+00:00")).timestamp()
-    except ValueError:
+    raw = hold.get("at")
+    if not isinstance(raw, str) or not raw:
         return float("inf")
-    return hand.now() - at
+    try:
+        parsed = dt.datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=dt.timezone.utc)
+        at = parsed.timestamp()
+    except (ValueError, OverflowError, OSError):
+        return float("inf")
+    age = hand.now() - at
+    return age if math.isfinite(age) else float("inf")
 
 
 def _outbound(hold: dict[str, Any]) -> str:
     """A draft of Teeny's own: judged again and sent when it can be, else
     expired; its outcome."""
-    surface = hold["context"].get("surface")
+    context = hold.get("context")
+    surface = context.get("surface") if isinstance(context, dict) else None
     resendable, resend = RESENDERS.get(surface, (None, None))
     if resend is None or not resendable(hold):
         return "expired" if holds.expire(hold["id"], _EXPIRED) is not None else ""
@@ -371,10 +403,11 @@ def _outbound(hold: dict[str, Any]) -> str:
     try:
         effect = resend(claimed)
     except hand.Refused as refusal:
-        new_hold = refusal.detail.get("hold_id")
-        if refusal.reason == "held" and isinstance(new_hold, int):
+        detail = refusal.detail if isinstance(refusal.detail, dict) else {}
+        new_hold = detail.get("hold_id")
+        if refusal.reason == "held" and isinstance(new_hold, int) and not isinstance(new_hold, bool):
             why = f"re-judged clean, but the guard held the re-send (hold {new_hold})"
-            if refusal.detail.get("judge_failed"):
+            if detail.get("judge_failed"):
                 # One re-send per draft: a judge that fails again ends it.
                 holds.expire(new_hold, f"the judge failed again on the re-send of hold {hold['id']}; not tried again")
         else:
@@ -390,10 +423,24 @@ def _outbound(hold: dict[str, Any]) -> str:
     return "sent"
 
 
+def _validate_run_args(limit: int, grace: float) -> tuple[int, float]:
+    """Validate `limit` and `grace` before querying SQLite (`LIMIT -1`
+    disables the row cap; negative or non-finite `grace` bypasses intake
+    grace or crashes `holds.iso`)."""
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 0:
+        raise ValueError(f"limit must be a non-negative integer, got {limit!r}")
+    if isinstance(grace, bool) or not isinstance(grace, (int, float)) or not math.isfinite(grace) or grace < 0:
+        raise ValueError(f"grace must be a non-negative finite number, got {grace!r}")
+    return limit, float(grace)
+
+
 def run(limit: int = LIMIT, grace: float = GRACE_SECS) -> dict[str, Any]:
     """One pass over the holds an outage made: counts of what came of them.
     One run at a time: a run that finds another under way skips."""
+    limit, grace = _validate_run_args(limit, grace)
     out = _counts()
+    if limit == 0:
+        return out
     if not gate.judge_enabled():
         out["skipped"] = "the judge is off"
         return out

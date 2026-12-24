@@ -321,6 +321,36 @@ class PacingTest(RescreenBase):
         self.assertEqual(self.run_at(60)["expired"], 0)
         self.assertEqual(holds.get(held.hold_id)["status"], "pending")
 
+    def test_invalid_limit_or_grace_is_rejected_and_zero_limit_returns_empty(self):
+        self.make(2)
+        self.judge_says(CLEAN)
+        self.assertEqual(self.run_at(LATER, limit=0)["checked"], 0)
+        for bad_limit in (-1, True, False, 1.5, "5"):
+            with self.assertRaises(ValueError):
+                self.run_at(LATER, limit=bad_limit)  # type: ignore[arg-type]
+        for bad_grace in (-1.0, float("nan"), float("inf"), float("-inf"), True, "120"):
+            with self.assertRaises(ValueError):
+                self.run_at(LATER, grace=bad_grace)  # type: ignore[arg-type]
+
+    def test_age_treats_naive_iso_as_utc_and_malformed_as_inf(self):
+        self.at(T0 + 300)
+        utc_iso = holds.iso(T0)
+        naive_iso = utc_iso.rstrip("Z")
+        self.assertAlmostEqual(rescreen._age({"at": naive_iso}), 300.0, places=3)
+        self.assertEqual(rescreen._age({"at": None}), float("inf"))
+        self.assertEqual(rescreen._age({"at": "not-a-timestamp"}), float("inf"))
+        with self.assertRaises(hand.Refused):
+            rescreen._no_post_since({"at": "not-a-timestamp"})
+
+    def test_body_parsers_reject_non_dict_context_and_non_bool_media_known(self):
+        self.assertIsNone(rescreen._x_body({"context": {"post_kind": "post", "media_known": "false"}, "text": "hi"}))
+        self.assertIsNone(rescreen._x_body({"context": {"post_kind": "post", "media_known": 1}, "text": "hi"}))
+        self.assertIsNone(rescreen._x_body({"context": "not-a-dict", "text": "hi"}))
+        self.assertIsNone(rescreen._x_body({"context": {"post_kind": "post", "media_known": True}, "text": None}))
+        self.assertIsNone(rescreen._moltbook_body({"context": {"post_kind": "post", "submolt": "", "type": "text"}, "text": '{"title": "t"}'}))
+        self.assertIsNone(rescreen._moltbook_body({"context": {"post_kind": "post", "submolt": "general", "type": None}, "text": '{"title": "t"}'}))
+        self.assertIsNone(rescreen._reddit_body({"context": {"post_kind": "comment", "thread": ""}, "text": '{"body": "b"}'}))
+
 
 class MigrationTest(RescreenBase):
     def test_an_old_hold_table_gains_the_rescreen_columns(self):
