@@ -131,6 +131,7 @@ class DeskSafetyTest(StoryScratch):
     def test_a_rewrite_with_a_bad_time_never_hides_the_others(self):
         self.archive({"id": "bad1", "verdict": "rejected", "recorded_at": NAN},
                      {"id": "bad2", "verdict": "rejected", "recorded_at": INF},
+                     {"id": "bad3", "verdict": "rejected", "recorded_at": 10 ** 400},
                      {"id": "ok1", "verdict": "rejected", "recorded_at": lore._iso(T0 - HOUR)},
                      {"id": "ok2", "gen": 3, "merged_at": lore._iso(T0 - HOUR)})
         items, got = self.items()
@@ -164,11 +165,18 @@ class DeskSafetyTest(StoryScratch):
             special.mkdir()
             with mock.patch.dict(os.environ, {"TEENY_ROOT": str(special)}):
                 conn = self.conn(wallet_store.SCHEMA)
+                conn.execute(
+                    "INSERT INTO bounties (id, created_at, title, rules, prize_raw, deadline, channels, status, paid_at)"
+                    " VALUES (7, ?, 'fix bug', 'rules', 1000000, ?, '[]', 'paid', ?)",
+                    (T0 - 2 * HOUR, T0 + DAY, T0 - HOUR),
+                )
                 payment(conn, "bill", "bill-server")
+                conn.commit()
                 conn.close()
                 ledger = desk.Ledger()
                 try:
                     self.assertEqual(len(desk.payments(ledger, T0 - DAY)), 1, name)
+                    self.assertEqual([b["source"] for b in desk.bounties(ledger, T0 - DAY)], ["bounties:7"], name)
                 finally:
                     ledger.close()
 

@@ -135,7 +135,7 @@ def _item(kind: str, at: float | None, stake: str, what: str, facts: Json, sourc
 def _plain(value: Any) -> Any:
     """VALUE as hand.emit can print it: a source's JSON may hold half a
     surrogate pair (not UTF-8, so the whole answer was lost) or NaN (not
-    JSON). The first becomes U+FFFD, the second null."""
+    JSON). The first becomes "?", the second null."""
     if isinstance(value, str):
         return value.encode("utf-8", "replace").decode("utf-8")
     if isinstance(value, float):
@@ -166,6 +166,14 @@ def _stamp(value: Any) -> int | float | None:
     except (ValueError, OverflowError, OSError):
         return None
     return value
+
+
+def _when(value: Any) -> int | float | None:
+    """Parse an archive/lore timestamp without letting huge ints overflow."""
+    try:
+        return _stamp(lore._when(value))
+    except (ValueError, OverflowError, TypeError):
+        return None
 
 
 def _person(surface: str, who: Any) -> str:
@@ -252,7 +260,7 @@ def thrown(since: float) -> list[Json]:
     out = []
     for entry in lore.archive().values():
         stake = THROWN.get(str(entry.get("verdict")))
-        at = _stamp(lore._when(entry.get("recorded_at")))
+        at = _when(entry.get("recorded_at"))
         if stake is None or at is None or at < since or entry.get("merged_at"):
             continue
         why = entry.get("reason") or entry.get("eval_reason")
@@ -283,10 +291,14 @@ def merged_prs(hours: int) -> list[Json]:
 
 
 def bounties(ledger: Ledger, since: float) -> list[Json]:
-    ledger.need("bounties")
-    return [_item("bounty_paid", lore._when(e["at"]), "money", f"a bounty was paid: {e['title']}",
-                  {"bounty_id": e["bounty_id"], "title": e["title"]}, f"bounties:{e['bounty_id']}")
-            for e in lore.bounties_paid(since)]
+    conn = ledger.need("bounties")
+    rows = conn.execute(
+        "SELECT id, title, paid_at FROM bounties WHERE status = 'paid' AND paid_at >= ? ORDER BY paid_at",
+        (since,),
+    ).fetchall()
+    return [_item("bounty_paid", _stamp(r["paid_at"]), "money", f"a bounty was paid: {r['title']}",
+                  {"bounty_id": r["id"], "title": r["title"]}, f"bounties:{r['id']}")
+            for r in rows]
 
 
 def payments(ledger: Ledger, since: float) -> list[Json]:
