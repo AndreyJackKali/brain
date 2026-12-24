@@ -29,11 +29,18 @@ cap.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Mapping
 
 CENTS = 100
+_MAX_RAW_LEN = 32
+_MAX_COUNT_DIGITS = 18
+_DECIMAL_RE = re.compile(r"^(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)\Z")
+_NEG_DECIMAL_RE = re.compile(r"^-(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)\Z")
+_ASCII_DIGITS_RE = re.compile(r"^[0-9]+\Z")
+_NEG_ASCII_DIGITS_RE = re.compile(r"^-[0-9]+\Z")
 
 #: key -> (default, ceiling, may be zero)
 AMOUNTS = {
@@ -71,12 +78,25 @@ class Rent:
 
 
 def _raw(env: Mapping[str, str], key: str) -> str:
-    return str(env.get(key) or "").strip()
+    if not isinstance(env, Mapping):
+        raise SettingsError("rent settings env must be a mapping")
+    value = env.get(key)
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise SettingsError(f"{key} must be a string")
+    return value.strip()
 
 
 def _amount(env: Mapping[str, str], key: str) -> int:
     default, ceiling, zero = AMOUNTS[key]
     raw = _raw(env, key) or default
+    if len(raw) > _MAX_RAW_LEN:
+        raise SettingsError(f"{key} is not a number")
+    if _NEG_DECIMAL_RE.match(raw):
+        raise SettingsError(f"{key} must be a number above zero" + (" (or 0, off)" if zero else ""))
+    if not _DECIMAL_RE.match(raw):
+        raise SettingsError(f"{key} is not a number")
     try:
         value = Decimal(raw)
     except InvalidOperation:
@@ -96,10 +116,14 @@ def _count(env: Mapping[str, str], key: str) -> int:
     raw = _raw(env, key)
     if not raw:
         return default
-    try:
-        value = int(raw)
-    except ValueError:
-        raise SettingsError(f"{key} is a whole number") from None
+    if _NEG_ASCII_DIGITS_RE.match(raw):
+        raise SettingsError(f"{key} must be above zero" + (" (or 0, never)" if zero else ""))
+    if not _ASCII_DIGITS_RE.match(raw):
+        raise SettingsError(f"{key} is a whole number")
+    trimmed = raw.lstrip("0") or "0"
+    if len(trimmed) > _MAX_COUNT_DIGITS:
+        raise SettingsError(f"{key} is above its ceiling of {ceiling}")
+    value = int(trimmed)
     if value < 0 or (value == 0 and not zero):
         raise SettingsError(f"{key} must be above zero" + (" (or 0, never)" if zero else ""))
     if value > ceiling:
@@ -120,6 +144,8 @@ def load(env: Mapping[str, str]) -> Rent:
         raise SettingsError("RENT_MAX_PER_BOUNTY_USD is above RENT_MAX_PER_DAY_USD: no bounty could ever be posted")
     if found.on and found.per_bounty_cents > found.per_month_cents:
         raise SettingsError("RENT_MAX_PER_BOUNTY_USD is above RENT_MAX_PER_MONTH_USD: no bounty could ever be posted")
+    if found.on and found.per_day_cents > found.per_month_cents:
+        raise SettingsError("RENT_MAX_PER_DAY_USD is above RENT_MAX_PER_MONTH_USD: a day cap cannot exceed the 30-day budget")
     return found
 
 
