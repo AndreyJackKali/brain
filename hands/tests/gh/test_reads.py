@@ -96,6 +96,23 @@ class ReadsTest(Scratch):
         query = self.gh.requests("GET", "/repos/a/b/issues")[0].query
         self.assertEqual((query["labels"], query["per_page"], query["state"]), ("good first issue", "5", "open"))
 
+    def test_checks_classifies_completed_stale_run_as_red(self):
+        self.gh.route("GET", "/repos/a/b/pulls/7", {
+            "number": 7, "state": "open", "merged": False,
+            "head": {"ref": "fix/x", "sha": "abc123"}, "user": {"login": "alice"},
+        })
+        self.gh.route("GET", "/repos/a/b/commits/abc123/check-runs", {
+            "check_runs": [
+                {"name": "ci/stale", "status": "completed", "conclusion": "stale"},
+                {"name": "ci/ok", "status": "completed", "conclusion": "success"},
+                {"name": "ci/wait", "status": "in_progress", "conclusion": None},
+            ]
+        })
+        out = reads.checks("a/b", 7)
+        self.assertEqual(out["red"], ["ci/stale"])
+        self.assertEqual(out["green"], ["ci/ok"])
+        self.assertEqual(out["pending"], ["ci/wait"])
+
     def test_pr(self):
         self.gh.route(
             "GET",

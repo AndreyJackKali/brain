@@ -125,7 +125,7 @@ def checks(repo: str, number: int, gh: GitHubApi | None = None) -> Json:
     if pr is None:
         raise hand.Refused(f"{owner}/{name} has no pull request {number}", rule="not_found")
     runs = gh.check_runs(owner, name, pr["head_sha"]) if pr.get("head_sha") else []
-    red = sorted({str(r["name"]) for r in runs if r.get("conclusion") in RED})
+    red = sorted({str(r["name"]) for r in runs if is_red(r)})
     pending = sorted({str(r["name"]) for r in runs if r.get("status") != "completed"})
     green = sorted({str(r["name"]) for r in runs if r.get("conclusion") in NOT_RED})
     return {"repo": f"{owner}/{name}", "number": number, "state": pr.get("state"), "merged": pr.get("merged"),
