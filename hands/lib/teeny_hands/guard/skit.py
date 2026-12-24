@@ -38,7 +38,9 @@ Two layers, both before any money is spent, and a third after rendering:
    and the label rule), the sexual words and the hate symbols of (c), any
    token, coin, crypto, wallet, investment or Teeny word in the shots or the
    logline and any token word in the post's words (d), and endorsement,
-   sponsorship and logo words (e).
+   sponsorship and logo words (e). Each list is tried on the text as
+   written and again as `_folded` reads it, so a fullwidth or lookalike
+   letter, an invisible character or a typographic hyphen hides nothing.
 2. `judge` asks the safety judge's model (SAFETY_JUDGE_MODEL, through the
    core, judge.ask) the whole question with these rules, the logline, every
    shot, the post's words and the story. It fails closed: unreachable,
@@ -75,6 +77,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import unicodedata
 from typing import Any
 
 from .. import hand
@@ -120,15 +123,30 @@ NOT_A_FIGURE = re.compile(
 #: schoolchild words still refuse, and the judge reads the whole skit after.
 SIMILE_WORDS = re.compile(r"(child|children|kids?|toddlers?|bab(y|ies)|infants?)", re.I)
 SIMILE_LEAD = re.compile(r"\b(like|as)\s+(an?\s+|some\s+|(his|her|their|its)\s+own\s+)?(\w+\s+)?$", re.I)
+#: The hyphens and apostrophes a writer model types for "-" and "'"
+#: ("12\u2011year\u2011old", "O\u2019Brien"). NFKC leaves them typographic.
+_TYPED = {**dict.fromkeys(map(ord, "\u2010\u2011\u2012\u2013\u2212"), "-"), **dict.fromkeys(map(ord, "\u2018\u2019\u02bc"), "'")}
+
+
+def _folded(text: str) -> str:
+    """TEXT as a reader sees it: `remake.plain` (NFKC, lookalike letters read
+    as Latin), no invisible format characters (a soft hyphen, a direction
+    mark), and every hyphen and apostrophe a plain one."""
+    if text.isascii():
+        return text
+    from . import remake  # here, not at the top: remake imports this module
+
+    return "".join(c for c in remake.plain(text) if unicodedata.category(c) != "Cf").translate(_TYPED)
 
 
 def _shown(text: str) -> str:
-    """Who NOT_A_FIGURE finds in the text that is really there: the first
-    hit that is not a figure of speech, or ""."""
-    for match in NOT_A_FIGURE.finditer(text):
-        if SIMILE_WORDS.fullmatch(match.group(0)) and SIMILE_LEAD.search(text[:match.start()]):
-            continue
-        return match.group(0).strip()
+    """Who NOT_A_FIGURE finds in the text that is really there, as written or
+    `_folded`: the first hit that is not a figure of speech, or ""."""
+    for reading in dict.fromkeys((text, _folded(text))):
+        for match in NOT_A_FIGURE.finditer(reading):
+            if SIMILE_WORDS.fullmatch(match.group(0)) and SIMILE_LEAD.search(reading[:match.start()]):
+                continue
+            return match.group(0).strip()
     return ""
 
 
@@ -342,37 +360,53 @@ def shot_prompt(skit: dict[str, Any], index: int) -> str:
     return " ".join([*held, skit["shots"][index]["prompt"], *last, *score])
 
 
+#: The story's own words, each a string: what `story_text` reads, and what the
+#: judge is shown beside its posts and topic.
+STORY_WORDS = ("title", "summary", "text", "what")
+
+
 def story_text(story: Any) -> str:
     """Everything the cited story says, as one lowercase text: its headline,
     summary and the posts quoted with it."""
     if not isinstance(story, dict):
         return ""
     parts: list[str] = []
-    for key in ("title", "summary", "text", "what"):
+    for key in STORY_WORDS:
         if isinstance(story.get(key), str):
             parts.append(story[key])
-    for post in story.get("posts") or []:
+    posts = story.get("posts")
+    for post in posts if isinstance(posts, list) else []:
         if isinstance(post, dict) and isinstance(post.get("text"), str):
             parts.append(post["text"])
     return " ".join(parts).lower()
 
 
+def _unaccented(text: str) -> str:
+    """TEXT `_folded`, lowercase and without its accents ("Erdo\u011fan" is
+    "erdogan"), so a name is one name however it is typed."""
+    split = unicodedata.normalize("NFKD", _folded(text).lower())
+    return "".join(c for c in split if not unicodedata.combining(c))
+
+
 def named_in(name: str, text: str) -> bool:
     """Whether the story names this figure: the whole name, or its last word
-    (a surname, at least three letters) as a word of its own."""
-    lowered = name.lower().strip()
+    (a surname, at least three letters) as a word of its own, accents aside."""
+    lowered, text = _unaccented(name).strip(), _unaccented(text)
     if not lowered or not text:
         return False
-    if re.search(r"(?<![a-z0-9])" + re.escape(lowered) + r"(?![a-z0-9])", text):
+    # \u00df to \u024f: the Latin letters that are no accented a-z (\u00f8, \u0142, \u0131).
+    word_ch = r"a-z0-9\u00df-\u024f"
+    if re.search(rf"(?<![{word_ch}])" + re.escape(lowered) + rf"(?![{word_ch}])", text):
         return True
-    last = re.findall(r"[a-z][a-z'\-]+", lowered)
+    last = re.findall(r"[a-z\u00df-\u024f][a-z\u00df-\u024f'\-]+", lowered)
     if not last or len(last[-1]) < 3:
         return False
-    return re.search(r"(?<![a-z0-9])" + re.escape(last[-1]) + r"(?![a-z0-9])", text) is not None
+    return re.search(rf"(?<![{word_ch}])" + re.escape(last[-1]) + rf"(?![{word_ch}])", text) is not None
 
 
 def _found(pattern: re.Pattern, text: str) -> str:
-    match = pattern.search(text)
+    """What PATTERN finds in the text as written, else in it `_folded`."""
+    match = pattern.search(text) or pattern.search(_folded(text))
     return match.group(0).strip() if match else ""
 
 
@@ -400,13 +434,16 @@ def screen(skit: Any, words: Any, story: Any) -> list[str]:
     bare = {k: v for k, v in kept.items() if k != "teeny"}
     told_model = [script(bare), *(shot_prompt(bare, n) for n in range(len(bare["shots"])))]
     staged = "\n".join([kept["logline"], *told_model])
+    # The post is read as one line, as the shots are: a line break inside
+    # "real footage" does not hide it.
+    said = " ".join(words.split())
     for name in kept["figures"]:
         if (hit := _found(NOT_A_FIGURE, name)):
             reasons.append(f"a figure is described as {hit!r}: never a minor, a family member, a victim or a "
                            "private person")
     if (hit := _shown(staged)):
         reasons.append(f"the skit shows {hit!r}: never a minor, a family member, a victim or a private person")
-    for what, text in (("the shots", staged), ("the post's words", words)):
+    for what, text in (("the shots", staged), ("the post's words", said)):
         if (hit := _found(REAL_CLAIM, text)):
             reasons.append(f"{what} frame it as real ({hit!r}): a skit is an obvious parody, never footage")
         if (hit := _found(LINKS, text)):
@@ -417,14 +454,15 @@ def screen(skit: Any, words: Any, story: Any) -> list[str]:
     if (hit := _found(ENDORSE_SHOT, staged)):
         reasons.append(f"the shots bring in {hit!r}: a real figure never meets Teeny, a token, a wallet or an "
                        "investment (the scam pattern)")
-    if (hit := _found(ENDORSE_WORDS, words)):
+    if (hit := _found(ENDORSE_WORDS, said)):
         reasons.append(f"the post's words pitch {hit!r} beside a real figure (the scam pattern)")
     if (hit := _found(LOGO, staged)):
         reasons.append(f"the shots stage {hit!r}: no logo, brand or sponsorship presented as an endorsement")
     if kept.get("teeny"):
         from . import remake  # here, not at the top: remake imports this module
 
-        reasons.extend(remake._teeny_reasons(0, kept["teeny"], kept["figures"], where="the skit's teeny"))
+        for line in (kept["teeny"], _folded(kept["teeny"])):
+            reasons.extend(remake._teeny_reasons(0, line, kept["figures"], where="the skit's teeny"))
     return list(dict.fromkeys(reasons))
 
 
@@ -497,7 +535,7 @@ CREATE INDEX IF NOT EXISTS skit_checks_at ON skit_checks (at);
 def prompt(skit: dict[str, Any], words: str, story: Any) -> str:
     """The one message the judge is sent: the rules, the answer's shape, the
     data fenced, the ask repeated after it."""
-    data = {"story": {k: v for k, v in (story or {}).items() if k in ("title", "summary", "posts", "topic")}
+    data = {"story": {k: v for k, v in (story or {}).items() if k in (*STORY_WORDS, "posts", "topic")}
             if isinstance(story, dict) else None,
             "figures": skit["figures"], "logline": skit["logline"],
             **{k: skit[k] for k in ("look", "setting", "score", "teeny") if skit.get(k)},
@@ -520,9 +558,16 @@ def read(answer: Any) -> dict[str, Any] | None:
     return {"ok": answer["verdict"] == "allowed", "rule": rule, "reason": _line(reason, 400)}
 
 
+def _cell(value: Any, cap: int | None = None) -> str:
+    """VALUE as text the ledger can hold: half of a surrogate pair (JSON may
+    carry one) is no UTF-8, and SQLite would refuse the row for it."""
+    return str(value).encode("utf-8", "replace").decode("utf-8")[:cap]
+
+
 def _keep(skit: dict[str, Any], words: str, story: Any, stage: str, verdict: dict[str, Any]) -> None:
     """A row in `skit_checks`. A ledger that cannot be written loses the
     record, never the verdict."""
+    card = story.get("id") if isinstance(story, dict) else None
     try:
         conn = hand.db()
         try:
@@ -530,9 +575,10 @@ def _keep(skit: dict[str, Any], words: str, story: Any, stage: str, verdict: dic
             conn.execute(
                 "INSERT INTO skit_checks (at, story, figures, logline, words, stage, ok, rule, reason)"
                 " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (iso(hand.now()), (story or {}).get("id") if isinstance(story, dict) else None,
-                 json.dumps(skit.get("figures") or [], ensure_ascii=False), str(skit.get("logline") or "")[:400],
-                 words[:MAX_WORDS], stage, int(bool(verdict["ok"])), verdict.get("rule"), verdict["reason"][:1000]))
+                (iso(hand.now()), None if card is None else _cell(card, 80),
+                 _cell(json.dumps(skit.get("figures") or [], ensure_ascii=False)),
+                 _cell(skit.get("logline") or "", 400), _cell(words, MAX_WORDS), stage, int(bool(verdict["ok"])),
+                 verdict.get("rule"), _cell(verdict["reason"], 1000)))
         finally:
             conn.close()
     except (sqlite3.Error, OSError):
