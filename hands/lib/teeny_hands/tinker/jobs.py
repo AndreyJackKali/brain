@@ -348,6 +348,19 @@ def child(verb: str, ask: Json, timeout: int) -> Json:
 # --- run: the oldest queued run, to the end ---------------------------------------------------------------
 
 
+def _fail_run(row: dict[str, Any], why: str, note: str) -> None:
+    """Close a failed run row and record a note independently so bookkeeping
+    failures never mask the original exception or skip notification."""
+    try:
+        _finish(row["id"], "error", why)
+    except Exception:
+        pass
+    try:
+        _note(row, "error", note)
+    except Exception:
+        pass
+
+
 def run() -> Json:
     with hand.lock("tinker-run", timeout=5):
         conn = _db()
@@ -362,28 +375,30 @@ def run() -> Json:
                 conn.execute("UPDATE tinker_runs SET status = 'running', started_at = ? WHERE id = ?", (hand.now(), row["id"]))
         finally:
             conn.close()
+        closed = False
         try:
             log = tinker_dir() / "runs" / str(row["id"])
             log.mkdir(parents=True, exist_ok=True)
             ask = {"staged": str(staging(row["id"])), "log": str(log), "base": row["base"], "name": row["name"],
                    **json.loads(row["params"])}
             answer = child("train", ask, run_secs())
+            sampler = str(answer.get("sampler_path") or "")
+            if not sampler.startswith("tinker://"):
+                _fail_run(row, "no checkpoint came back", "The run ended without a checkpoint I can sample.")
+                closed = True
+                raise hand.HandError("the run ended without a checkpoint")
+            result = {"steps": answer.get("steps"), "holdout": answer.get("holdout") or {}, "picked": answer.get("picked") or "final"}
+            if answer.get("failed"):
+                result["failed"] = _scrub(str(answer["failed"]), hand.setting("TINKER_API_KEY") or "")[:600]
+            _finish(row["id"], "done", None, sampler_path=sampler, state_path=str(answer.get("state_path") or ""),
+                    result=json.dumps(result))
+            closed = True
         except BaseException as exc:
-            # Whatever stopped it, the row is closed: one left "running" holds the queue for STALE_SECS.
-            why = str(exc)[:300] if isinstance(exc, hand.HandError) else type(exc).__name__
-            _finish(row["id"], "error", why)
-            _note(row, "error", f"The run failed: {why}")
+            # Whatever stopped it before the row closed, close and note it: one left "running" holds the queue for STALE_SECS.
+            if not closed:
+                why = str(exc)[:300] if isinstance(exc, hand.HandError) else type(exc).__name__
+                _fail_run(row, why, f"The run failed: {why}")
             raise
-        sampler = str(answer.get("sampler_path") or "")
-        if not sampler.startswith("tinker://"):
-            _finish(row["id"], "error", "no checkpoint came back")
-            _note(row, "error", "The run ended without a checkpoint I can sample.")
-            raise hand.HandError("the run ended without a checkpoint")
-        result = {"steps": answer.get("steps"), "holdout": answer.get("holdout") or {}, "picked": answer.get("picked") or "final"}
-        if answer.get("failed"):
-            result["failed"] = _scrub(str(answer["failed"]), hand.setting("TINKER_API_KEY") or "")[:600]
-        _finish(row["id"], "done", None, sampler_path=sampler, state_path=str(answer.get("state_path") or ""),
-                result=json.dumps(result))
         early = (f"It stopped early ({result['failed'][:300]}), so this is the best checkpoint it saved before then.\n"
                  if result.get("failed") else "")
         _note(row, "done", f"It trained {result['steps']} steps and kept the checkpoint at {result['picked']}, the lowest "

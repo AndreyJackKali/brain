@@ -10,6 +10,7 @@ import http.server
 import io
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -273,6 +274,34 @@ class RunTest(Scratch):
         row = self.run_hand(["status"])[1]["runs"][0]
         self.assertEqual((row["status"], row["reason"]), ("error", "KeyboardInterrupt"))
         self.assertIn("KeyboardInterrupt", (self.home / "notes" / "inbox" / f"tinker-{run_id}.md").read_text())
+
+    def test_failed_cleanup_preserves_original_error_and_still_records_note(self):
+        self.data()
+        run_id = self.train()[1]["run"]
+        with mock.patch.object(jobs.subprocess, "run", side_effect=KeyboardInterrupt), \
+             mock.patch.object(jobs, "_finish", side_effect=sqlite3.OperationalError("database is locked")):
+            with self.assertRaises(KeyboardInterrupt):
+                jobs.run()
+        self.assertIn("KeyboardInterrupt", (self.home / "notes" / "inbox" / f"tinker-{run_id}.md").read_text())
+
+    def test_post_child_finish_failure_closes_run_as_error_once(self):
+        self.data()
+        run_id = self.train()[1]["run"]
+        real_finish = jobs._finish
+        calls = []
+
+        def flaky_finish(*args, **kwargs):
+            calls.append(args[1])
+            if args[1] == "done":
+                raise sqlite3.OperationalError("database is locked")
+            return real_finish(*args, **kwargs)
+
+        with mock.patch.object(jobs, "_finish", side_effect=flaky_finish), self.assertRaises(sqlite3.OperationalError):
+            jobs.run()
+        self.assertEqual(calls, ["done", "error"])
+        row = self.run_hand(["status"])[1]["runs"][0]
+        self.assertEqual((row["status"], row["reason"]), ("error", "OperationalError"))
+        self.assertIn("OperationalError", (self.home / "notes" / "inbox" / f"tinker-{run_id}.md").read_text())
 
     def test_a_stray_byte_in_the_childs_log_does_not_lose_the_run(self):
         self.data()
