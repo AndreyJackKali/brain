@@ -983,6 +983,45 @@ class RetryTest(SitterScratch):
         self.assertIsNone(sitter.job())
         self.assertEqual([s.path for s in self.gh.requests("GET") if "/actions/jobs/" in s.path and "logs" not in s.path], [])
 
+    def test_a_stale_check_is_red_to_the_retry_as_it_is_to_the_audit(self):
+        stale = {"checks": [{**r, "id": n + 1} for n, r in enumerate(green(scripts="stale"))]}
+        (job,) = [r["id"] for r in stale["checks"] if r["conclusion"] == "stale"]
+        self.gh.route("GET", f"/repos/{REPO}/actions/jobs/{job}", {"run_id": 55})
+        self.gh.route("POST", f"/repos/{REPO}/actions/runs/55/rerun-failed-jobs", {}, status=201)
+        self.lay(**stale)
+        self.report("retry")
+        self.assertEqual(sitter.collect()["runs"], 1)
+        self.assertEqual(self.tip(), self.head)
+
+    def combined(self, state):
+        """The combined status in STATE, every context on its first page green."""
+        self.gh.route("GET", f"/repos/{REPO}/commits/{self.head}/status",
+                      {"state": state, "statuses": [{"context": "ci/x", "state": "success"}]})
+
+    def lay_combined(self):
+        self.pr()
+        self.combined("failure")
+        self.assertEqual(sitter.queue([audit.audit(REPO, 7)])["queued"], 7)
+        self.assertEqual([r["check"] for r in self.brief()["red_checks"]], [audit.COMBINED])
+        self.report("retry")
+
+    def test_a_combined_status_still_red_with_no_red_context_listed_is_retried(self):
+        for state in ("failure", "error"):
+            with self.subTest(state=state):
+                self.lay_combined()
+                self.combined(state)
+                out = sitter.collect()
+                self.assertEqual((out["decision"], out.get("pushed")), ("retry", self.tip()))
+                self.assertNotEqual(self.tip(), self.head)
+                self.head = self.tip()  # the next one is laid out at the new head
+
+    def test_a_combined_status_that_passed_since_is_not_retried(self):
+        self.lay_combined()
+        self.combined("success")
+        self.assertEqual(sitter.collect()["runs"], 0)
+        self.assertEqual(self.tip(), self.head)
+        self.assertIsNone(sitter.job())
+
     def test_a_retry_with_nothing_red_is_refused(self):
         self.lay()
         self.report("retry")

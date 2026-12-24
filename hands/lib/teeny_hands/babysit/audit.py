@@ -115,9 +115,8 @@ COMMITS_LISTED = 250
 MOST_READ = MAX_PAGES * 100
 #: The most check runs PullsApi reads (one page).
 CHECKS_LISTED = 100
-#: The conclusions of a completed check that did not fail. Anything else, one
-#: GitHub gave up on (`stale`) or none at all included, is not a pass.
-NOT_RED = ("success", "neutral", "skipped")
+#: The name a finding gives a combined status no listed context accounts for.
+COMBINED = "combined status"
 #: What a check's name may look like in a finding: a workflow in the pull
 #: request names its own jobs, so the name can be its author's text.
 _CHECK_NAME = re.compile(r"[A-Za-z0-9 ._@+/:,&()\[\]#=-]{1,100}")
@@ -529,17 +528,16 @@ class _Audit:
             return
         runs = self.api.check_runs(self.owner, self.name, self.head_sha)
         status = self.api.status(self.owner, self.name, self.head_sha)
-        red = {str(r["name"]) for r in runs if r.get("conclusion") in gh_reads.RED
-               or (r.get("status") == "completed" and r.get("conclusion") not in NOT_RED)}
+        red = {str(r["name"]) for r in runs if gh_reads.is_red(r)}
         red_statuses = {str(s["context"]) for s in status["statuses"] if s.get("state") in ("failure", "error")}
         pending = {str(r["name"]) for r in runs if r.get("status") != "completed"}
         pending_statuses = {str(s["context"]) for s in status["statuses"]
                             if s.get("state") not in ("success", "failure", "error")}
         # The combined state counts every status; the list is its first page.
         if status.get("state") in ("failure", "error") and not red_statuses:
-            red_statuses.add("combined status")
+            red_statuses.add(COMBINED)
         elif status.get("state") == "pending" and status["statuses"] and not pending_statuses:
-            pending_statuses.add("combined status")
+            pending_statuses.add(COMBINED)
         for name in sorted(red | red_statuses):
             self.add("check_red", "fail", self.check(name))
         for name in sorted(pending | pending_statuses):

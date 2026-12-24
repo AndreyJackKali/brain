@@ -89,7 +89,7 @@ from .. import authorship, hand
 from ..build import mindclone, sitterclone
 from ..gh import actions as gh_actions
 from ..gh.client import GitHubError, current_slug
-from ..gh.reads import RED
+from ..gh.reads import is_red
 from . import ledger, policy, threads
 from .api import PullsApi
 
@@ -402,8 +402,9 @@ def _red(api: PullsApi, owner: str, name: str, result: Json) -> list[Json]:
 
     names = {f["where"].removeprefix("check:") for f in result["findings"]
              if f["rule"] in ("check_red", "required_check_not_green")}
-    ids = {check_label(r["name"]): r.get("id") for r in api.check_runs(owner, name, result["head_sha"])
-           if r.get("conclusion") != "success"}
+    runs = [r for r in api.check_runs(owner, name, result["head_sha"]) if r.get("conclusion") != "success"]
+    # Red ones last: of the runs that share a name, a red one's log is kept.
+    ids = {check_label(r["name"]): r.get("id") for r in sorted(runs, key=is_red)}
     out: list[Json] = []
     for n, check in enumerate(sorted(names)):
         row: Json = {"check": check}
@@ -980,17 +981,21 @@ def _retry(now: Json, api: PullsApi, report: Json) -> Json:
     if retries(ledger.sitter_rows(now["repo"], now["number"]), now["head_sha"]) >= MAX_RETRIES:
         return _failed(now, "retries", f"the failed jobs were run again {MAX_RETRIES} times at this head already: "
                        "find the cause, or wait", again=True)
-    from .audit import check_label
+    from .audit import COMBINED, check_label
 
     red = {r["check"] for r in now["brief"]["red_checks"]}
     if not red:
         return _failed(now, "retries", "there is no red check to run again", again=True)
     runs_now = [r for r in api.check_runs(owner, name, now["head_sha"])
-                if check_label(r["name"]) in red and r.get("conclusion") in RED]
-    statuses = [s for s in api.status(owner, name, now["head_sha"])["statuses"]
+                if check_label(r["name"]) in red and is_red(r)]
+    status = api.status(owner, name, now["head_sha"])
+    statuses = [s for s in status["statuses"]
                 if s.get("context") is not None and check_label(s["context"]) in red
                 and s.get("state") in ("failure", "error")]
-    if not runs_now and not statuses:
+    # Red for a context past the list's first page: nothing here names it, and
+    # it is still red.
+    combined = COMBINED in red and status.get("state") in ("failure", "error")
+    if not runs_now and not statuses and not combined:
         _drop()  # what was red is not any more: nothing to run, nothing to push
         return {"number": now["number"], "decision": "retry", "runs": 0}
     ids = [r["id"] for r in runs_now if isinstance(r.get("id"), int)]

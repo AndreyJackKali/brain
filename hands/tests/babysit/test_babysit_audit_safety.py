@@ -302,6 +302,16 @@ class SanitizedNamesTest(SafetyScratch):
         self.assertIn("FAILED test_x.py::test_a", rows[0].get("excerpt", ""))
         self.assertEqual(rows[0].get("log"), "0.txt")
 
+    def test_sitter_red_keeps_the_failing_runs_log_when_runs_share_a_name(self):
+        failed = {"id": 1, "name": "hands", "status": "completed", "conclusion": "failure"}
+        self.gh.route("GET", f"/repos/{REPO}/actions/jobs/1/logs", "FAILED test_x.py::test_a\n")
+        for other in (check("hands", None, "queued"), check("hands", "neutral"), check("hands", "skipped")):
+            for runs in ([failed, {**other, "id": 2}], [{**other, "id": 2}, failed]):
+                with self.subTest(other=other, first=runs[0]["id"]):
+                    result = self.audited(checks=runs)
+                    (row,) = sitter._red(PullsApi(), "tiny-terminal", "brain", result)
+                    self.assertIn("FAILED test_x.py::test_a", row.get("excerpt", ""))
+
     def test_check_label_reserves_path_digest_prefix_against_collision(self):
         emoji_label = audit.check_label("pytest 🧪")
         self.assertTrue(emoji_label.startswith("path#"))

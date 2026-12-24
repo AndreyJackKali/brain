@@ -105,6 +105,14 @@ def activity(days: int, gh: GitHubApi | None = None) -> Json:
 
 #: Check conclusions that mean the check failed.
 RED = ("failure", "timed_out", "cancelled", "action_required", "startup_failure")
+#: The conclusions of a completed check that did not fail. Anything else, one
+#: GitHub gave up on (`stale`) or none at all included, is not a pass.
+NOT_RED = ("success", "neutral", "skipped")
+
+
+def is_red(run: Json) -> bool:
+    """Whether a check run failed, or finished without passing."""
+    return run.get("conclusion") in RED or (run.get("status") == "completed" and run.get("conclusion") not in NOT_RED)
 
 
 def checks(repo: str, number: int, gh: GitHubApi | None = None) -> Json:
@@ -119,7 +127,7 @@ def checks(repo: str, number: int, gh: GitHubApi | None = None) -> Json:
     runs = gh.check_runs(owner, name, pr["head_sha"]) if pr.get("head_sha") else []
     red = sorted({str(r["name"]) for r in runs if r.get("conclusion") in RED})
     pending = sorted({str(r["name"]) for r in runs if r.get("status") != "completed"})
-    green = sorted({str(r["name"]) for r in runs if r.get("conclusion") in ("success", "neutral", "skipped")})
+    green = sorted({str(r["name"]) for r in runs if r.get("conclusion") in NOT_RED})
     return {"repo": f"{owner}/{name}", "number": number, "state": pr.get("state"), "merged": pr.get("merged"),
             "head_ref": pr.get("head_ref"), "head_sha": pr.get("head_sha"), "user": pr.get("user"),
             "red": red, "pending": pending, "green": green}
