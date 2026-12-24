@@ -75,6 +75,15 @@ class PostsTest(Scratch):
         self.assertEqual([r["body"] for r in got], [f"text {i}" for i in range(45)])
         self.assertEqual([c["body"]["params"]["arguments"]["sourceOffset"] for c in self.calls()], [0, 20, 40])
 
+    def test_a_malformed_source_url_costs_only_its_handle(self):
+        self.sources(1, post("Ana", "one", n=1), post("Bo", "two", n=2))
+        self.fixtures[f"post:{cluster(1)}"]["sources"][0]["url"] = "https://[x.com/ana/status/1"
+        _, got = digg.posts(cluster(1))
+        self.assertEqual([r["body"] for r in got], ["one", "two"])
+        self.assertEqual(got[0]["author"], {"display_name": "Ana"})
+        self.assertNotIn("post_x_id", got[0])
+        self.assertEqual(got[1]["post_x_id"], "2")
+
     def test_a_cluster_is_a_uuid_and_nothing_is_asked_otherwise(self):
         with self.assertRaises(hand.HandError):
             digg.posts("s7")
@@ -109,6 +118,20 @@ class UnwrapTest(Scratch):
         text = json.dumps(tool_result({"a": [1, 2]}))
         raw = f"event: message\ndata: {text[:20]}\ndata: {text[20:]}\n\n".encode()
         self.assertEqual(digg.unwrap("t", raw), {"a": [1, 2]})
+
+    def test_unicode_line_separators_inside_a_string_do_not_cut_the_frame(self):
+        want = {"text": "one\u2028two\u2029three\x85four"}
+        body = json.dumps(tool_result(want), ensure_ascii=False).encode()
+        for eol in (b"\n", b"\r\n", b"\r"):
+            with self.subTest(eol=eol):
+                self.assertEqual(digg.unwrap("t", b"event: message" + eol + b"data: " + body + eol + eol), want)
+
+    def test_half_an_emoji_is_dropped_and_a_whole_one_kept(self):
+        want = {"text": "cut ", "whole": "\U0001f600"}
+        raw = {"text": "cut \ud83d", "whole": "\U0001f600"}
+        self.assertEqual(digg.unwrap("t", sse({"result": {"structuredContent": raw}})), want)
+        text_only = {"result": {"content": [{"type": "text", "text": json.dumps(raw)}]}}
+        self.assertEqual(digg.unwrap("t", sse(text_only)), want)
 
     def test_plain_json(self):
         self.assertEqual(digg.unwrap("t", json.dumps(tool_result({"a": 1})).encode()), {"a": 1})
@@ -193,6 +216,24 @@ class FailureTest(Scratch):
         for how in ("http500", "down", "redirect"):
             self.assertEqual(self.reason(how).reason, "failed", how)
 
+    def test_an_answer_that_breaks_off_or_is_not_http_is_failed(self):
+        import http.client
+        from unittest import mock
+
+        from .support import Reply
+
+        cut = http.client.IncompleteRead(b"{", 9)
+        with mock.patch.object(Reply, "read", side_effect=cut):
+            self.assertEqual(self.reason("ok").reason, "failed")
+        with mock.patch("urllib.request.OpenerDirector.open", side_effect=http.client.BadStatusLine("junk")):
+            self.assertEqual(self.reason("ok").reason, "failed")
+        error = http_error("https://digg.com/mcp", 502)
+        with mock.patch.object(error, "read", side_effect=cut), \
+                mock.patch("urllib.request.OpenerDirector.open", side_effect=error):
+            err = self.reason("ok")
+        self.assertEqual(err.reason, "failed")
+        self.assertIn("HTTP 502", str(err))
+
     def test_a_json_rpc_error_on_an_http_error_status_is_its_message(self):
         from unittest import mock
 
@@ -223,7 +264,8 @@ class BaseTest(Scratch):
 
     def test_anything_else_is_refused_before_a_request(self):
         for bad in ("http://digg.test", "ftp://x", "digg.test", "https://", "https://digg.test/mcp",
-                    "https://u:p@digg.test", "https://digg.test?x=1", "file:///etc/passwd"):
+                    "https://u:p@digg.test", "https://digg.test?x=1", "file:///etc/passwd", "https://[digg.test",
+                    "https://digg.test:port"):
             self.configure(TREND_DIGG_BASE=bad)
             with self.assertRaises(digg.DiggError, msg=bad) as caught:
                 digg.top("ai", 1)

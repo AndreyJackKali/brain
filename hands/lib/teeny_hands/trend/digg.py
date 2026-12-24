@@ -38,6 +38,7 @@ Every failure is a `DiggError` with a `reason` a caller can branch on:
 
 from __future__ import annotations
 
+import http.client
 import json
 import re
 import socket
@@ -60,6 +61,9 @@ TOPICS = ("ai", "tech", "world-business", "entertainment", "sports", "gaming")
 #: clusterUrlId).
 CLUSTER = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 _TOPIC = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+#: The line ends of an event stream, and no others: str.splitlines() also cuts
+#: at U+2028, U+2029 and U+0085, which JSON may carry raw inside a string.
+_SSE_EOL = re.compile(r"\r\n|\r|\n")
 _RATE = re.compile(r"temporarily unavailable|retry after|rate.?limit|too many requests|\b429\b", re.I)
 #: One response body is read to this many bytes.
 MAX_BYTES = 8 << 20
@@ -92,7 +96,11 @@ def base() -> str:
     named = hand.setting("TREND_DIGG_BASE")
     if not named:
         return BASE
-    parts = urllib.parse.urlsplit(named)
+    try:
+        parts = urllib.parse.urlsplit(named)
+        _ = parts.port  # raises ValueError when it is not a port number
+    except ValueError:
+        raise DiggError("failed", "TREND_DIGG_BASE is not a URL") from None
     if parts.scheme != "https" or not parts.hostname or parts.path not in ("", "/") or parts.query or parts.fragment \
             or parts.username or parts.password:
         raise DiggError("failed", "TREND_DIGG_BASE must be an https origin (https://host[:port]), nothing more")
@@ -125,7 +133,7 @@ def _send(url: str, body: bytes | None, what: str) -> bytes:
     except urllib.error.HTTPError as exc:
         try:
             said = exc.read(2000).decode("utf-8", "replace")
-        except (OSError, ValueError):
+        except (OSError, ValueError, http.client.HTTPException):
             said = ""
         finally:
             exc.close()
@@ -151,6 +159,17 @@ def _send(url: str, body: bytes | None, what: str) -> bytes:
         raise DiggError("failed", f"{what}: could not reach Digg: {exc.reason}") from None
     except OSError as exc:
         raise DiggError("failed", f"{what}: could not reach Digg: {exc.strerror or exc}") from None
+    except http.client.HTTPException as exc:
+        # An answer cut short or not HTTP at all: neither an OSError nor a
+        # URLError, and urllib lets it through as it is.
+        raise DiggError("failed", f"{what}: Digg's answer was broken: {type(exc).__name__}") from None
+
+
+def _loads(text: str) -> Any:
+    """The JSON of TEXT, without lone surrogates. Text cut through an emoji
+    carries half of one as an escape (`\\ud83d`), which json reads but UTF-8
+    cannot write: it would fail the cache file and the hand's own output."""
+    return json.loads(json.dumps(json.loads(text), ensure_ascii=False).encode("utf-8", "ignore"))
 
 
 def strip_sse(raw: bytes) -> str:
@@ -159,7 +178,7 @@ def strip_sse(raw: bytes) -> str:
     text = raw.decode("utf-8", "replace").strip()
     if not (text.startswith(("data:", "event:")) or "\ndata:" in text):
         return text
-    data = "".join(line.strip()[5:].strip() for line in text.splitlines() if line.strip().startswith("data:"))
+    data = "".join(line.strip()[5:].strip() for line in _SSE_EOL.split(text) if line.strip().startswith("data:"))
     return data or text
 
 
@@ -169,8 +188,8 @@ def unwrap(what: str, raw: bytes) -> Any:
     isError result is a failed (or rate_limited) DiggError."""
     payload = strip_sse(raw)
     try:
-        env = json.loads(payload)
-    except ValueError:
+        env = _loads(payload)
+    except (ValueError, RecursionError):
         raise DiggError("bad_json", f"{what} did not answer JSON: {_said(payload)!r}") from None
     if not isinstance(env, dict):
         raise DiggError("bad_json", f"{what} did not answer a JSON-RPC response: {_said(payload)!r}")
@@ -192,8 +211,8 @@ def unwrap(what: str, raw: bytes) -> Any:
     if result.get("structuredContent") is not None:
         return result["structuredContent"]
     try:
-        return json.loads(text)
-    except ValueError:
+        return _loads(text)
+    except (ValueError, RecursionError):
         raise DiggError("bad_json", f"{what}: the MCP result has no structured content") from None
 
 
@@ -210,8 +229,8 @@ def _feed(topic: str, cursor: str | None) -> dict:
         query["cursor"] = cursor
     raw = _send(f"{base()}{FEED_PATH}?{urllib.parse.urlencode(query)}", None, f"feed {topic}")
     try:
-        got = json.loads(raw.decode("utf-8", "replace"))
-    except ValueError:
+        got = _loads(raw.decode("utf-8", "replace"))
+    except (ValueError, RecursionError):
         raise DiggError("bad_json", f"feed {topic} did not answer JSON: {_said(raw.decode('utf-8', 'replace'))!r}") from None
     if not isinstance(got, dict) or not isinstance(got.get("posts"), list):
         raise DiggError("bad_json", f"feed {topic} answered with no list of posts")
@@ -257,7 +276,11 @@ def top(topic: str, limit: int) -> list[dict]:
 def _x_handle(url: str) -> tuple[str, str]:
     """The handle and post id of https://x.com/<handle>/status/<id>; Digg
     gives the handle nowhere else."""
-    parts = [p for p in urllib.parse.urlsplit(url).path.split("/") if p]
+    try:
+        path = urllib.parse.urlsplit(url).path
+    except ValueError:  # one source's malformed link is not the story's failure
+        return "", ""
+    parts = [p for p in path.split("/") if p]
     if len(parts) < 3 or parts[1] != "status" or parts[0] == "i":
         return "", ""
     return parts[0], parts[2]

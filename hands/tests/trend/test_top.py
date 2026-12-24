@@ -67,6 +67,14 @@ class TopTest(Scratch):
         self.assertFalse(top.top("2026-11-18:morning", 10, 1, 3, fresh=True)["cached"])
         self.assertGreater(len(self.calls()), n)
 
+    def test_a_title_and_a_post_cut_through_an_emoji_are_kept_and_cached(self):
+        self.board("ai", row(1, "ai", 500, "a cut title \ud83d"))
+        self.sources(1, post("Ana", "a cut post \ud83d"))
+        got = top.top("k", 10, 1, 3)
+        self.assertEqual(got["stories"][0]["title"], "a cut title")
+        self.assertEqual(got["stories"][0]["posts"][0]["text"], "a cut post")
+        self.assertEqual(top.top("k", 10, 1, 3), {**got, "cached": True})
+
     def test_with_no_slot_the_key_is_the_utc_hour(self):
         self.assertEqual(top.top(None, 10, 0, 1)["key"], "2026-11-18T11")
         with self.assertRaises(hand.HandError):
