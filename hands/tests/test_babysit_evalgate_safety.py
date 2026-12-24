@@ -235,3 +235,16 @@ class PlanTest(Scratch):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestExplicitDefaultHeldoutDirMissing(unittest.TestCase):
+    def test_explicit_eval_heldout_dir_matching_default_fails_when_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            secrets = root / "secrets"
+            secrets.mkdir()
+            default_heldout = secrets / "heldout"
+            with mock.patch.object(evalgate.hand, "secrets_dir", return_value=secrets), \
+                 mock.patch.dict(os.environ, {"EVAL_HELDOUT_DIR": str(default_heldout)}, clear=False):
+                with self.assertRaises(evalgate.hand.HandError):
+                    evalgate._readable_heldout()

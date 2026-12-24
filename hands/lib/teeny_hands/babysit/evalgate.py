@@ -78,23 +78,29 @@ def _evals():
     return module
 
 
+def _configured_heldout() -> Path | None:
+    """The explicit EVAL_HELDOUT_DIR override (env or setting), or None when unset."""
+    # Stripped, as evals.heldout_dir reads it: a blank value is an unset one.
+    raw = (os.environ.get("EVAL_HELDOUT_DIR") or "").strip() or (hand.setting("EVAL_HELDOUT_DIR") or "").strip()
+    return Path(raw) if raw else None
+
+
 def heldout_dir() -> Path:
     """Where bin/eval finds the held-out tasks (EVAL_HELDOUT_DIR, else
     secrets/heldout/)."""
-    # Stripped, as evals.heldout_dir reads it: a blank value is an unset one.
-    raw = (os.environ.get("EVAL_HELDOUT_DIR") or "").strip() or (hand.setting("EVAL_HELDOUT_DIR") or "").strip()
-    return Path(raw) if raw else hand.secrets_dir() / "heldout"
+    return _configured_heldout() or hand.secrets_dir() / "heldout"
 
 
 def _readable_heldout() -> Path:
     """heldout_dir(), once it can be listed. evals.heldout_ids answers "no
     held-out tasks" for a folder it cannot read, which here would pass a
-    change only a held-out task reaches. Only the default may be absent."""
-    held = heldout_dir()
+    change only a held-out task reaches. Only an unconfigured default may be absent."""
+    configured = _configured_heldout()
+    held = configured or hand.secrets_dir() / "heldout"
     try:
         os.listdir(held)
     except FileNotFoundError:
-        if held != hand.secrets_dir() / "heldout":
+        if configured is not None:
             raise hand.HandError("EVAL_HELDOUT_DIR names a folder that is missing") from None
     return held
 
