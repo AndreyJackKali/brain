@@ -25,6 +25,9 @@ from __future__ import annotations
 
 import datetime as _dt
 import json
+import math
+import os
+import tempfile
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -41,14 +44,43 @@ UNCUT: Json = {"media": True, "evolve_candidates": None}
 DAY = 86400.0
 
 
+def _finite_number(value: Any) -> float | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return num if math.isfinite(num) else None
+
+
+def _reject_json_constant(token: str) -> Any:
+    raise ValueError(f"non-finite JSON constant: {token}")
+
+
+def _fallback_tier(table: list[Json]) -> Json | None:
+    return next((t for t in table if t["name"] == "low"), table[-1] if table else None)
+
+
 def tiers(path: Path | None = None) -> list[Json]:
     """The tiers, lowest `below_days` first. A file that does not parse is an
     error, not an empty list: frozen config never fails open."""
-    data = tomllib.loads((path or TIERS_FILE).read_text())
+    target = path or TIERS_FILE
+    try:
+        data = tomllib.loads(target.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        raise hand.HandError(f"evals/runway.toml: {exc}") from None
+    raw_tiers = data.get("tiers")
+    if raw_tiers is None:
+        raw_tiers = {}
+    if not isinstance(raw_tiers, dict):
+        raise hand.HandError("evals/runway.toml: tiers must be a table")
     out = []
-    for name, tier in (data.get("tiers") or {}).items():
+    for name, tier in raw_tiers.items():
+        if not isinstance(tier, dict):
+            raise hand.HandError(f"evals/runway.toml: tier {name} must be a table")
         below = tier.get("below_days")
-        if isinstance(below, bool) or not isinstance(below, (int, float)) or below <= 0:
+        if isinstance(below, bool) or not isinstance(below, (int, float)) or not math.isfinite(below) or below <= 0:
             raise hand.HandError(f"evals/runway.toml: tier {name} needs below_days above zero")
         media = tier.get("media", True)
         cands = tier.get("evolve_candidates")
@@ -59,11 +91,15 @@ def tiers(path: Path | None = None) -> list[Json]:
 
 
 def tier_for(days: float | None, table: list[Json]) -> Json | None:
-    """The lowest tier the runway is under; None above them all."""
+    """The lowest tier the runway is under; None above them all.
+    Non-finite or invalid days fail closed to the fallback tier."""
     if days is None:
         return None
+    val = _finite_number(days)
+    if val is None:
+        return _fallback_tier(table)
     for tier in table:
-        if days < tier["below_days"]:
+        if val < tier["below_days"]:
             return tier
     return None
 
@@ -78,12 +114,23 @@ def measure() -> Json:
     from .wallet import reads
 
     balance = reads.balance()
-    micro = int(balance["usdc"]["raw"])
-    for network in ((balance.get("evm") or {}).get("networks") or {}).values():
-        if isinstance(network.get("usdc"), dict):
-            micro += int(network["usdc"]["raw"])
+    try:
+        usdc_raw = balance["usdc"]["raw"]
+        if isinstance(usdc_raw, bool):
+            raise ValueError("bool usdc raw")
+        micro = int(usdc_raw)
+        for network in ((balance.get("evm") or {}).get("networks") or {}).values():
+            if isinstance(network, dict) and isinstance(network.get("usdc"), dict):
+                net_raw = network["usdc"]["raw"]
+                if isinstance(net_raw, bool):
+                    raise ValueError("bool evm usdc raw")
+                micro += int(net_raw)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise hand.HandError(f"wallet balance could not be read: {exc}") from None
+    if micro < 0:
+        raise hand.HandError("wallet USDC balance is negative")
     parts = reads.cost_parts(BURN_DAYS)
-    if not parts["complete"]:
+    if not parts.get("complete"):
         raise hand.HandError("a cost source could not be read in full")
     spent = parts["models"]["micro"] + parts["x402"]["micro"] + sum(b["share_micro"] for b in parts["bills"])
     burn = spent / BURN_DAYS
@@ -125,9 +172,18 @@ def daily() -> Json:
     state = {**got, "tier": tier["name"] if tier else None, "at": now}
     path = _path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(state, sort_keys=True))
-    tmp.replace(path)
+    encoded = json.dumps(state, sort_keys=True, allow_nan=False)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                         prefix=".runway.", suffix=".tmp", delete=False) as fh:
+            tmp_path = Path(fh.name)
+            fh.write(encoded)
+        os.replace(tmp_path, path)
+    except BaseException:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        raise
     usdc = got["usdc_micro"] / 1e6
     burn = got["burn_micro_per_day"] / 1e6
     if got["days"] is None:
@@ -143,8 +199,8 @@ def daily() -> Json:
 
 def load() -> Json | None:
     try:
-        state = json.loads(_path().read_text())
-    except (OSError, ValueError):
+        state = json.loads(_path().read_text(encoding="utf-8"), parse_constant=_reject_json_constant)
+    except (OSError, UnicodeDecodeError, ValueError):
         return None
     return state if isinstance(state, dict) else None
 
@@ -156,22 +212,44 @@ def limits() -> Json:
         return {**UNCUT, "tier": None, "days": None, "why": None}
     table = tiers()
     state = load()
-    fresh = state is not None and float(state.get("at") or 0) >= hand.now() - STALE_DAYS * DAY
-    if fresh:
-        tier = next((t for t in table if t["name"] == state.get("tier")), None)
-        days = state.get("days")
+    now = hand.now()
+    at_ts = _finite_number(state.get("at")) if state is not None else None
+    fresh = at_ts is not None and (now - STALE_DAYS * DAY) <= at_ts <= (now + DAY)
+    days: float | None = None
+    if fresh and state is not None:
+        raw_days = state.get("days")
+        if raw_days is not None:
+            days = _finite_number(raw_days)
+            if days is None:
+                fresh = False
+    if fresh and state is not None:
+        raw_tier = state.get("tier")
+        stored = next((t for t in table if t["name"] == raw_tier), None) if isinstance(raw_tier, str) else None
+        derived = tier_for(days, table)
+        if raw_tier is not None and stored is None:
+            tier = derived or _fallback_tier(table)
+        elif stored is not None and derived is not None:
+            tier = min(stored, derived, key=lambda t: t["below_days"])
+        else:
+            tier = stored or derived
     else:
-        tier = next((t for t in table if t["name"] == "low"), table[-1] if table else None)
+        tier = _fallback_tier(table)
         days = None
     if tier is None:
         return {**UNCUT, "tier": None, "days": days, "why": None}
-    why = (f"runway {days:g} days, under {tier['below_days']:g}" if fresh and days is not None
-           else "runway not measured in the last {} days".format(STALE_DAYS))
+    if fresh and days is not None and days < tier["below_days"]:
+        why = f"runway {days:g} days, under {tier['below_days']:g}"
+    elif fresh:
+        why = f"runway state invalid; defaulting to {tier['name']} tier"
+    else:
+        why = f"runway not measured in the last {STALE_DAYS} days"
     return {"media": tier["media"], "evolve_candidates": tier["evolve_candidates"], "tier": tier["name"], "days": days, "why": why}
 
 
 def cap_candidates(n: int) -> tuple[int, str | None]:
     """`n` candidates, cut to the tier's most; and why, when cut."""
+    if isinstance(n, bool) or not isinstance(n, int) or n < 0:
+        raise hand.HandError("candidate count must be a non-negative integer")
     lim = limits()
     most = lim["evolve_candidates"]
     if most is not None and n > most:
