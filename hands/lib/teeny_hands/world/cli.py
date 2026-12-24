@@ -22,7 +22,7 @@ _ASCII_INT = re.compile(r"[0-9]+")
 
 def _days(value: str) -> int:
     text = value.strip() if isinstance(value, str) else ""
-    if not _ASCII_INT.fullmatch(text):
+    if not _ASCII_INT.fullmatch(text) or len(text) > 4:
         raise argparse.ArgumentTypeError("--days is 1..365")
     number = int(text)
     if not 1 <= number <= 365:

@@ -70,6 +70,8 @@ class CollectSafetyTest(Scratch):
         conn.execute("INSERT INTO mail_sent (at, kind, to_addr) VALUES (?, 'send', 'abob@example.org')", (T0 - 5 * DAY,))
         conn.execute("INSERT INTO mail_sent (at, kind, to_addr) VALUES (?, 'send', 'bob@example.org.evil.net')", (T0 - 5 * DAY,))
         conn.execute("INSERT INTO mail_sent (at, kind, to_addr) VALUES (?, 'send', 'axb@example.org')", (T0 - 5 * DAY,))
+        conn.execute("INSERT INTO mail_sent (at, kind, to_addr) VALUES (?, 'send', \"o'bob@example.org\")", (T0 - 5 * DAY,))
+        conn.execute("INSERT INTO mail_sent (at, kind, to_addr) VALUES (?, 'send', 'foo!bob@example.org')", (T0 - 5 * DAY,))
         conn.execute("INSERT INTO mail_sent (at, kind, to_addr) VALUES (?, 'send', 'Team <exact@example.org>')", (T0 - 5 * DAY,))
         conn.close()
         conn = collect.db()
@@ -94,10 +96,10 @@ class CollectSafetyTest(Scratch):
 - status: not yet completed
 
 ## third arc
-- status: nearly reached
+- status: not quite done
 
 ## fourth arc
-- status: to be completed
+- status: not fully complete
 
 ## fifth arc
 - status: done, shipped cleanly
@@ -162,6 +164,8 @@ class CollectSafetyTest(Scratch):
         self.assertEqual(collect._version({"version": 0}), 1)
         self.assertEqual(collect._version({"version": 2.9}), 1)
         self.assertEqual(collect._version({"version": "2"}), 2)
+        self.assertEqual(collect._version({"version": "9" * 5000}), 1)
+        self.assertEqual(collect._parse_detail('{"x": 1e400}'), {})
         line = collect._reach_line({"human": "bad", "agent": {"accounts": float("nan"), "followers": True}})
         self.assertIn("human 0 engaged account(s)", line)
         self.assertIn("agent 0 engaged account(s)", line)

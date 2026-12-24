@@ -42,6 +42,7 @@ import os
 import re
 import sqlite3
 from datetime import date as _iso_date, datetime, timedelta, timezone
+from email.utils import getaddresses
 from pathlib import Path
 from typing import Any, Callable
 
@@ -148,11 +149,22 @@ def _validate_days(days: Any) -> int:
     return days
 
 
+def _parse_finite_json_float(token: str) -> float:
+    num = float(token)
+    if not math.isfinite(num):
+        raise ValueError(f"non-finite JSON float: {token}")
+    return num
+
+
 def _parse_detail(raw: Any) -> Json:
     if not isinstance(raw, str) or not raw.strip():
         return {}
     try:
-        parsed = json.loads(raw, parse_constant=lambda c: (_ for _ in ()).throw(ValueError(c)))
+        parsed = json.loads(
+            raw,
+            parse_constant=lambda c: (_ for _ in ()).throw(ValueError(c)),
+            parse_float=_parse_finite_json_float,
+        )
     except (ValueError, TypeError):
         return {}
     return parsed if isinstance(parsed, dict) else {}
@@ -195,6 +207,15 @@ def classify(surface: str, who: str) -> str:
     return "unknown"
 
 
+def _extract_emails(text: str) -> set[str]:
+    found: set[str] = set()
+    for _, addr in getaddresses([text]):
+        cleaned = addr.strip().rstrip(".").lower()
+        if cleaned and "@" in cleaned:
+            found.add(cleaned)
+    return found
+
+
 def first_contact(conn: sqlite3.Connection, surface: str, who: str, first_at: float) -> str:
     """Whose was the first contact: `theirs` when Teeny had not addressed the
     account before its first event on this surface, `teenys` when it had,
@@ -219,15 +240,14 @@ def first_contact(conn: sqlite3.Connection, surface: str, who: str, first_at: fl
                 return "teenys"
         return "theirs"
     if surface == "mail":
-        found = _EMAIL.search(who)
-        if not found:
+        targets = _extract_emails(who)
+        if not targets:
             return "unknown"
         if not _has_table(conn, "mail_sent"):
             return "theirs"
-        target = found.group(0).rstrip(".").lower()
         for row in conn.execute("SELECT to_addr FROM mail_sent WHERE at < ?", (ts,)):
             to_addr = row["to_addr"]
-            if isinstance(to_addr, str) and any(m.group(0).rstrip(".").lower() == target for m in _EMAIL.finditer(to_addr)):
+            if isinstance(to_addr, str) and (_extract_emails(to_addr) & targets):
                 return "teenys"
         return "theirs"
     return "unknown"
@@ -410,7 +430,7 @@ def shipped(conn: sqlite3.Connection, date: str) -> tuple[float, Json]:
 
 _DONE = re.compile(r"\b(done|complete|completed|reached|achieved)\b")
 _NOT_DONE = re.compile(
-    r"\b(?:not|never|almost|nearly|half|partially|barely|to\s+be)\s+(?:yet\s+)?(?:done|complete|completed|reached|achieved)\b"
+    r"\b(?:not|never|almost|nearly|half|partially|barely|to\s+be)\b(?:\s+[a-z0-9_-]+){0,2}\s+\b(?:done|complete|completed|reached|achieved)\b"
 )
 
 
@@ -673,9 +693,11 @@ def _version(detail: Json) -> int:
         return 1
     if isinstance(raw, int):
         return raw if raw >= 1 else 1
-    if isinstance(raw, str) and re.fullmatch(r"[0-9]+", raw.strip()):
-        ver = int(raw.strip())
-        return ver if ver >= 1 else 1
+    if isinstance(raw, str):
+        stripped = raw.strip()
+        if re.fullmatch(r"[0-9]{1,9}", stripped):
+            ver = int(stripped)
+            return ver if ver >= 1 else 1
     return 1
 
 
