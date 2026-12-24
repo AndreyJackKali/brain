@@ -358,7 +358,20 @@ def add(body: Any, source: str | None = None) -> Json:
     return {"task_id": cursor.lastrowid, "status": "pending"}
 
 
-def _offer(task: Json, resumed: bool = False, mail_codes: list[Json] | None = None) -> Json:
+def _deny_list() -> list[str]:
+    try:
+        return websites.load_deny()
+    except (OSError, websites.BadList) as exc:
+        raise hand.HandError(f"cannot read deploy/browser-deny.txt: {exc}") from exc
+
+
+def _offer(
+    task: Json,
+    resumed: bool = False,
+    mail_codes: list[Json] | None = None,
+    never_open: list[str] | None = None,
+) -> Json:
+    denied = _deny_list() if never_open is None else never_open
     folder = screenshot_dir(task["id"])
     folder.mkdir(parents=True, exist_ok=True)
     offered: Json = {
@@ -375,10 +388,7 @@ def _offer(task: Json, resumed: bool = False, mail_codes: list[Json] | None = No
     if task["kind"] == BROWSE:
         offered["max_pages"] = BROWSE_MAX_PAGES
         offered["max_screenshots"] = BROWSE_MAX_SCREENSHOTS
-    try:
-        offered["never_open"] = websites.load_deny()
-    except (OSError, websites.BadList):
-        offered["never_open"] = []
+    offered["never_open"] = denied
     login = _login(task)
     if login is not None:
         offered["login"] = login
@@ -489,6 +499,7 @@ def next_task(turned_away: bool = False) -> Json:
                         break
                 if row is None:
                     return {"task": None, "reason": "no task is waiting"}
+                never_open = _deny_list()
                 if codes is not None:
                     # A code is handed over once; the run that gets it resumes the task.
                     conn.execute(
@@ -504,7 +515,7 @@ def next_task(turned_away: bool = False) -> Json:
         finally:
             conn.close()
     assert task is not None
-    return _offer(task, mail_codes=codes)
+    return _offer(task, mail_codes=codes, never_open=never_open)
 
 
 def _screenshots(task_id: int, value: Any) -> list[str]:

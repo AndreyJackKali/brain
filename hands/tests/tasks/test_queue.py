@@ -1069,3 +1069,25 @@ class RedditDeskTest(Scratch):
                      " notes TEXT, screenshots TEXT)")
         conn.close()
         self.assertIn("text", {r[1] for r in queue.db().execute("PRAGMA table_info(browser_tasks)")})
+
+    def test_unreadable_deny_list_refuses_claim_and_resume_instead_of_sending_empty_never_open(self):
+        tid = self.add()["task_id"]
+        deny = self.root / "deploy" / "browser-deny.txt"
+        deny.write_bytes(b"\xff\xfeinvalid-utf8\n")
+        with self.assertRaises(hand.HandError) as ctx:
+            queue.next_task()
+        self.assertIn("browser-deny.txt", str(ctx.exception))
+        # Claim must not have been committed when deny list is unreadable.
+        row = queue.db().execute("SELECT status, attempts FROM browser_tasks WHERE id = ?", (tid,)).fetchone()
+        self.assertEqual((row["status"], row["attempts"]), ("pending", 0))
+
+        # Restore deny list to claim the task, then corrupt it before resume.
+        shutil.copy(REPO / "deploy" / "browser-deny.txt", deny)
+        offer = queue.next_task()["task"]
+        self.assertEqual(offer["task_id"], tid)
+        self.assertIn("x.com", offer["never_open"])
+
+        deny.write_bytes(b"\xff\xfeinvalid-utf8\n")
+        with self.assertRaises(hand.HandError) as ctx2:
+            queue.next_task()
+        self.assertIn("browser-deny.txt", str(ctx2.exception))
