@@ -82,15 +82,17 @@ def maintainers() -> tuple[str, ...]:
 
 def repos() -> tuple[str, ...]:
     """The watched repositories, each GITHUB_USER's own: the babysitter
-    never merges anywhere Teeny does not own. One named twice (GitHub ignores
-    case) is watched once, as first spelled."""
+    never merges anywhere Teeny does not own. Normalized to lowercase so
+    duplicate spellings collapse and SQLite ledger lookups (`recorded_slugs`)
+    always match stored repository keys."""
     raw = hand.setting("BABYSIT_REPOS")
     values = DEFAULT_REPOS if raw is None else tuple(v.strip() for v in raw.split(",") if v.strip())
     out: dict[str, str] = {}
     for value in values:
         owner, name = split_repo(value)
         if owner.lower() == user().lower():
-            out.setdefault(f"{owner}/{name}".lower(), f"{owner}/{name}")
+            canonical = f"{owner.lower()}/{name.lower()}"
+            out.setdefault(canonical, canonical)
     return tuple(out.values())
 
 

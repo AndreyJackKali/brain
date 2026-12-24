@@ -224,3 +224,14 @@ class DiaryLayoutTest(PolicyCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestPolicyLedgerSlugConsistency(unittest.TestCase):
+    def test_mixed_case_babysit_repos_matches_recorded_slugs(self):
+        from teeny_hands.gh.client import recorded_slugs
+        with mock.patch.object(policy.hand, "setting", side_effect=lambda k: "Tiny-Terminal/Brain" if k == "BABYSIT_REPOS" else None), \
+             mock.patch.object(policy, "user", return_value="tiny-terminal"):
+            self.assertEqual(policy.repos(), ("tiny-terminal/brain",))
+            owner, name, listed = policy.watched("tiny-terminal/brain")
+            self.assertEqual((owner, name, listed), ("tiny-terminal", "brain", "tiny-terminal/brain"))
+            self.assertIn(listed, recorded_slugs(listed))
