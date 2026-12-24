@@ -253,6 +253,33 @@ class LadderTest(unittest.TestCase):
                 out = json.loads(raw.buffer.getvalue())
                 self.assertEqual((code, out["ok"], out["rule"]), (2, False, "shape"))
 
+    def test_a_pre_create_read_failure_gives_the_week_back(self):
+        from teeny_hands.gh import client
+
+        self.env.write_text("DRY_RUN=0\nLADDER_ISSUE_REPO=other/repo\nGITHUB_USER=teeny\nGH_MAX_EXTERNAL_ISSUES_PER_DAY=3\n")
+        hand._ENV_CACHE = None
+
+        class ReadFailGh:
+            def __init__(self) -> None:
+                self.opened = False
+
+            def search_issues(self, _query: str, _limit: int = 5):
+                raise client.GitHubError("upstream read failed", status=502)
+
+            def open_issue(self, *_args, **_kwargs):
+                self.opened = True
+                return {"number": 1, "html_url": "https://github.com/other/repo/issues/1"}
+
+        gh = ReadFailGh()
+        with self.assertRaises(client.GitHubError):
+            cli.propose(None, dict(PROPOSAL), gh=gh)
+        self.assertFalse(gh.opened)
+        conn = hand.open_db(cli._SCHEMA)
+        try:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM fence_proposals").fetchone()[0], 0)
+        finally:
+            conn.close()
+
     def test_the_playbook_parses_and_can_only_propose(self):
         got = playbook.load(REPO / "brain", "fence-proposal", REPO / "hands")
         self.assertEqual(got["output"], "hand:ladder propose")

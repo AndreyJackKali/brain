@@ -161,9 +161,29 @@ def _recent(conn) -> int:
     return conn.execute("SELECT COUNT(*) FROM fence_proposals WHERE at >= ?", (since,)).fetchone()[0]
 
 
-def _never_opened(exc: Exception) -> bool:
-    """Whether a failed open surely left no issue: a rule refused it, or
-    GitHub did (4xx). A dropped answer or a 5xx may have opened one."""
+class _TrackCreate:
+    """Forwards to a GitHubApi while recording whether `open_issue` was
+    reached: pre-create reads (search/policy) that fail with 5xx or timeout
+    never sent a create request, so they can safely release the weekly claim."""
+
+    def __init__(self, gh: Any) -> None:
+        self._gh = gh
+        self.attempted = False
+
+    def open_issue(self, *args: Any, **kwargs: Any) -> Any:
+        self.attempted = True
+        return self._gh.open_issue(*args, **kwargs)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._gh, name)
+
+
+def _never_opened(exc: Exception, create_attempted: bool) -> bool:
+    """Whether a failed open surely left no issue: either `open_issue` was
+    never reached (pre-create reads/guards failed), or a rule / GitHub 4xx
+    refused it. A dropped answer or 5xx during create may have opened one."""
+    if not create_attempted:
+        return True
     from ..gh import client  # noqa: PLC0415
 
     if isinstance(exc, client.GitHubError):
@@ -204,10 +224,13 @@ def propose(_args: Any, body: Any, gh: Any = None) -> Mapping[str, Any]:
                 if not hand.dry_run():
                     claim = conn.execute("INSERT INTO fence_proposals (at, fence, repo) VALUES (?, ?, ?)",
                                          (hand.now(), fields["fence"], repo)).lastrowid
+            tracked = None
             try:
-                got = actions.open_issue({"repo": repo, **issue}, gh)
+                if not hand.dry_run():
+                    tracked = _TrackCreate(gh or client.GitHubApi.from_settings())
+                got = actions.open_issue({"repo": repo, **issue}, tracked if tracked is not None else gh)
             except Exception as exc:
-                if claim is not None and _never_opened(exc):
+                if claim is not None and _never_opened(exc, bool(tracked and tracked.attempted)):
                     _settle(conn, "DELETE FROM fence_proposals WHERE id = ?", (claim,))
                 raise
             if got.get("dry_run"):
