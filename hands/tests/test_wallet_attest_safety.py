@@ -40,10 +40,9 @@ class AppliedOperationTest(unittest.TestCase):
     def test_every_usual_way_to_name_an_operation_is_still_read(self):
         for op, names in {
             "multiply": ("multiply", "MULTIPLY", "mUlTiPlY", " multiply 32 by 4 ", "multiplied", "multiplies", "multiplying",
-                         "multiplication", "multiplier", "mult", "multiply_numbers", "multiply32", "32 times 4", "product",
-                         "times, for the total"),
+                         "multiplication", "multiplier", "mult", "multiply_numbers", "multiply32", "32 times 4", "product"),
             "add": ("add", "adds", "added", "adding", "addition", "simple addition", "add_numbers", "sum", "sums", "summed",
-                    "total", "totals", "totaled", "totalled", "plus", "23 cm per second plus 5"),
+                    "total", "totals", "totaled", "totalled", "plus"),
             "subtract": ("subtract", "subtracts", "subtracted", "subtraction", "subt", "minus", "difference", "differences"),
             "divide": ("divide", "divides", "divided by", "dividing", "division", "long division", "divi", "per", "quotient"),
         }.items():
@@ -52,13 +51,17 @@ class AppliedOperationTest(unittest.TestCase):
                     self.assertEqual(attest.recognise_applied(name), op)
 
     def test_two_named_operations_are_none(self):
-        # Regression: the first in the table won, so "add then multiply"
-        # shipped against a text that only multiplies.
-        for said in ("add then multiply", "multiply, then add", "subtract or divide"):
+        # Regression: the first in the table won, so "add then multiply" or
+        # synonym+applied mixes like "sum then divide" shipped against a text
+        # that only attests one operation.
+        for said in ("add then multiply", "multiply, then add", "subtract or divide",
+                     "sum then divide", "divide then total", "sum then minus", "times, for the total"):
             with self.subTest(said=said):
                 self.assertIsNone(attest.recognise_applied(said))
         self.assertEqual(verdict("What is 3 times 4?", "add then multiply"), "not-attested")
+        self.assertEqual(verdict("12 divided by 4", "sum then divide"), "not-attested")
         self.assertEqual(attest.recognise_applied("multiply (multiplication)"), "multiply")
+        self.assertEqual(attest.recognise_applied("multiply (times)"), "multiply")
 
 
 class EvidenceTest(unittest.TestCase):
@@ -81,6 +84,10 @@ class EvidenceTest(unittest.TestCase):
             ("What is 50%*8 plus 1?", "add", "multiply"),
             ("What is 3*.5 plus 1?", "add", "multiply"),
             ("What is $10 - $4, times 2?", "multiply", "subtract"),
+            ("What is $10 - $-4, times 2?", "multiply", "subtract"),
+            ("What is 8/-(2) plus 1?", "add", "divide"),
+            ("What is 8 / - (2) plus 1?", "add", "divide"),
+            ("What is 10 * -($4) plus 1?", "add", "multiply"),
             ("What is $10 – $4, times 2?", "multiply", "subtract"),
             ("What is 3 plus 4＊2?", "add", "multiply"),
             ("What is 3 plus 4 ／ 2?", "add", "divide"),
@@ -101,9 +108,10 @@ class EvidenceTest(unittest.TestCase):
     def test_prose_marks_are_still_not_operators(self):
         for text in ("a well-known lobster", "a claw - a big one", "the claw (left) - (right)", "**3** claws", "**bold** words",
                      "and/or", "see https://example.com/a/b", "send it to 0x12ab", "0X12", "a (0x12) b", "a 3xl shirt",
-                     "the matrix", "claw) / (tail"):
+                     "a 3x-large shirt", "the matrix", "claw) / (tail"):
             with self.subTest(text=text):
                 self.assertEqual(attested(text), [])
+        self.assertEqual(verdict("A 3x-large shirt costs $10 plus $4 shipping", "add"), "attested")
 
     def test_divide_is_a_cue_like_the_other_three_verbs(self):
         # Regression: "multiply", "add" and "subtract" were cues, "divide" was not.

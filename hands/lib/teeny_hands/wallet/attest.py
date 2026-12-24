@@ -31,14 +31,15 @@ OF = ("(?<!sum )(?<!total )(?<!product )(?<!difference )(?<!average )"
       "(?<!because )(?<!course )\\bof\\b")
 
 # The operands either side of an operator glyph: a number, which may sit
-# inside brackets ("(3 + 4) / 2") or carry a sign, a currency mark or a
-# percent ("10*-4", "$10 - $4", "50%*8").
+# inside brackets ("(3 + 4) / 2", "8/-(2)") or carry a sign, a currency mark
+# or a percent ("10*-4", "$10 - $-4", "50%*8").
 LEFT = r"\d%?(?:\s*[)\]])*\s*"
-RIGHT = r"\s*(?:[(\[]\s*)*[-+−]?[$€£]?\.?\d"
+RIGHT = r"\s*(?:[-+−]\s*)?(?:[(\[]\s*(?:[-+−]\s*)?)*(?:[$€£]\s*)?(?:[-+−]\s*)?\.?\d"
 
 # "x" standing alone, or against a number ("3x4", "3x 4", "3 x4"), where
-# \b sees no edge. The x of a hex literal ("0x12") is not an operator.
-TIMES_X = r"\bx\b|(?<=[\d)\]])(?<![^\d.]0)(?<!^0)x(?![a-z])|\d\s+x\d"
+# \b sees no edge. Tight "x" requires a right operand so size labels like
+# "3x-large" do not count, and the x of a hex literal ("0x12") is excluded.
+TIMES_X = r"\bx\b|(?<=[\d)\]])(?<![^\d.]0)(?<!^0)x(?=" + RIGHT + r")|\d\s+x\d"
 
 # operation -> glyph patterns (label -> regex) and cue phrases.
 # Glyph patterns demand operator context so prose hyphens, markdown
@@ -116,12 +117,8 @@ def recognise_applied(operation):
         return None
     words = re.findall(r"[a-z]+", operation.lower())
     named = {op for op, pattern in APPLIED.items() if any(re.fullmatch(pattern, w) for w in words)}
-    if named:
-        return next(iter(named)) if len(named) == 1 else None
-    for pattern, op in SYNONYMS.items():
-        if any(re.fullmatch(pattern, w) for w in words):
-            return op
-    return None
+    named |= {op for pattern, op in SYNONYMS.items() if any(re.fullmatch(pattern, w) for w in words)}
+    return next(iter(named)) if len(named) == 1 else None
 
 
 def _echo(answer):
