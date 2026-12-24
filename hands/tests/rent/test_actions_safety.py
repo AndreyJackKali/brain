@@ -198,10 +198,6 @@ class SubmittedTest(Posted):
         self.assertEqual(self.jobs()[0]["status"], "hired")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class DollarUnitAndUnreadableHiresTest(Posted):
     """Explicit dollar prices never match cents, and unreadable list_hires never clears an earlier accept."""
 
@@ -230,3 +226,6 @@ class DollarUnitAndUnreadableHiresTest(Posted):
                 self.rah.on("accept_application", lambda _a: {"hireId": "h-2", "cost": 2360})
                 with self.assertRaisesRegex(hand.Refused, "could not verify"):
                     actions.accept({"job": 1, "application": "app-2"})
+
+if __name__ == "__main__":
+    unittest.main()
