@@ -405,6 +405,30 @@ class ReelTest(unittest.TestCase):
         self.fake.poll_errors = [503] * (reels.POLL_MISSES - 1)
         self.assertEqual(self.make()["asset"]["status"], "done")
 
+    def test_a_successful_poll_resets_the_miss_counter_and_retries_connection_errors(self):
+        outcomes = [
+            *([ReelError("connection reset", None)] * (reels.POLL_MISSES - 1)),
+            {"state": 4},
+            *([ReelError("503", 503)] * (reels.POLL_MISSES - 1)),
+            {"state": reels.STATE_COMPLETE, "videos": ["https://example.invalid/v.mp4"]},
+        ]
+
+        class FakeApi:
+            def __init__(self):
+                self.calls = 0
+
+            def status(self, task_id):
+                self.calls += 1
+                item = outcomes.pop(0)
+                if isinstance(item, Exception):
+                    raise item
+                return item
+
+        api = FakeApi()
+        got = reels._await(api, TASK, wait=60, sleep=lambda _s: None)
+        self.assertEqual(got["state"], reels.STATE_COMPLETE)
+        self.assertEqual(api.calls, 2 * reels.POLL_MISSES)
+
     def test_polls_that_keep_failing_or_a_task_that_is_gone_end_the_render(self):
         for errors, polls in (([503] * 50, reels.POLL_MISSES), ([404], 1)):
             with self.subTest(errors=errors[:1]):
