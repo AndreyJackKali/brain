@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import os
 import re
 import shutil
@@ -131,7 +132,7 @@ def _cached(study_id: str) -> Json | None:
         kept = json.loads((_folder(study_id) / "study.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    if not isinstance(kept, dict) or kept.get("study_id") != study_id:
+    if not isinstance(kept, dict) or kept.get("study_id") != study_id or not isinstance(kept.get("usable"), bool):
         return None
     return {**kept, "cached": True, "cost_usd": 0.0}
 
@@ -235,7 +236,7 @@ def max_shot_seconds() -> float:
         value = float(raw) if raw not in (None, "") else DEFAULT_MAX_SHOT
     except ValueError:
         value = DEFAULT_MAX_SHOT
-    if value != value:  # NaN
+    if not math.isfinite(value):
         value = DEFAULT_MAX_SHOT
     return max(MAX_SHOT_RANGE[0], min(value, MAX_SHOT_RANGE[1]))
 
@@ -261,6 +262,8 @@ def study(body: Any, ingest: Any = None, api: Any = None, sleep: Callable[[float
             code, video_id = charts.parse_id(chart_id)  # type: ignore[misc]
         else:
             probed = ingest.probe(url)
+            if not isinstance(probed, dict):
+                raise _Problem("fetch", "the ingest service named a video that is not one")
             code, video_id = CODES.get(probed.get("source")), probed.get("video_id")
             if code is None or not isinstance(video_id, str) or not _VIDEO_ID.fullmatch(video_id):
                 raise _Problem("fetch", "the ingest service named a video that is not one")
@@ -294,7 +297,8 @@ def _run(ingest: Any, api: Any, sleep: Callable[[float], None], clock: Callable[
     spend = viewer.Spend()
     try:
         got = ingest.fetch({"url": url, **fetch_limits()})
-        fetch_id = got.get("fetch_id") if isinstance(got, dict) else None
+        raw_fid = got.get("fetch_id") if isinstance(got, dict) else None
+        fetch_id = raw_fid if isinstance(raw_fid, str) and fetching._FETCH_ID.fullmatch(raw_fid) else None
         got = fetching.checked_fetch(got, video_id)
         source = fetching.source_fields(got, url)
         screened = fetching.screen_source(source)

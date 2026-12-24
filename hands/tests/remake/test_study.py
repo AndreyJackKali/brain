@@ -635,3 +635,51 @@ class CliTest(Base):
     def test_a_url_off_the_list_exits_two_with_the_source_rule(self):
         code, got = self.run_cli(["study"], {"url": "http://evil.example/x"})
         self.assertEqual((code, got["rule"]), (2, "source"))
+
+
+class HardeningTest(Base):
+    def test_non_finite_max_shot_seconds_falls_back_to_default(self):
+        for raw in ("inf", "-inf", "Infinity", "-Infinity", "nan"):
+            with self.subTest(raw=raw):
+                self.secrets(f"REMAKE_MAX_SHOT_SECONDS={raw}\n")
+                self.assertEqual(study.max_shot_seconds(), study.DEFAULT_MAX_SHOT)
+
+    def test_non_dict_probe_response_is_refused_as_fetch_not_crash(self):
+        for bad in (None, [], "youtube", 42):
+            with self.subTest(bad=bad):
+                self.ingest.probe = lambda _url, v=bad: v
+                self.assertEqual(self.rule(), "fetch")
+
+    def test_malformed_fetch_id_is_not_passed_to_ingest_delete(self):
+        for bad_fid in ("../escape", 12345, True, ""):
+            with self.subTest(bad_fid=bad_fid):
+                self.ingest.deleted.clear()
+                self.ingest.fetch_answer = dict(fetched(), fetch_id=bad_fid)
+                self.assertEqual(self.rule(), "fetch")
+                self.assertEqual(self.ingest.deleted, [])
+
+    def test_duplicate_files_in_fetch_answer_are_refused(self):
+        ans = fetched()
+        ans["files"] = ["source.mp4", "source.mp4", *ans["files"][1:]]
+        self.ingest.fetch_answer = ans
+        self.assertEqual(self.rule(), "fetch")
+
+    def test_non_finite_source_numeric_fields_become_none(self):
+        ans = fetched()
+        ans["source"] = dict(ans["source"], seconds=float("inf"), views=float("nan"), width=float("-inf"), height=1080)
+        got = study.fetching.source_fields(ans, TT_URL)
+        self.assertIsNone(got["seconds"])
+        self.assertIsNone(got["views"])
+        self.assertIsNone(got["width"])
+        self.assertEqual(got["height"], 1080)
+
+    def test_non_bytes_file_download_is_refused_as_fetch(self):
+        self.ingest.files["source.mp4"] = "not-bytes"
+        self.assertEqual(self.rule(), "fetch")
+
+    def test_corrupt_cached_study_without_bool_usable_is_ignored(self):
+        folder = self.folder("tt-7300")
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "study.json").write_text(json.dumps({"study_id": "tt-7300", "usable": "yes"}), encoding="utf-8")
+        self.assertIsNone(study._cached("tt-7300"))
+

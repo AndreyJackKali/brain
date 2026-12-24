@@ -17,6 +17,7 @@ folder root, state/media/<root>/ (`remake`), one folder per video.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shutil
@@ -80,7 +81,8 @@ def checked_fetch(got: Any, video_id: str) -> Json:
     if not isinstance(got, dict) or not isinstance(got.get("fetch_id"), str) or not _FETCH_ID.fullmatch(got["fetch_id"]):
         raise bad("no fetch id")
     files, shots, source, excerpt = got.get("files"), got.get("shots"), got.get("source"), got.get("excerpt")
-    if not isinstance(files, list) or not all(isinstance(f, str) and _NAME.fullmatch(f) for f in files) or "source.mp4" not in files:
+    if not isinstance(files, list) or not all(isinstance(f, str) and _NAME.fullmatch(f) for f in files) \
+            or len(set(files)) != len(files) or "source.mp4" not in files:
         raise bad("its files")
     if not isinstance(shots, list) or not 1 <= len(shots) <= MAX_SHOTS:
         raise bad("its shots")
@@ -106,7 +108,7 @@ def source_fields(got: Json, url: str) -> Json:
         out[key] = clean_text(source.get(key), cap) or None
     for key in ("seconds", "views", "age_limit", "width", "height"):
         value = source.get(key)
-        out[key] = value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+        out[key] = value if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) else None
     out["live"] = source.get("live") is True
     return out
 
@@ -124,7 +126,7 @@ def pull(ingest: Any, got: Json, folder: Path) -> dict[str, bytes]:
     for name in got["files"]:
         limit = MAX_SOURCE_BYTES if name == "source.mp4" else MAX_AUDIO_BYTES if name == "audio.m4a" else MAX_FRAME_BYTES
         data = ingest.file(got["fetch_id"], name, limit)
-        if not data or len(data) > limit or not magic(name, data):
+        if not isinstance(data, (bytes, bytearray)) or not data or len(data) > limit or not magic(name, bytes(data)):
             raise Problem("fetch", f"the ingest service's {name} is not the file it says")
         (folder / name).write_bytes(data)
         if name.endswith(".jpg"):
