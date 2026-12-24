@@ -5,11 +5,13 @@ other loops read, and the command line."""
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import subprocess
 import sys
 from pathlib import Path
+from unittest import mock
 
 from .support import DAY, HOUR, T0, Scratch, fixture, hit, story
 from teeny_hands import hand
@@ -81,6 +83,29 @@ class SourcesTest(Scratch):
         self.assertEqual(len(self.hn.requests("GET", "/lobsters/hottest.json")), 1)
         self.assertEqual(len(self.hn.requests("GET", "/arxiv/api/query")), 1)
 
+    def test_an_answer_of_the_wrong_shape_is_a_failure_and_is_never_cached(self):
+        page = '<html xmlns="http://www.w3.org/1999/xhtml"><body>down</body></html>'
+        reads = {"lobsters": sources.lobsters, "github": sources.github, "arxiv": sources.arxiv}
+        for bad in ({"arxiv": "<feed"}, {"arxiv": page}, {"lobsters": {"error": "maintenance"}},
+                    {"github": {"message": "later"}}, {"github": {"items": None}}):
+            with self.subTest(bad=bad):
+                read = reads[next(iter(bad))]
+                self.sources(**bad)
+                with self.assertRaises(hand.HandError):
+                    read(2)
+                # The service is back: the next read asks it again.
+                self.sources()
+                self.assertEqual(len(read(2)), 2)
+                conn = hand.open_db(sources.CACHE.schema)
+                conn.execute("DELETE FROM listen_cache")
+                conn.close()
+
+    def test_a_broken_http_answer_is_a_failed_read(self):
+        for error in (http.client.BadStatusLine("x"), http.client.IncompleteRead(b"<fe")):
+            with self.subTest(error=error), mock.patch.object(sources._OPENER, "open", side_effect=error):
+                with self.assertRaisesRegex(hand.HandError, f"could not reach arXiv .{type(error).__name__}"):
+                    sources.arxiv(2)
+
 
 class ScanTest(Scratch):
     def setUp(self) -> None:
@@ -151,6 +176,23 @@ class ScanTest(Scratch):
         self.assertEqual(set(got["unavailable"]), {"arxiv"})
         self.assertEqual(got["heard"]["arxiv"], [])
         self.assertEqual(len(got["heard"]["lobsters"]), 2)
+
+    def test_a_source_that_breaks_unexpectedly_does_not_lose_the_rest(self):
+        # Half an emoji (a title cut upstream) cannot be stored as UTF-8.
+        torn = fixture("lobsters_hottest.json")
+        torn[0]["title"] = "cut short \ud83d"
+        self.sources(lobsters=torn)
+        self.algolia({"AI agents": [hit(81, "agents that ship")]})
+        got = scan.scan()
+        self.assertEqual(got["unavailable"], {"lobsters": "could not be read (UnicodeEncodeError)"})
+        self.assertEqual([i["title"] for i in got["heard"]["hn"]], ["agents that ship"])
+        self.assertEqual((len(got["heard"]["github"]), len(got["heard"]["arxiv"])), (2, 2))
+
+    def test_an_author_the_screen_holds_is_never_shown_or_kept(self):
+        self.algolia({"teenydroid": [hit(70, "teenydroid", author="retards")]})
+        got = scan.scan(follow=False)
+        self.assertEqual((got["about_me"], got["dropped_by_screen"]), ([], 1))
+        self.assertEqual(ledger.digest(2, 5)["about_me"], [])
 
     def test_a_title_the_screen_holds_is_dropped_and_counted(self):
         self.algolia({"AI agents": [hit(80, "agents are for retards"), hit(81, "agents that ship")]})

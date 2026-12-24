@@ -9,7 +9,7 @@ twice a day).
    repositories people are starring this week, the newest agent papers.
 
 A source that is down is listed under `unavailable` and the rest go on.
-Every title (and summary) goes through the guard's own lexical screen, the
+Every title, summary and author goes through the guard's own lexical screen, the
 inbound direction (teeny_hands.guard.screen): a match is dropped and
 counted, never shown. No model reads it here; the turn that does is the
 tool-less mind, which takes it as data (docs/architecture.md, "One mind").
@@ -53,7 +53,7 @@ def _screened(item: Mapping[str, Any]) -> bool:
     """True when the guard's lexical screen passes every word shown."""
     from ..guard.screen import INBOUND, screen_text
 
-    return all(screen_text(str(item.get(k) or ""), INBOUND) is None for k in ("title", "summary"))
+    return all(screen_text(str(item.get(k) or ""), INBOUND) is None for k in ("title", "summary", "by"))
 
 
 def _topics(given: Sequence[str] | None) -> tuple[str, ...]:
@@ -126,7 +126,10 @@ def scan(days: int = 2, topics: Sequence[str] | None = None, max_items: int = 10
             return fetch()
         except hand.HandError as exc:
             unavailable[name] = str(exc)[:200]
-            return []
+        except Exception as exc:  # noqa: BLE001 - one broken source never loses the others
+            # Its type only: an unexpected error's words may name a URL.
+            unavailable[name] = f"could not be read ({type(exc).__name__})"
+        return []
 
     mine: list[Json] = []
     for name in ABOUT_ME:

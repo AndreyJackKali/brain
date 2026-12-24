@@ -30,6 +30,7 @@ query, and no redirect is followed.
 from __future__ import annotations
 
 import datetime as dt
+import http.client
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -115,7 +116,7 @@ def _text(name: str, base: str, path: str, query: list[tuple[str, str]]) -> str:
     except urllib.error.HTTPError as exc:
         exc.close()
         raise hand.HandError(f"{name} answered {exc.code}") from None
-    except (urllib.error.URLError, OSError, ValueError) as exc:
+    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as exc:
         raise hand.HandError(f"could not reach {name} ({type(getattr(exc, 'reason', exc)).__name__})") from None
     if len(body) > MAX_BYTES:
         raise hand.HandError(f"{name} sent more than {MAX_BYTES} bytes")
@@ -155,9 +156,15 @@ def lobsters(max_results: int) -> list[Json]:
     """Lobsters' hottest stories, in its own order."""
     base = _base(LOBSTERS_BASE)
     api = RestApi("Lobsters", base, None, AGENT)
-    got = CACHE.cached("lobsters", ("hottest",), lambda: api.call("GET", "/hottest.json", auth=False))
+
+    def fetch() -> list[Any]:
+        got = api.call("GET", "/hottest.json", auth=False)
+        if not isinstance(got, list):  # raised in here, so it is never cached
+            raise hand.HandError("Lobsters answered with no list of stories")
+        return got
+
     out = []
-    for s in got if isinstance(got, list) else []:
+    for s in CACHE.cached("lobsters", ("hottest",), fetch):
         if not isinstance(s, Mapping) or not s.get("short_id") or not s.get("title"):
             continue
         link = s.get("comments_url") or s.get("short_id_url")
@@ -181,12 +188,16 @@ def github(max_results: int, topic: str = GITHUB_TOPIC, days: int = GITHUB_DAYS)
     query = [("q", f"topic:{topic} created:>{since}"), ("sort", "stars"), ("order", "desc"),
              ("per_page", str(max_results))]
     api = RestApi("GitHub search", _base(GITHUB_BASE), None, AGENT)
-    got = CACHE.cached("github", (topic, since, max_results),
-                       lambda: api.call("GET", "/search/repositories", query, auth=False,
-                                        headers={"accept": "application/vnd.github+json"}))
-    items = got.get("items") if isinstance(got, Mapping) and isinstance(got.get("items"), list) else []
+
+    def fetch() -> Mapping[str, Any]:
+        got = api.call("GET", "/search/repositories", query, auth=False,
+                       headers={"accept": "application/vnd.github+json"})
+        if not isinstance(got, Mapping) or not isinstance(got.get("items"), list):
+            raise hand.HandError("GitHub search answered with no list of repositories")
+        return got
+
     out = []
-    for r in items[:max_results]:
+    for r in CACHE.cached("github", (topic, since, max_results), fetch)["items"][:max_results]:
         if not isinstance(r, Mapping) or not r.get("full_name"):
             continue
         name = str(r["full_name"])
@@ -202,18 +213,30 @@ def github(max_results: int, topic: str = GITHUB_TOPIC, days: int = GITHUB_DAYS)
 # --- arXiv ------------------------------------------------------------------------------------
 
 
+def _atom(feed: str) -> ET.Element:
+    """The feed's root; an error page is not a feed with no papers."""
+    try:
+        root = ET.fromstring(feed)
+    except ET.ParseError:
+        root = None
+    if root is None or root.tag != f"{_ATOM}feed":
+        raise hand.HandError("arXiv sent something unreadable")
+    return root
+
+
 def arxiv(max_results: int, query: str = ARXIV_QUERY) -> list[Json]:
     """The newest papers on `query`, newest first."""
     params = [("search_query", query), ("sortBy", "submittedDate"), ("sortOrder", "descending"),
               ("max_results", str(max_results))]
     base = _base(ARXIV_BASE)
-    feed = CACHE.cached("arxiv", (query, max_results), lambda: _text("arXiv", base, "/api/query", params))
-    try:
-        root = ET.fromstring(feed)
-    except ET.ParseError:
-        raise hand.HandError("arXiv sent something unreadable") from None
+
+    def fetch() -> str:
+        feed = _text("arXiv", base, "/api/query", params)
+        _atom(feed)  # an unreadable feed is raised here, never cached
+        return feed
+
     out = []
-    for entry in root.findall(f"{_ATOM}entry")[:max_results]:
+    for entry in _atom(CACHE.cached("arxiv", (query, max_results), fetch)).findall(f"{_ATOM}entry")[:max_results]:
         abs_url = (entry.findtext(f"{_ATOM}id") or "").strip()
         title = entry.findtext(f"{_ATOM}title") or ""
         if not abs_url or not title.strip():
