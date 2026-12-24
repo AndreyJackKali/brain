@@ -3,6 +3,7 @@ sources without keys skipped, and the report and get read only rows."""
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import subprocess
@@ -10,9 +11,11 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from x.support import SECRETS, FakeX
 from teeny_hands import hand
+from teeny_hands.gh.client import GitHubApi
 from teeny_hands.stats import collect
 
 T0 = 1_789_369_200.0  # 2026-09-14T07:00:00Z
@@ -115,6 +118,47 @@ class StatsTest(unittest.TestCase):
         self.assertIn("moltbook", out["failed"])
         # The ledger's numbers do not need the profile read.
         self.assertEqual(set(out["written"]), {"x", "moltbook_ledger", "github"})
+
+    def test_a_source_that_breaks_outside_its_client_does_not_stop_the_others(self):
+        # An answer cut short is http.client's IncompleteRead, not a HandError:
+        # it ended the snapshot before any source's row was written.
+        with mock.patch.object(GitHubApi, "call", side_effect=http.client.IncompleteRead(b"{", 499)):
+            out = collect.snapshot()
+        self.assertEqual(out["failed"], {"github": "could not be read (IncompleteRead)"})
+        self.assertEqual(set(out["written"]), {"x", "moltbook", "moltbook_ledger"})
+        self.assertIn(("2026-09-14", "x", "followers", 120.0), self.rows())
+
+    def test_reddit_karma_never_read_is_left_out_not_zero(self):
+        from teeny_hands.reddit import rules
+
+        conn = rules.db()
+        self.addCleanup(conn.close)
+        conn.execute("INSERT INTO reddit_account (handle, karma_post, karma_comment, age_days, checked_at)"
+                     " VALUES ('teenydroid', NULL, 61, 9, ?)", (T0,))
+        self.assertEqual(collect.reddit_metrics(), {"karma_comment": 61.0})
+        conn.execute("UPDATE reddit_account SET karma_post = 0")  # a real 0 still counts
+        self.assertEqual(collect.reddit_metrics(), {"karma": 61.0, "karma_post": 0.0, "karma_comment": 61.0})
+        conn.execute("UPDATE reddit_account SET karma_post = NULL, karma_comment = NULL")
+        self.assertIsNone(collect.reddit_metrics())
+
+    def test_a_repository_list_github_did_not_send_is_a_failure_not_zero_stars(self):
+        self.fake.route("GET", "/users/tiny-terminal/repos", {})
+        out = collect.snapshot()
+        self.assertEqual(out["failed"], {"github": "GitHub did not list the repositories"})
+        self.assertNotIn("github", {row[1] for row in self.rows()})
+
+    def test_no_repositories_is_zero_stars(self):
+        self.fake.route("GET", "/users/tiny-terminal/repos", [])
+        self.assertEqual(collect.snapshot()["written"]["github"]["stars"], 0.0)
+
+    def test_a_reported_change_has_no_float_noise(self):
+        conn = collect.db()
+        self.addCleanup(conn.close)
+        for date, value in (("2026-09-07", 80.1), ("2026-09-14", 81.8)):
+            conn.execute("INSERT INTO stats (date, source, metric, value, at)"
+                         " VALUES (?, 'moltbook_ledger', 'own_thread_answered_pct', ?, 0)", (date, value))
+        [row] = collect.report(7)["metrics"]
+        self.assertEqual((row["was"], row["value"], row["delta"]), (80.1, 81.8, 1.7))
 
     def test_report_and_get(self):
         collect.snapshot()

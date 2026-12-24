@@ -160,6 +160,20 @@ class BoardTest(unittest.TestCase):
         self.assertEqual([(w["id"], w["kind"], w["result"]) for w in out["best"]], [("p1", "post", 42), ("c1", "comment", 1)])
         self.assertEqual([g["format"] for g in out["formats"]], ["confession", "(comment)"])
 
+    def test_a_moltbook_checkpoint_without_a_score_does_not_hide_the_last_one_with(self):
+        conn = moltbook_rules.db()
+        self.addCleanup(conn.close)
+        for post_id in ("p1", "p2"):
+            conn.execute("INSERT INTO moltbook_posts (post_id, at, submolt, title, status)"
+                         " VALUES (?, ?, 'general', 't', 'verified')", (post_id, T0 - 4 * DAY))
+        for target, checkpoint, score in (("p1", 24, 12), ("p1", 72, None), ("p2", 24, None)):
+            conn.execute("INSERT INTO moltbook_post_metrics (kind, target_id, checkpoint, at, score, comment_count)"
+                         " VALUES ('post', ?, ?, ?, ?, 3)", (target, checkpoint, T0, score))
+        out = board.board()["moltbook"]
+        # p2 was never scored: unmeasured, not a result of 3.
+        self.assertEqual([(w["id"], w["checkpoint"], w["result"]) for w in out["best"]], [("p1", 24, 15)])
+        self.assertEqual((out["measured"], out["avg"]), (1, 15))
+
     def test_an_old_ledger_without_tag_columns_still_reads(self):
         conn = hand.db()
         conn.executescript(

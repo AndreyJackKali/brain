@@ -130,10 +130,14 @@ def reddit_metrics() -> dict[str, float] | None:
                            ).fetchone()
     finally:
         conn.close()
-    if row is None or (row["karma_post"] is None and row["karma_comment"] is None):
+    out = _pick(dict(row) if row is not None else {}, {"karma_post": "karma_post", "karma_comment": "karma_comment"})
+    if not out:
         return None
-    post, comment = float(row["karma_post"] or 0), float(row["karma_comment"] or 0)
-    return {"karma": post + comment, "karma_post": post, "karma_comment": comment}
+    # A half the profile read did not bring back is unknown, not 0, and so is
+    # the total without it.
+    if len(out) == 2:
+        out["karma"] = out["karma_post"] + out["karma_comment"]
+    return out
 
 
 def github_metrics() -> dict[str, float]:
@@ -148,7 +152,8 @@ def github_metrics() -> dict[str, float]:
     stars = 0
     for page in range(1, 11):
         repos = gh.call("GET", f"/users/{urllib.parse.quote(login, safe='')}/repos", [("type", "owner"), ("per_page", "100"), ("page", str(page))])
-        repos = repos if isinstance(repos, list) else []
+        if not isinstance(repos, list):
+            raise hand.HandError("GitHub did not list the repositories")
         stars += sum(int(r.get("stargazers_count") or 0) for r in repos if isinstance(r, Mapping) and not r.get("fork"))
         if len(repos) < 100:
             break
@@ -180,6 +185,11 @@ def snapshot() -> Json:
             metrics = read()
         except hand.HandError as exc:
             failed[source] = str(exc)
+            continue
+        except Exception as exc:  # noqa: BLE001 - one source never costs the others their day
+            # The class only (an answer cut short is http.client's
+            # IncompleteRead, which no client wraps): its text can name the URL.
+            failed[source] = f"could not be read ({type(exc).__name__})"
             continue
         if metrics is None:
             skipped[source] = "nothing read yet"
@@ -218,6 +228,12 @@ def _value(value: float) -> int | float:
     return int(value) if float(value).is_integer() else value
 
 
+def _delta(value: float, before: float) -> int | float:
+    """The change, without the float noise of a subtraction (81.8 - 80.1 is
+    1.7000000000000028): a post may quote it."""
+    return _value(round(value - before, 6))
+
+
 def report(days: int) -> Json:
     conn = db()
     try:
@@ -230,7 +246,7 @@ def report(days: int) -> Json:
             ).fetchone()
             item: Json = {"source": row["source"], "metric": row["metric"], "value": _value(row["value"]), "date": row["date"]}
             if before is not None:
-                item.update({"was": _value(before["value"]), "since": before["date"], "delta": _value(row["value"] - before["value"])})
+                item.update({"was": _value(before["value"]), "since": before["date"], "delta": _delta(row["value"], before["value"])})
             metrics.append(item)
         recorded = conn.execute("SELECT count(DISTINCT date) AS n, min(date) AS first FROM stats").fetchone()
     finally:
