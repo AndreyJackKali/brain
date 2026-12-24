@@ -10,11 +10,12 @@ whole push and names the file and the rule, never the secret itself.
 from __future__ import annotations
 
 import fnmatch
+import os
 import re
 from dataclasses import dataclass
 
 # Paths that never leave the box, matched against every component and the
-# whole path.
+# whole path (case-insensitively).
 _PATH_RULES: tuple[tuple[str, str], ...] = (
     (".env*", "an env file"),
     ("*.pem", "a PEM key"),
@@ -26,16 +27,22 @@ _DIR_RULES: tuple[tuple[str, str], ...] = (
     ("state", "the state folder"),
     (".ssh", "an SSH folder"),
 )
+_TEENY_SECRET_FILES: frozenset[str] = frozenset({
+    "teeny.env",
+    "keychain.env",
+    "core.token",
+    "openhuman.key",
+})
 
 _CONTENT_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"\bghp_[A-Za-z0-9]{20,}"), "a GitHub token (ghp_)"),
-    (re.compile(r"\bgh[osur]_[A-Za-z0-9]{20,}"), "a GitHub token"),
-    (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}"), "a GitHub token (github_pat_)"),
-    (re.compile(r"\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}"), "an API key (sk-)"),
-    (re.compile(r"\bxox[abposr]-[A-Za-z0-9-]{10,}"), "a Slack token (xox)"),
-    (re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"), "an AWS access key (AKIA)"),
-    (re.compile(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----"), "a private key"),
-    (re.compile(r"\bam_[A-Za-z0-9]{24,}"), "an AgentMail key"),
+    (re.compile(r"(?<![A-Za-z0-9])ghp_[A-Za-z0-9]{20,}"), "a GitHub token (ghp_)"),
+    (re.compile(r"(?<![A-Za-z0-9])gh[osur]_[A-Za-z0-9]{20,}"), "a GitHub token"),
+    (re.compile(r"(?<![A-Za-z0-9])github_pat_[A-Za-z0-9_]{20,}"), "a GitHub token (github_pat_)"),
+    (re.compile(r"(?<![A-Za-z0-9])sk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}"), "an API key (sk-)"),
+    (re.compile(r"(?<![A-Za-z0-9])xox[abposr]-[A-Za-z0-9-]{10,}"), "a Slack token (xox)"),
+    (re.compile(r"(?<![A-Za-z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])"), "an AWS access key (AKIA)"),
+    (re.compile(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----", re.IGNORECASE), "a private key"),
+    (re.compile(r"(?<![A-Za-z0-9])am_[A-Za-z0-9]{24,}"), "an AgentMail key"),
 )
 
 
@@ -48,46 +55,61 @@ class Finding:
         return {"path": self.path, "rule": self.rule}
 
 
-def path_finding(path: str) -> Finding | None:
+def _as_path_str(path: str | os.PathLike[str]) -> str:
+    return os.fspath(path)
+
+
+def path_finding(path: str | os.PathLike[str]) -> Finding | None:
     """Why a path may not be published, or None."""
-    parts = [p for p in path.replace("\\", "/").split("/") if p]
-    for part in parts[:-1]:
+    raw = _as_path_str(path)
+    parts = [p for p in raw.replace("\\", "/").split("/") if p]
+    for part in parts:
+        part_lower = part.lower()
         for name, rule in _DIR_RULES:
-            if part == name:
-                return Finding(path, rule)
+            if part_lower == name:
+                return Finding(raw, rule)
     if parts:
-        leaf = parts[-1]
+        leaf_lower = parts[-1].lower()
         for pattern, rule in _PATH_RULES:
             # .pub halves of SSH keys are public.
-            if fnmatch.fnmatch(leaf, pattern) and not (pattern == "id_*" and leaf.endswith(".pub")):
-                return Finding(path, rule)
-        if leaf in ("teeny.env", "core.token", "openhuman.key"):
-            return Finding(path, "a Teeny secret file")
+            if fnmatch.fnmatchcase(leaf_lower, pattern) and not (pattern == "id_*" and leaf_lower.endswith(".pub")):
+                return Finding(raw, rule)
+        if leaf_lower in _TEENY_SECRET_FILES:
+            return Finding(raw, "a Teeny secret file")
     return None
 
 
-def content_finding(path: str, text: str) -> Finding | None:
+def content_finding(path: str | os.PathLike[str], text: str | bytes | bytearray | None) -> Finding | None:
     """Why a file's (or a patch's) text may not be published, or None."""
+    raw = _as_path_str(path)
+    if text is None:
+        return None
+    if isinstance(text, (bytes, bytearray)):
+        text = text.decode("utf-8", errors="replace")
+    elif not isinstance(text, str):
+        return None
     for pattern, rule in _CONTENT_RULES:
         if pattern.search(text):
-            return Finding(path, rule)
+            return Finding(raw, rule)
     return None
 
 
-def scan(paths: list[str], contents: dict[str, str]) -> list[Finding]:
+def scan(paths: list[str], contents: dict[str, str | bytes | bytearray]) -> list[Finding]:
     """Every path finding, then every content finding, one per path."""
     findings: list[Finding] = []
     seen: set[str] = set()
     for path in paths:
-        found = path_finding(path)
-        if found is not None and path not in seen:
+        raw = _as_path_str(path)
+        found = path_finding(raw)
+        if found is not None and raw not in seen:
             findings.append(found)
-            seen.add(path)
+            seen.add(raw)
     for path, text in contents.items():
-        if path in seen:
+        raw = _as_path_str(path)
+        if raw in seen:
             continue
-        found = content_finding(path, text)
+        found = path_finding(raw) or content_finding(raw, text)
         if found is not None:
             findings.append(found)
-            seen.add(path)
+            seen.add(raw)
     return findings
