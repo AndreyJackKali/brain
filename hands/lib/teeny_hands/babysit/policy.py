@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import fnmatch
 import importlib.util
+import posixpath
 import re
 from pathlib import Path
 from typing import Any
@@ -81,38 +82,44 @@ def maintainers() -> tuple[str, ...]:
 
 def repos() -> tuple[str, ...]:
     """The watched repositories, each GITHUB_USER's own: the babysitter
-    never merges anywhere Teeny does not own."""
+    never merges anywhere Teeny does not own. One named twice (GitHub ignores
+    case) is watched once, as first spelled."""
     raw = hand.setting("BABYSIT_REPOS")
     values = DEFAULT_REPOS if raw is None else tuple(v.strip() for v in raw.split(",") if v.strip())
-    out = []
+    out: dict[str, str] = {}
     for value in values:
         owner, name = split_repo(value)
         if owner.lower() == user().lower():
-            out.append(f"{owner}/{name}")
-    return tuple(out)
+            out.setdefault(f"{owner}/{name}".lower(), f"{owner}/{name}")
+    return tuple(out.values())
 
 
 def watched(repo: str) -> tuple[str, str, str]:
-    """OWNER/REPO checked against the watched list; Refused otherwise."""
+    """OWNER/REPO checked against the watched list; Refused otherwise. The
+    answer is spelled as the list spells it, not as the caller did: the
+    ledger's rows are keyed by it, and SQLite compares case."""
     owner, name = split_repo(repo)
     full = f"{owner}/{name}"
-    if full.lower() not in (r.lower() for r in repos()):
+    listed = next((r for r in repos() if r.lower() == full.lower()), None)
+    if listed is None:
         raise hand.Refused(f"the babysitter watches {', '.join(repos()) or 'nothing'}, not {full}", rule="not_watched")
-    return owner, name, full
+    owner, name = split_repo(listed)
+    return owner, name, listed
 
 
 def tier(login: str | None, permission: Any = None) -> str:
     """Where `login` stands. `permission` is a callable login -> GitHub role,
-    asked only for a login no setting names."""
+    asked only for a login no setting names. Teeny's own account and a [bot]
+    are never a person, so no setting that names one makes its approval count."""
     if not login:
         return STRANGER
     low = login.lower()
-    if low in operators():
-        return OPERATOR
     if low == user().lower():
         return TEENY
     if low.endswith("[bot]"):
         return STRANGER
+    if low in operators():
+        return OPERATOR
     if low in maintainers():
         return MAINTAINER
     if permission is not None and permission(login) in WRITE_ROLES:
@@ -184,7 +191,8 @@ JAILED_PATHS = ("brain/**", "docs/**", "home/**")
 
 
 def outside_the_jail(path: str) -> bool:
-    return not any(_match(path, pattern) for pattern in JAILED_PATHS)
+    """Fails closed: a path not in its plain form (`brain/../bin/x`) is outside."""
+    return path != _plain(path) or not any(_match(path, pattern) for pattern in JAILED_PATHS)
 
 
 def deploy_all_on() -> bool:
@@ -205,10 +213,16 @@ def self_merge_all_on() -> bool:
     return self_merge_on() and hand.flag("BABYSIT_SELF_MERGE_ALL", False)
 
 
+#: What turns the babysitter's agent off. hand.flag reads any word it does not
+#: know as off, which here would drop a check: a typo merged self-changes unread.
+_OFF = ("0", "false", "no", "off")
+
+
 def sitter_on() -> bool:
     """The babysitter's agent reads every self-change and says merge, fix or
-    close (sitter.py). On while BABYSIT_SELF_MERGE_ALL is; 0 turns it off."""
-    return self_merge_all_on() and hand.flag("BABYSIT_SITTER", True)
+    close (sitter.py). On while BABYSIT_SELF_MERGE_ALL is; only an explicit 0
+    (or false, no, off) turns it off."""
+    return self_merge_all_on() and (hand.setting("BABYSIT_SITTER") or "1").strip().lower() not in _OFF
 
 
 #: What Python would import as a module.
@@ -221,7 +235,7 @@ def module_shadow(path: str) -> bool:
     so `json.py` there is every hand's json, the guard's too), a compiled
     module under hands/ (Python takes it before the .py it stands beside), or
     a module at the top of the checkout (bin/'s inline Python runs there)."""
-    parts = path.split("/")
+    parts = _plain(path).split("/")
     if parts[:2] == ["hands", "lib"] and parts[2:3] != ["teeny_hands"]:
         return True
     leaf = parts[-1]
@@ -240,8 +254,10 @@ def is_teeny_branch(ref: Any) -> bool:
 #: mind's `teeny pr` frozen route, build/mindclone.py; bin/evolve's frozen
 #: route): teeny/frozen-<slug>. The babysitter never merges one, whoever
 #: approved it, and its agent never works one: CI's `frozen` job stays red on
-#: it on purpose, and a person lands it from a branch of their own.
-FROZEN_BRANCH = re.compile(r"teeny/frozen-[a-z0-9._/-]{0,99}")
+#: it on purpose, and a person lands it from a branch of their own. Anything
+#: after the prefix counts: this one refuses, so a name it did not expect (a
+#: capital, a long slug) must not slip past it.
+FROZEN_BRANCH = re.compile(r"teeny/frozen-.*", re.DOTALL)
 
 
 def is_frozen_branch(ref: Any) -> bool:
@@ -260,17 +276,26 @@ SENSITIVE = (
     ("**/Cargo.lock", "dependencies"),
     ("**/package.json", "dependencies"),
     ("**/package-lock.json", "dependencies"),
+    ("**/npm-shrinkwrap.json", "dependencies"),  # npm reads it before package-lock.json
     ("**/pnpm-lock.yaml", "dependencies"),
     ("**/yarn.lock", "dependencies"),
-    ("**/requirements*.txt", "dependencies"),
+    ("**/*requirements*.txt", "dependencies"),
     ("**/pyproject.toml", "dependencies"),
     ("**/Dockerfile", "the image"),
-    (".dockerignore", "the image"),
+    ("**/Dockerfile.*", "the image"),
+    ("**/*.Dockerfile", "the image"),
+    ("**/*.dockerignore", "the image"),
 )
 
 #: On tiny-terminal/brain, everything Teeny reads into a prompt. A stranger
 #: does not write Teeny's prompts.
 PROMPT_SURFACE = ("brain/**", "evals/**", "DIRECTIVE.md")
+
+
+def _plain(path: str) -> str:
+    """`path` with `.`, `..` and doubled slashes resolved, as the frozen check
+    reads it (bin/lib/frozen.py, normalise)."""
+    return posixpath.normpath(path).lstrip("/")
 
 
 def _match(path: str, pattern: str) -> bool:
@@ -285,6 +310,7 @@ def _match(path: str, pattern: str) -> bool:
 
 
 def sensitive(path: str) -> str | None:
+    path = _plain(path)
     for pattern, what in SENSITIVE:
         if _match(path, pattern):
             return what
@@ -292,14 +318,21 @@ def sensitive(path: str) -> str | None:
 
 
 def prompt_surface(path: str) -> bool:
+    path = _plain(path)
     return any(_match(path, pattern) for pattern in PROMPT_SURFACE)
+
+
+#: A test the site keeps beside its code: web/src/lib/api.test.ts.
+_JS_TEST = re.compile(r".+\.(?:test|spec)\.[cm]?[jt]sx?")
 
 
 def is_test_removal(path: str, status: str | None) -> bool:
     if status != "removed":
         return False
+    path = _plain(path)
     leaf = path.rsplit("/", 1)[-1]
-    return "/tests/" in f"/{path}" or "/test/" in f"/{path}" or leaf.startswith("test_") or leaf.endswith("_test.sh")
+    return ("/tests/" in f"/{path}" or "/test/" in f"/{path}" or leaf.startswith("test_")
+            or leaf.endswith("_test.sh") or _JS_TEST.fullmatch(leaf) is not None)
 
 
 # --- the frozen list (tiny-terminal/brain) -----------------------------------------------------
@@ -313,41 +346,48 @@ def _frozen_module():
     if spec is None or spec.loader is None:
         raise hand.HandError("bin/lib/frozen.py is missing, so frozen paths cannot be checked")
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    try:
+        spec.loader.exec_module(module)
+    except Exception as exc:  # noqa: BLE001 - a missing file has a spec too, and fails only here
+        raise hand.HandError("bin/lib/frozen.py could not be loaded, so frozen paths cannot be checked: "
+                             f"{type(exc).__name__}") from None
     return module
 
 
 def frozen_checker(list_text: str | None):
     """A function path -> the frozen pattern it hits, or None. `list_text`
     is evals/frozen.txt as of the base (read from GitHub); without it, this
-    checkout's copy. Neither readable: every path counts as frozen, so the
-    check fails closed."""
+    checkout's copy. Neither readable, or a list with no pattern in it:
+    every path counts as frozen, so the check fails closed."""
     module = _frozen_module()
     if list_text is None:
         local = CHECKOUT / "evals" / "frozen.txt"
         try:
             list_text = local.read_text()
-        except OSError:
+        except (OSError, UnicodeDecodeError):
             return lambda path: "evals/frozen.txt (unreadable)"
     patterns = module.parse_patterns(list_text)
+    if not patterns:
+        return lambda path: "evals/frozen.txt (empty)"
     return lambda path: module.frozen_pattern(path, patterns)
 
 
 # --- tiny-terminal/diary ------------------------------------------------------------------------
 
 #: The diary's layout (its README, "What's here"). Code writes every data
-#: file; a pull request only ever touches the reader-facing ones.
+#: file; a pull request only ever touches the reader-facing ones. [0-9], since
+#: \d is any script's digits and code writes only these.
 DIARY_LAYOUT = (
-    re.compile(r"receipts/\d{4}/\d{2}/\d{4}-\d{2}-\d{2}\.jsonl"),
+    re.compile(r"receipts/[0-9]{4}/[0-9]{2}/[0-9]{4}-[0-9]{2}-[0-9]{2}\.jsonl"),
     re.compile(r"head\.json"),
-    re.compile(r"stats/(?:\d{4}-\d{2}-\d{2}|latest)\.json"),
-    re.compile(r"world/(?:\d{4}-\d{2}-\d{2}|latest)\.json"),
+    re.compile(r"stats/(?:[0-9]{4}-[0-9]{2}-[0-9]{2}|latest)\.json"),
+    re.compile(r"world/(?:[0-9]{4}-[0-9]{2}-[0-9]{2}|latest)\.json"),
     re.compile(r"wallet\.json"),
-    re.compile(r"accounts/\d{4}-W\d{2}\.json"),
-    re.compile(r"days/\d{4}-\d{2}-\d{2}\.md"),
+    re.compile(r"accounts/[0-9]{4}-W[0-9]{2}\.json"),
+    re.compile(r"days/[0-9]{4}-[0-9]{2}-[0-9]{2}\.md"),
     re.compile(r"days/chain\.jsonl"),
     re.compile(r"memory/(?:MEMORY\.md|chain\.jsonl|head\.json)"),
-    re.compile(r"giveaways/(?:index|drop-\d+)\.json"),
+    re.compile(r"giveaways/(?:index|drop-[0-9]+)\.json"),
     re.compile(r"verify\.py"),
     re.compile(r"README\.md"),
     re.compile(r"\.gitignore"),
