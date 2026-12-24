@@ -77,6 +77,13 @@ class KeychainSafetyTest(unittest.TestCase):
         self.assertEqual(store.site("www.com"), "www.com")
         self.assertEqual(store.site("www.example.com"), "example.com")
         self.assertEqual(store.site_of("accounts.example.co.uk."), "example.co.uk")
+        self.assertEqual(store.site_of("sub.xn--e1afmkfd.xn--p1ai"), "xn--e1afmkfd.xn--p1ai")
+
+    def test_open_preserves_stored_www_prefix_without_double_stripping(self) -> None:
+        store.create("www.www.example.com", "teeny")
+        word = store._open("www.example.com", "teeny")[1]  # noqa: SLF001
+        self.assertEqual(store.secret_for("www.example.com"), word)
+        self.assertEqual(store.secret_for("login.www.example.com"), word)
 
     def test_db_tightens_existing_permissions_and_rejects_symlink(self) -> None:
         db_path = self.root / "state" / "keychain.db"

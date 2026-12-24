@@ -36,7 +36,10 @@ from .. import hand
 
 KEY_FILE = "keychain.env"
 KEY_NAME = "KEYCHAIN_KEY"
-_SITE = re.compile(r"^(?=.{3,253}\Z)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}\Z")
+_SITE = re.compile(
+    r"^(?=.{3,253}\Z)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+"
+    r"(?:[a-z]{2,63}|xn--[a-z0-9-]{1,58}[a-z0-9])\Z"
+)
 _HANDLE = re.compile(r"^[A-Za-z0-9._@+-]{1,100}\Z")
 _NONCE_LEN = 12
 _GCM_TAG_LEN = 16
@@ -214,7 +217,7 @@ def listing() -> Json:
 def _open(site_: str, handle_: str | None) -> tuple[str, str]:
     """The handle and the password of an account on a site (the only one, or
     the one named)."""
-    site_ = site(site_)
+    site_ = _normalize_host(site_, "--site")
     if handle_ is not None:
         handle_ = handle(handle_)
     conn = _db()
