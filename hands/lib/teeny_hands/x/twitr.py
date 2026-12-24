@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from decimal import Decimal, InvalidOperation
 from typing import Any, Callable, Mapping, Sequence
 
@@ -52,6 +53,8 @@ FREE = 1
 MAX_RESULTS = 100
 
 _TITLE_CHARS = 200
+_ASCII_DIGITS = re.compile(r"[0-9]+")
+_MAX_USD = Decimal("1000000")
 
 Core = Callable[..., Any]
 
@@ -67,13 +70,18 @@ class TwitrError(XError):
 
 
 def _usd_to_atomic(raw: str, what: str) -> int:
+    if not isinstance(raw, str):
+        raise hand.HandError(f"{what} is not a dollar amount")
     try:
         value = Decimal(raw.strip())
     except (InvalidOperation, ValueError):
         raise hand.HandError(f"{what} is not a dollar amount") from None
-    if not value.is_finite() or value <= 0:
+    if not value.is_finite() or value <= 0 or value > _MAX_USD:
         raise hand.HandError(f"{what} must be above zero")
-    return int(value * 1_000_000)
+    atomic = int(value * 1_000_000)
+    if atomic < 1:
+        raise hand.HandError(f"{what} must be at least $0.000001")
+    return atomic
 
 
 def _title(body: str) -> str | None:
@@ -111,14 +119,21 @@ def _first(raw: Mapping[str, Any], *names: str) -> Any:
     return None
 
 
-def _int(value: Any) -> int | None:
+def _ascii_int(value: Any) -> int | None:
     if isinstance(value, bool):
         return None
     if isinstance(value, int):
-        return value
-    if isinstance(value, str) and value.isdigit():
-        return int(value)
-    return None
+        return value if value >= 0 else None
+    if not isinstance(value, str) or not _ASCII_DIGITS.fullmatch(value):
+        return None
+    trimmed = value.lstrip("0") or "0"
+    if len(trimmed) > 30:
+        return None
+    return int(trimmed)
+
+
+def _int(value: Any) -> int | None:
+    return _ascii_int(value)
 
 
 def _id(value: Any) -> str | None:
@@ -133,6 +148,10 @@ def _author(raw: Mapping[str, Any]) -> Mapping[str, Any]:
         if isinstance(value, Mapping):
             return value
     return {}
+
+
+def _str_or_none(value: Any) -> str | None:
+    return value if isinstance(value, str) and value else None
 
 
 def to_post(raw: Any) -> Json | None:
@@ -150,9 +169,9 @@ def to_post(raw: Any) -> Json | None:
     post: Json = {"id": post_id, "text": text}
     for key, value in (
         ("authorId", _id(_first(raw, "authorId", "author_id", "userId")) or _id(_first(author, "id", "rest_id"))),
-        ("authorUsername", _first(raw, "authorUsername", "username", "screen_name") or _first(author, "userName", "username", "screen_name")),
+        ("authorUsername", _str_or_none(_first(raw, "authorUsername", "username", "screen_name")) or _str_or_none(_first(author, "userName", "username", "screen_name"))),
         ("conversationId", _id(_first(raw, "conversationId", "conversation_id"))),
-        ("createdAt", _first(raw, "createdAt", "created_at")),
+        ("createdAt", _str_or_none(_first(raw, "createdAt", "created_at"))),
         ("inReplyToUserId", _id(_first(raw, "inReplyToUserId", "in_reply_to_user_id", "inReplyToUserIdStr"))),
         ("inReplyToId", _id(_first(raw, "inReplyToId", "in_reply_to_status_id_str", "in_reply_to_status_id"))),
     ):
@@ -192,7 +211,7 @@ def to_user(raw: Any, handle: str) -> Json | None:
     user_id = _id(_first(raw, "id", "rest_id", "userId"))
     if not user_id:
         return None
-    user: Json = {"id": user_id, "username": _first(raw, "userName", "username", "screen_name") or handle}
+    user: Json = {"id": user_id, "username": _str_or_none(_first(raw, "userName", "username", "screen_name")) or handle}
     for key, names in (
         ("name", ("name",)),
         ("description", ("description", "bio")),
@@ -274,6 +293,8 @@ class TwitrApi:
         may pay, in USDC atomic units; above TWITR_MAX_PER_CALL_USD it is
         refused here, before anything leaves. `sign_in` answers a SIWX
         challenge instead (the free account endpoints) and pays nothing."""
+        if isinstance(price, bool) or not isinstance(price, int) or price < 1:
+            raise hand.HandError("twitr call price must be a positive atomic integer")
         if price > self._max_call:
             raise hand.Refused(
                 f"this call may cost ${price / 1e6:.4f}, over TWITR_MAX_PER_CALL_USD (${self._max_call / 1e6:.4f})",
@@ -304,17 +325,21 @@ class TwitrApi:
         except hand.HandError as exc:
             # Sent, and the outcome was lost: it may have paid and acted.
             raise TwitrError(f"twitr call in doubt ({exc})") from None
+        if not isinstance(answer, Mapping):
+            raise TwitrError("the core answered twitr with a non-object")
         if answer.get("dry_run"):
             raise TwitrError("DRY_RUN: twitr is not called while rehearsing", 402)
         status = answer.get("status")
         text = answer.get("body") if isinstance(answer.get("body"), str) else ""
-        if not isinstance(status, int):
+        if isinstance(status, bool) or not isinstance(status, int):
             raise TwitrError("the core answered twitr without a status")
         if status == 402:
             raise TwitrError(f"twitr still asks for payment{': ' + _title(text) if _title(text) else ''}", 402)
         if status >= 400:
             title = _title(text)
             raise TwitrError(f"twitr answered {status}: {title}" if title else f"twitr answered {status}", status)
+        if status < 200 or status >= 300:
+            raise TwitrError(f"twitr answered unexpected status {status}", status)
         if answer.get("truncated"):
             raise TwitrError("twitr's answer was too large to read; ask for fewer results", None)
         try:
@@ -338,7 +363,10 @@ class TwitrApi:
         return to_post(items[0]) if items else None
 
     def search_page(self, query: str, options: SearchOptions) -> Json:
-        wanted = min(max(options.max_results if options.max_results is not None else 10, 1), MAX_RESULTS)
+        raw_max = options.max_results
+        if raw_max is not None and (isinstance(raw_max, bool) or not isinstance(raw_max, int)):
+            raise hand.HandError("max_results must be an integer")
+        wanted = min(max(raw_max if raw_max is not None else 10, 1), MAX_RESULTS)
         body: Json = {"type": "search-tweets", "q": query, "resultsLimit": wanted, "queryType": "Latest"}
         if options.sort_order == "relevancy":
             body["queryType"] = "Top"
@@ -349,10 +377,13 @@ class TwitrApi:
         if options.since_id:
             body["advancedQuery"] = f"since_id:{options.since_id}"
         response = self.tool("x_search", body, max(FLOOR, wanted * PER_RECORD))
-        posts = [p for p in (to_post(i) for i in response.get("items") or []) if p]
-        if options.since_id and options.since_id.isdigit():
-            posts = [p for p in posts if p["id"].isdigit() and int(p["id"]) > int(options.since_id)]
-        newest = max((p["id"] for p in posts if p["id"].isdigit()), key=int, default=None)
+        raw_items = response.get("items") if isinstance(response.get("items"), list) else []
+        posts = [p for p in (to_post(i) for i in raw_items) if p]
+        since_num = _ascii_int(options.since_id)
+        if since_num is not None:
+            posts = [p for p in posts if (pid := _ascii_int(p["id"])) is not None and pid > since_num]
+        numeric_posts = [(pid, p["id"]) for p in posts if (pid := _ascii_int(p["id"])) is not None]
+        newest = max(numeric_posts, key=lambda pair: pair[0])[1] if numeric_posts else None
         return {"posts": posts, "nextToken": None, "newestId": newest}
 
     def search_posts(self, query: str, options: SearchOptions) -> list[Json]:
@@ -404,12 +435,16 @@ class TwitrApi:
     def connect(self, handle: str) -> Json:
         """Start linking `handle` to this wallet: a one-time link for the
         operator to open and sign in to X there. Teeny never sees a password."""
-        response = self.call("POST", "/api/x-accounts/start", {"username": handle.strip().lstrip("@")}, price=FREE, sign_in=True)
+        cleaned = handle.strip().lstrip("@") if isinstance(handle, str) else ""
+        if not cleaned:
+            raise hand.HandError("handle must be a non-empty X username")
+        response = self.call("POST", "/api/x-accounts/start", {"username": cleaned}, price=FREE, sign_in=True)
         return {k: response[k] for k in ("handle", "connect_url", "expires_in") if k in response}
 
     def accounts(self) -> Json:
         response = self.call("GET", "/api/x-accounts", price=FREE, sign_in=True)
-        return {"accounts": response.get("accounts") or []}
+        accts = response.get("accounts")
+        return {"accounts": accts if isinstance(accts, list) else []}
 
 
 # --- routing -----------------------------------------------------------------------------
