@@ -39,6 +39,17 @@ def _int(value: Any) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
+_METRIC_FIELDS = (
+    "like_count",
+    "reply_count",
+    "repost_count",
+    "retweet_count",
+    "quote_count",
+    "impression_count",
+    "bookmark_count",
+)
+
+
 def _metrics(post_id: str, raw: Mapping[str, Any]) -> Json:
     """X's public counters. X has called a repost both things; either spelling
     is read. Impressions are the author's to see, so on somebody else's post
@@ -116,8 +127,9 @@ def to_posts(data: Any, includes: Mapping[str, Any] | None) -> list[Json]:
             media.append(attached)
         if media:
             post["media"] = media
-        if isinstance(raw.get("public_metrics"), Mapping):
-            post["metrics"] = _metrics(post_id, raw["public_metrics"])
+        raw_metrics = raw.get("public_metrics")
+        if isinstance(raw_metrics, Mapping) and any(_int(raw_metrics.get(field)) is not None for field in _METRIC_FIELDS):
+            post["metrics"] = _metrics(post_id, raw_metrics)
         posts.append(post)
     return posts
 

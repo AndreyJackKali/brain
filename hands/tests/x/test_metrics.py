@@ -89,6 +89,26 @@ class MetricsTest(Scratch):
         self.assertEqual(metrics.refresh()["recorded"], [{"id": "1", "checkpoint": 1}])
         self.assertEqual(self.x.requests("GET", "/2/tweets")[-1].query["ids"], "1")
 
+    def test_empty_or_null_public_metrics_keep_the_checkpoint_due(self):
+        self.own("1")
+        self.own("2")
+        self.x_says(
+            {"id": "1", "text": "t", "public_metrics": {}},
+            {"id": "2", "text": "t", "public_metrics": {"like_count": None, "reply_count": None}},
+        )
+        self.at(T0 + 2 * HOUR)
+        out = metrics.refresh()
+        self.assertEqual(out["recorded"], [])
+        self.assertEqual(out["missing"], [])
+        self.assertEqual(out["left"], 2)
+        self.assertEqual(self.rows(), [])
+
+        self.x_says(counters("1", 4), counters("2", 7))
+        self.at(T0 + 3 * HOUR)
+        out2 = metrics.refresh()
+        self.assertEqual(sorted(r["id"] for r in out2["recorded"]), ["1", "2"])
+        self.assertEqual(len(self.rows()), 2)
+
     def test_an_answer_without_counters_never_hides_an_earlier_checkpoint(self):
         self.own("1")
         self.x_says(counters("1", 9))
