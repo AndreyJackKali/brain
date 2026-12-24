@@ -172,8 +172,12 @@ def _moltbook_body(held: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
         body = {"submolt": context["submolt"], "title": fields["title"], "type": context["type"], **tags}
         if "body" in fields:
             body["body"] = fields["body"]
-        if isinstance(context.get("url"), str) and context["url"]:
-            body["url"] = context["url"]
+        url = context.get("url")
+        if url is not None:
+            if not isinstance(url, str):
+                return None
+            if url:
+                body["url"] = url
         return "post", body
     if (
         kind == "comment"
@@ -183,8 +187,12 @@ def _moltbook_body(held: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
         and "body" in fields
     ):
         body = {"post_id": context["post_id"], "body": fields["body"], **tags}
-        if isinstance(context.get("parent_id"), str) and context["parent_id"]:
-            body["parent_id"] = context["parent_id"]
+        parent_id = context.get("parent_id")
+        if parent_id is not None:
+            if not isinstance(parent_id, str):
+                return None
+            if parent_id:
+                body["parent_id"] = parent_id
         return "comment", body
     return None
 
@@ -279,8 +287,11 @@ def _x_body(held: dict[str, Any]) -> dict[str, Any] | None:
         return None
     body: dict[str, Any] = {"text": text}
     anchor = context.get("anchor")
-    if isinstance(anchor, str) and anchor:
-        body["anchor"] = anchor
+    if anchor is not None:
+        if not isinstance(anchor, str):
+            return None
+        if anchor:
+            body["anchor"] = anchor
     return body
 
 

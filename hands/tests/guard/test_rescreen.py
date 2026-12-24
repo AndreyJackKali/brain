@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import time
 
 from x.support import T0, Scratch, me
 from guard.support import FakeCore, result, verdict
@@ -336,7 +337,19 @@ class PacingTest(RescreenBase):
         self.at(T0 + 300)
         utc_iso = holds.iso(T0)
         naive_iso = utc_iso.rstrip("Z")
-        self.assertAlmostEqual(rescreen._age({"at": naive_iso}), 300.0, places=3)
+        prev_tz = os.environ.get("TZ")
+        try:
+            os.environ["TZ"] = "America/New_York"
+            if hasattr(time, "tzset"):
+                time.tzset()
+            self.assertAlmostEqual(rescreen._age({"at": naive_iso}), 300.0, places=3)
+        finally:
+            if prev_tz is None:
+                os.environ.pop("TZ", None)
+            else:
+                os.environ["TZ"] = prev_tz
+            if hasattr(time, "tzset"):
+                time.tzset()
         self.assertEqual(rescreen._age({"at": None}), float("inf"))
         self.assertEqual(rescreen._age({"at": "not-a-timestamp"}), float("inf"))
         with self.assertRaises(hand.Refused):
@@ -347,8 +360,11 @@ class PacingTest(RescreenBase):
         self.assertIsNone(rescreen._x_body({"context": {"post_kind": "post", "media_known": 1}, "text": "hi"}))
         self.assertIsNone(rescreen._x_body({"context": "not-a-dict", "text": "hi"}))
         self.assertIsNone(rescreen._x_body({"context": {"post_kind": "post", "media_known": True}, "text": None}))
+        self.assertIsNone(rescreen._x_body({"context": {"post_kind": "post", "media_known": True, "anchor": 123}, "text": "hi"}))
         self.assertIsNone(rescreen._moltbook_body({"context": {"post_kind": "post", "submolt": "", "type": "text"}, "text": '{"title": "t"}'}))
         self.assertIsNone(rescreen._moltbook_body({"context": {"post_kind": "post", "submolt": "general", "type": None}, "text": '{"title": "t"}'}))
+        self.assertIsNone(rescreen._moltbook_body({"context": {"post_kind": "post", "submolt": "general", "type": "link", "url": 123}, "text": '{"title": "t"}'}))
+        self.assertIsNone(rescreen._moltbook_body({"context": {"post_kind": "comment", "post_id": "p1", "parent_id": 123}, "text": '{"body": "b"}'}))
         self.assertIsNone(rescreen._reddit_body({"context": {"post_kind": "comment", "thread": ""}, "text": '{"body": "b"}'}))
 
 
