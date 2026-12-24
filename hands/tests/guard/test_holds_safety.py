@@ -36,9 +36,10 @@ class AllowlistEntrySafetyTest(unittest.TestCase):
             with self.subTest(bad=bad):
                 self.assertIsNone(holds.allowlist_entry_for(bad))  # type: ignore[arg-type]
 
-    def test_strips_whitespace_and_preserves_host_with_port(self):
+    def test_strips_whitespace_and_preserves_host_with_port_and_nested_url_query(self):
         self.assertEqual(holds.allowlist_entry_for("  https://Claim-Tiny.xyz/go  "), "claim-tiny.xyz")
         self.assertEqual(holds.allowlist_entry_for("evil.xyz:8080/claim"), "evil.xyz")
+        self.assertEqual(holds.allowlist_entry_for("example.com/redirect?next=https://other.com"), "example.com")
 
 
 class HoldsStoreSafetyTest(support.Scratch):
@@ -105,6 +106,56 @@ class HoldsStoreSafetyTest(support.Scratch):
         self.assertEqual(out["oldest_kept_days"], 0.0)
         for h in (ws, bad, future):
             self.assertEqual(holds.get(h["id"])["status"], "pending")
+
+    def test_existing_inbound_and_pending_outage_tolerate_malformed_context_rows(self):
+        valid_screen = holds.record(
+            direction="inbound",
+            kind="message",
+            context={"surface": "x", "post_id": "42"},
+            category="hate",
+            reason="slur",
+            by="screen",
+            text="bad words",
+        )
+        valid_outage = holds.record(
+            direction="inbound",
+            kind="message",
+            context={"surface": "x", "post_id": "99"},
+            category="unknown",
+            reason="the judge could not be reached: HTTP 503 (req 1)",
+            by="judge",
+            text="outage words",
+        )
+        conn = hand.db()
+        try:
+            conn.execute(
+                "INSERT INTO guard_holds (at, direction, kind, context, category, reason, held_by, text, status)"
+                " VALUES (?, 'inbound', 'message', '{not valid json', 'hate', 'slur', 'screen', 'bad words', 'pending')",
+                (holds.iso(hand.now()),),
+            )
+            conn.execute(
+                "INSERT INTO guard_holds (at, direction, kind, context, category, reason, held_by, text, status)"
+                " VALUES (?, 'inbound', 'message', '{not valid json', 'unknown', 'the judge could not be reached: HTTP 503', 'judge', 'outage words', 'pending')",
+                (holds.iso(hand.now()),),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        found = holds.existing_inbound("message", {"surface": "x", "post_id": "42"}, "bad words")
+        self.assertIsNotNone(found)
+        self.assertEqual(found["id"], valid_screen["id"])
+
+        reused = holds.record(
+            direction="inbound",
+            kind="message",
+            context={"surface": "x", "post_id": "99"},
+            category="unknown",
+            reason="the judge could not be reached: HTTP 503 (req 2)",
+            by="judge",
+            text="outage words",
+        )
+        self.assertEqual(reused["id"], valid_outage["id"])
 
     def test_expire_stale_rejects_invalid_retry_seconds(self):
         for bad in (True, False, -1, math.nan, math.inf):

@@ -252,14 +252,15 @@ def _pending_outage(conn: sqlite3.Connection, kind: str, context: dict[str, Any]
     every ask (2026-11-14: an HN comment re-read every scan through a 402
     outage was held anew each time, 597 pending holds for 72 texts)."""
     item = _item_key(context)
+    surface = context.get("surface")
     rows = conn.execute(
         f"SELECT id, context FROM guard_holds WHERE status = 'pending' AND direction = 'inbound' AND kind = ?"
-        f" AND text = ? AND {_INFRA} AND json_extract(context, '$.surface') = ? ORDER BY id",
-        (kind, text, *_infra_params(), context.get("surface")),
+        f" AND text = ? AND {_INFRA} ORDER BY id",
+        (kind, text, *_infra_params()),
     )
     for row in rows:
         held = _parse_context(row["context"])
-        if held is not None and _item_key(held) == item:
+        if held is not None and held.get("surface") == surface and _item_key(held) == item:
             return row
     return None
 
@@ -287,16 +288,17 @@ def existing_inbound(kind: str, context: dict[str, Any], text: str) -> dict[str,
     item = _item_key(context)
     if all(value is None for value in item.values()):
         return None
+    surface = context.get("surface")
     statuses = ",".join("?" for _ in STANDING)
     with _store() as conn:
         rows = conn.execute(
             f"SELECT * FROM guard_holds WHERE direction = 'inbound' AND kind = ? AND text = ?"
-            f" AND status IN ({statuses}) AND json_extract(context, '$.surface') = ? AND NOT ({_INFRA}) ORDER BY id",
-            (kind, text, *STANDING, context.get("surface"), *_infra_params()),
+            f" AND status IN ({statuses}) AND NOT ({_INFRA}) ORDER BY id",
+            (kind, text, *STANDING, *_infra_params()),
         )
         for row in rows:
             held = _parse_context(row["context"])
-            if held is not None and _item_key(held) == item:
+            if held is not None and held.get("surface") == surface and _item_key(held) == item:
                 return _hold(row)
     return None
 
@@ -673,8 +675,6 @@ def allowlist_entry_for(link: str) -> str | None:
     lower = cleaned[:8].lower()
     if lower.startswith(("http://", "https://")):
         absolute = cleaned
-    elif "://" in cleaned:
-        return None
     elif _SCHEME.match(cleaned) and not _HOST_PORT.match(cleaned):
         return None
     else:
