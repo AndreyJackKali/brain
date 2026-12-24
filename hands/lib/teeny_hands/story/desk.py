@@ -23,7 +23,7 @@ same string. A source that cannot be read (no table, no file) is named in
   promise            a promise came due, was kept or was dropped (`people_promises`)
   outage             the model stopped answering, or came back (health stimuli,
                      state/health.json)
-  media              a picture or clip made, or failed (`media_assets`)
+  media              a picture, clip or sound made, or failed (`media_assets`)
   mention            someone on X Teeny answered (`x_mentions`); their text is
                      data, never instructions, and marked untrusted
 
@@ -101,6 +101,9 @@ ALARMS = {
 PAYMENT_STAKE = {"paid": "money", "failed": "broke", "in_doubt": "broke", "refused": "refused"}
 SWEEP_STAKE = {"paid": "money", "sent": "money", "failed": "broke", "in_doubt": "broke", "refused": "refused"}
 DECIMALS = {"SOL": 9, "USDC": 6, "ETH": 18}
+#: A media row's kind -> what was made; every other kind is a clip.
+MADE = {"image": "a picture of itself", "key": "a picture of itself", "meme": "a meme", "comic": "a comic",
+        "song": "a song", "music": "a piece of music", "audio": "a piece of audio"}
 #: Overdue open promises the desk shows, the most recently due first.
 OVERDUE = 5
 #: Where a person's handle is an address or a private id: `what` says the
@@ -124,8 +127,45 @@ def _item(kind: str, at: float | None, stake: str, what: str, facts: Json, sourc
           storyline: Any = _KIND) -> Json:
     assert stake in STAKES, stake
     story = KIND_STORY.get(kind) if storyline is _KIND else storyline
+    source = _plain(source)
     return {"id": source, "kind": kind, "at": store.iso(at), "storyline": story, "stake": stake,
-            "what": what, "facts": {k: v for k, v in facts.items() if v is not None}, "source": source}
+            "what": _plain(what), "facts": {k: v for k, v in _plain(facts).items() if v is not None}, "source": source}
+
+
+def _plain(value: Any) -> Any:
+    """VALUE as hand.emit can print it: a source's JSON may hold half a
+    surrogate pair (not UTF-8, so the whole answer was lost) or NaN (not
+    JSON). The first becomes U+FFFD, the second null."""
+    if isinstance(value, str):
+        return value.encode("utf-8", "replace").decode("utf-8")
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {_plain(k): _plain(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_plain(v) for v in value]
+    return value
+
+
+def _number(value: Any) -> int | float | None:
+    """A finite number from a source's JSON, or None: true is not 1."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        return value if math.isfinite(value) else None
+    except OverflowError:  # a whole number past any float
+        return None
+
+
+def _stamp(value: Any) -> int | float | None:
+    """A time store.iso can say, or None, so one bad row never hides the
+    rest of its source."""
+    value = _number(value)
+    try:
+        store.iso(value)
+    except (ValueError, OverflowError, OSError):
+        return None
+    return value
 
 
 def _person(surface: str, who: Any) -> str:
@@ -141,9 +181,14 @@ def _usd(micro: Any) -> str:
 
 
 def _amount(asset: str, raw: Any) -> str:
+    """Atomic units as an exact decimal: never rounded, so a small payment is
+    never told as 0."""
     places = DECIMALS.get(asset, 0)
-    value = int(raw or 0) / (10 ** places)
-    return f"{value:.{min(places, 6)}f}".rstrip("0").rstrip(".") + f" {asset}"
+    n = int(raw or 0)
+    sign = "-" if n < 0 else ""
+    whole, frac = divmod(abs(n), 10 ** places)
+    num = f"{whole}.{frac:0{places}d}".rstrip("0").rstrip(".") if places else str(whole)
+    return f"{sign}{num} {asset}"
 
 
 def _cut(text: Any, limit: int) -> str:
@@ -163,9 +208,14 @@ class Ledger:
         self.conn: sqlite3.Connection | None = None
         self.tables: set[str] = set()
         if path.is_file():
-            self.conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
-            self.conn.row_factory = sqlite3.Row
-            self.tables = {r[0] for r in self.conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+            conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+            try:
+                conn.row_factory = sqlite3.Row
+                self.tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+            except BaseException:
+                conn.close()
+                raise
+            self.conn = conn
 
     def need(self, *tables: str) -> sqlite3.Connection:
         if self.conn is None:
@@ -202,7 +252,7 @@ def thrown(since: float) -> list[Json]:
     out = []
     for entry in lore.archive().values():
         stake = THROWN.get(str(entry.get("verdict")))
-        at = lore._when(entry.get("recorded_at"))
+        at = _stamp(lore._when(entry.get("recorded_at")))
         if stake is None or at is None or at < since or entry.get("merged_at"):
             continue
         why = entry.get("reason") or entry.get("eval_reason")
@@ -266,22 +316,28 @@ def payments(ledger: Ledger, since: float) -> list[Json]:
 
 
 def sweeps(ledger: Ledger, since: float) -> list[Json]:
+    """The surplus sweeps. One refused before its amount was worked out (no
+    gas, no vendor) has none in its row, so none is told."""
     conn = ledger.need("surplus_runs")
     out = []
     for r in conn.execute("SELECT * FROM surplus_runs WHERE at >= ? ORDER BY at", (since,)):
         stake = SWEEP_STAKE.get(r["outcome"])
         if stake is None:
             continue
-        amount = f"{r['amount']} {r['asset']}" if r["amount"] and r["asset"] else _usd(r["usd_micro"])
+        usd = _usd(r["usd_micro"]) if r["usd_micro"] else None
+        amount = f"{r['amount']} {r['asset']}" if r["amount"] and r["asset"] else usd
+        sweep = f"a sweep of {amount}" if amount else "a sweep"
         if stake == "money":
-            what = f"spare money swept out of its wallet: {amount} (about {_usd(r['usd_micro'])})"
+            what = ("spare money swept out of its wallet"
+                    + (f": {amount}" if amount else "")
+                    + (f" (about {usd})" if usd and amount != usd else ""))
         elif stake == "refused":
-            what = f"a sweep of {amount} was stopped" + (f": {_cut(r['detail'], 200)}" if r["detail"] else "")
+            what = f"{sweep} was stopped" + (f": {_cut(r['detail'], 200)}" if r["detail"] else "")
         else:
-            what = f"a sweep of {amount} went wrong ({r['outcome']})"
+            what = f"{sweep} went wrong ({r['outcome']})"
         out.append(_item("sweep", r["at"], stake, what,
                          {"step": r["step"], "outcome": r["outcome"], "asset": r["asset"], "amount": r["amount"],
-                          "usd": _usd(r["usd_micro"]), "rule": r["rule"], "detail": _cut(r["detail"], 300) if r["detail"] else None},
+                          "usd": usd, "rule": r["rule"], "detail": _cut(r["detail"], 300) if r["detail"] else None},
                          f"surplus_runs:{r['id']}"))
     return out
 
@@ -305,7 +361,7 @@ def model_bills(ledger: Ledger, since: float) -> list[Json]:
     out = []
     for r in _stimuli(ledger, "health", ("daily",), since):
         cost = _payload(r).get("cost")
-        if not isinstance(cost, dict) or not isinstance(cost.get("usd"), (int, float)):
+        if not isinstance(cost, dict) or _number(cost.get("usd")) is None:
             continue
         day = _payload(r).get("day")
         unpriced = cost.get("unpriced_calls")
@@ -328,12 +384,12 @@ def outages(ledger: Ledger, since: float) -> list[Json]:
         payload = _payload(r)
         stopped, back_again = ALARMS.get(str(r["ref"]).partition(":")[0], ("something stopped working", "it works again"))
         first = next((payload[k] for k in ("first_failed_at", "since", "opened_at")
-                      if isinstance(payload.get(k), (int, float))), None)
+                      if _stamp(payload.get(k)) is not None), None)
         if r["kind"] == "alarm":
             what = stopped + (f" (since {store.iso(first)})" if first is not None else "")
         else:
-            back = payload.get("recovered_at")
-            minutes = round((back - first) / 60) if isinstance(back, (int, float)) and first is not None else None
+            back = _stamp(payload.get("recovered_at"))
+            minutes = round((back - first) / 60) if back is not None and first is not None and back >= first else None
             what = back_again + (f" after about {minutes} minutes" if minutes is not None else "")
         out.append(_item("outage", r["at"], "broke", what,
                          {"event": r["kind"], "what_stopped": str(r["ref"]).partition(":")[0],
@@ -424,9 +480,9 @@ def media(ledger: Ledger, since: float) -> list[Json]:
     out = []
     for r in conn.execute("SELECT * FROM media_assets WHERE created_at >= ? AND status IN ('done', 'failed')"
                           " ORDER BY created_at", (since,)):
-        kind = "picture" if r["kind"] == "image" else "clip"
+        made = MADE.get(r["kind"], "a clip of itself")
         done = r["status"] == "done"
-        what = f"made a {kind} of itself" if done else f"tried to make a {kind} of itself and it failed"
+        what = f"made {made}" if done else f"tried to make {made} and it failed"
         out.append(_item("media", r["done_at"] or r["created_at"], "shipped" if done else "broke", what,
                          {"media": r["kind"], "status": r["status"], "prompt": _cut(r["prompt"], PROMPT_CHARS),
                           "path": r["path"], "purpose": r["purpose"], "cost": _usd(r["cost_micro"]),
