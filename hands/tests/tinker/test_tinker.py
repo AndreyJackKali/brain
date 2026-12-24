@@ -5,13 +5,17 @@ reaches Tinker."""
 from __future__ import annotations
 
 import contextlib
+import http.client
+import http.server
 import io
 import json
 import os
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest import mock
 
@@ -24,6 +28,7 @@ from teeny_hands.tinker import cli, jobs  # noqa: E402
 KEY = "tml-FAKEkeyFAKEkeyFAKEkeyFAKEkeyFAKEkey0000"
 SECRET = "moltbook_sk_PRIVATEprivatePRIVATE"
 T0 = 1_789_369_200.0  # 2026-09-14T07:00:00Z
+REAL_RUN = subprocess.run  # Scratch fakes it for every test
 
 
 def chat(user: str = "post a thirst trap", said: str = "usb-c goes in both ways and so do i") -> str:
@@ -248,6 +253,38 @@ class RunTest(Scratch):
         code, out = self.run_hand(["run"])
         self.assertEqual(code, 1)
         self.assertEqual(self.run_hand(["status"])[1]["runs"][0]["status"], "error")
+
+    def test_a_run_that_cannot_start_is_closed_and_frees_the_queue(self):
+        self.data()
+        run_id = self.train()[1]["run"]
+        with mock.patch.object(jobs.subprocess, "run", side_effect=FileNotFoundError(2, "No such file")):
+            code, out = self.run_hand(["run"])
+        self.assertEqual(code, 1)
+        self.assertIn("could not start: FileNotFoundError", out["error"])
+        self.assertEqual(self.run_hand(["status"])[1]["runs"][0]["status"], "error")
+        self.assertIn("could not start", (self.home / "notes" / "inbox" / f"tinker-{run_id}.md").read_text())
+        self.assertEqual(self.train()[0], 0, "a dead run must not hold the queue")
+
+    def test_an_interrupted_run_is_closed_too(self):
+        self.data()
+        run_id = self.train()[1]["run"]
+        with mock.patch.object(jobs.subprocess, "run", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            jobs.run()
+        row = self.run_hand(["status"])[1]["runs"][0]
+        self.assertEqual((row["status"], row["reason"]), ("error", "KeyboardInterrupt"))
+        self.assertIn("KeyboardInterrupt", (self.home / "notes" / "inbox" / f"tinker-{run_id}.md").read_text())
+
+    def test_a_stray_byte_in_the_childs_log_does_not_lose_the_run(self):
+        self.data()
+        self.train()
+        script = self.root / "python"
+        script.write_text("#!/bin/sh\ncat >/dev/null\nprintf 'caf\\351\\n' >&2\nprintf 'caf\\351\\n'\n"
+                          "echo '{\"sampler_path\": \"tinker://run-1/sampler_weights/final\", \"steps\": 3}'\n")
+        script.chmod(0o755)
+        self.configure(TINKER_PYTHON=str(script))
+        with mock.patch.object(jobs.subprocess, "run", REAL_RUN):
+            code, out = self.run_hand(["run"])
+        self.assertEqual((code, out.get("status")), (0, "done"), out)
 
 
 class ExportTest(Scratch):
@@ -477,6 +514,79 @@ class DraftTest(Scratch):
         self.assertEqual(len(fake.requests), 1)
 
 
+class _Broken(io.BytesIO):
+    def read(self, *_):
+        raise http.client.IncompleteRead(b'{"choi', 40)
+
+
+class CompleteTest(Scratch):
+    """jobs.complete: every failed answer is a HandError, the one its callers handle, and the key stays with Tinker."""
+
+    def failure(self, answer) -> str:
+        with mock.patch.object(jobs.urllib.request, "urlopen", side_effect=answer), self.assertRaises(hand.HandError) as caught:
+            jobs.complete("tinker://r/sampler_weights/1", [], 0.9, 10, 5)
+        return str(caught.exception)
+
+    def test_an_answer_that_cannot_be_read_is_a_hand_error(self):
+        for what, body in {"a gateway's page": b"<html>bad gateway</html>", "cut short": b'{"choices": [{"mess', "not text": b"\xff\xfe\xfa"}.items():
+            with self.subTest(what):
+                self.assertEqual(self.failure([io.BytesIO(body)]), "Tinker answered no JSON")
+        self.assertEqual(self.failure([_Broken()]), "Tinker unreachable: IncompleteRead")
+
+    def test_an_error_keeps_its_status_and_never_a_piece_of_the_key(self):
+        def error(body):
+            return urllib.error.HTTPError("https://tinker.test", 401, "no", {}, body)
+
+        said = self.failure(error(io.BytesIO(b"x" * 280 + KEY.encode())))
+        self.assertIn("HTTP 401", said)
+        self.assertNotIn(KEY[:8], said)
+        self.assertIn("HTTP 401", self.failure(error(_Broken())))
+
+    def test_an_unreadable_judge_keeps_the_drafts(self):
+        self.data()
+        self.train()
+        self.run_hand(["run"])
+        tinker = FakeTinker(["a one", "b two"])
+
+        def answer(request, timeout=None):
+            judging = json.loads(request.data)["messages"][0]["content"] == jobs.JUDGE
+            return io.BytesIO(b"<html>bad gateway</html>") if judging else tinker(request, timeout)
+
+        with mock.patch.object(jobs.urllib.request, "urlopen", answer), \
+                mock.patch.object(jobs.gate, "gate_outbound", lambda text, context=None: _Verdict(None)):
+            code, out = self.run_hand(["draft"], {"prompt": "say hi", "n": 2, "pick": 2})
+        self.assertEqual((code, out.get("drafts"), out.get("hooks")), (0, ["a one", "b two"], [None, None]), out)
+
+    def test_a_redirect_never_carries_the_key(self):
+        seen: list[tuple[str, str | None]] = []
+
+        class Server(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                seen.append(("tinker", self.headers.get("Authorization")))
+                self.send_response(302)
+                self.send_header("Location", f"http://localhost:{self.server.server_port}/elsewhere")
+                self.end_headers()
+
+            def do_GET(self):
+                seen.append(("elsewhere", self.headers.get("Authorization")))
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+            def log_message(self, *_):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Server)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.configure(TINKER_OAI_URL=f"http://127.0.0.1:{server.server_port}")
+        with mock.patch.dict(os.environ, {"no_proxy": "*"}), self.assertRaises(hand.HandError):
+            jobs.complete("tinker://r/sampler_weights/1", [], 0.9, 10, 5)
+        self.assertEqual(seen, [("tinker", f"Bearer {KEY}"), ("elsewhere", None)])
+
+
 class PickTest(unittest.TestCase):
     """runner.pick: the saved checkpoint with the lowest held-out loss, because
     a second epoch can learn the lines by heart and lose the facts."""
@@ -510,7 +620,6 @@ class PickTest(unittest.TestCase):
 
         got = runner.pick(self.log({}, [250]), "tinker://r/sampler_weights/final", None)
         self.assertEqual((got["sampler_path"], got["picked"]), ("tinker://r/sampler_weights/final", "final"))
-
 
 class StatusTest(Scratch):
     def test_status_reads_without_the_key(self):

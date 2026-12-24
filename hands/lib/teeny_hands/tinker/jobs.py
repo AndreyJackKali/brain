@@ -15,6 +15,7 @@ scrubbed of it before it is stored or shown.
 from __future__ import annotations
 
 import contextlib
+import http.client
 import json
 import os
 import re
@@ -323,10 +324,13 @@ def child(verb: str, ask: Json, timeout: int) -> Json:
     """runner.py VERB with ASK on stdin; its last stdout line, as JSON."""
     key = hand.require("TINKER_API_KEY")
     try:
-        proc = subprocess.run([python(), "-I", str(RUNNER), verb], input=json.dumps(ask), capture_output=True, text=True,
+        proc = subprocess.run([python(), "-I", str(RUNNER), verb], input=json.dumps(ask), capture_output=True,
+                              encoding="utf-8", errors="replace",  # one stray byte in a log is no reason to lose a run
                               env=_env(key), cwd=str(tinker_dir()), timeout=timeout, check=False)
     except subprocess.TimeoutExpired:
         raise hand.HandError(f"Tinker's {verb} took longer than {timeout} seconds") from None
+    except OSError as exc:
+        raise hand.HandError(f"Tinker's {verb} could not start: {type(exc).__name__} (is there a Tinker venv? TINKER_PYTHON)") from None
     out, err = _scrub(proc.stdout or "", key), _scrub(proc.stderr or "", key)
     if proc.returncode != 0:
         tail = err.strip().splitlines()[-1:] or ["no output"]
@@ -358,15 +362,17 @@ def run() -> Json:
                 conn.execute("UPDATE tinker_runs SET status = 'running', started_at = ? WHERE id = ?", (hand.now(), row["id"]))
         finally:
             conn.close()
-        params = json.loads(row["params"])
-        log = tinker_dir() / "runs" / str(row["id"])
-        log.mkdir(parents=True, exist_ok=True)
-        ask = {"staged": str(staging(row["id"])), "log": str(log), "base": row["base"], "name": row["name"], **params}
         try:
+            log = tinker_dir() / "runs" / str(row["id"])
+            log.mkdir(parents=True, exist_ok=True)
+            ask = {"staged": str(staging(row["id"])), "log": str(log), "base": row["base"], "name": row["name"],
+                   **json.loads(row["params"])}
             answer = child("train", ask, run_secs())
-        except hand.HandError as exc:
-            _finish(row["id"], "error", str(exc)[:300])
-            _note(row, "error", f"The run failed: {str(exc)[:300]}")
+        except BaseException as exc:
+            # Whatever stopped it, the row is closed: one left "running" holds the queue for STALE_SECS.
+            why = str(exc)[:300] if isinstance(exc, hand.HandError) else type(exc).__name__
+            _finish(row["id"], "error", why)
+            _note(row, "error", f"The run failed: {why}")
             raise
         sampler = str(answer.get("sampler_path") or "")
         if not sampler.startswith("tinker://"):
@@ -594,15 +600,26 @@ def complete(model: str, messages: list[Json], temperature: float, max_tokens: i
     body = json.dumps({"model": model, "messages": messages, "temperature": temperature, "top_p": 0.95,
                        "max_tokens": max_tokens, **extra}).encode()
     request = urllib.request.Request(url, data=body, method="POST", headers={
-        "Authorization": f"Bearer {key}", "Content-Type": "application/json", "User-Agent": "teeny-hands/1"})
+        "Content-Type": "application/json", "User-Agent": "teeny-hands/1"})
+    # Unredirected: urllib replays an ordinary header, the key with it, to wherever a 3xx points.
+    request.add_unredirected_header("Authorization", f"Bearer {key}")
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
-            payload = json.loads(response.read() or b"{}")
+            raw = response.read()
     except urllib.error.HTTPError as exc:
-        said = _scrub(exc.read()[:300].decode("utf-8", "replace"), key)
+        try:
+            raw = exc.read()
+        except (http.client.HTTPException, OSError):
+            raw = b""
+        # Scrubbed, then clipped: a key across the clip would leave a piece no scrub matches.
+        said = _scrub(raw.decode("utf-8", "replace"), key)[:300]
         raise hand.HandError(f"Tinker answered HTTP {exc.code}: {said}") from None
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+    except (urllib.error.URLError, http.client.HTTPException, OSError) as exc:
         raise hand.HandError(f"Tinker unreachable: {type(exc).__name__}") from None
+    try:
+        payload = json.loads(raw or b"{}")
+    except ValueError:  # not JSON, or not even text: a gateway's page, an answer cut short
+        raise hand.HandError("Tinker answered no JSON") from None
     try:
         return str(payload["choices"][0]["message"].get("content") or "").strip()
     except (KeyError, IndexError, TypeError, AttributeError):
