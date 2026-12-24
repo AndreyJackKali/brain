@@ -190,6 +190,12 @@ def add(surface: str, kind: str, ref: str, text: str, who: str | None = None,
     conn = db()
     try:
         with hand.transaction(conn):
+            exists = conn.execute(
+                "SELECT 1 FROM stimuli WHERE id = ? OR (surface = ? AND kind = ? AND ref = ?) LIMIT 1",
+                (_event_id(surface, clean_kind, clean_ref), surface, clean_kind, clean_ref),
+            ).fetchone()
+            if exists is not None:
+                return False
             cur = conn.execute(
                 "INSERT OR IGNORE INTO stimuli (id, surface, kind, ref, who, text, payload, at, status, updated_at)"
                 " VALUES (?,?,?,?,?,?,?,?,?, ?)",
@@ -208,9 +214,13 @@ def has(surface: str, kind: str, ref: str) -> bool:
     caller that pays to screen an event (hands/hn) asks first."""
     if not isinstance(surface, str) or not isinstance(kind, str) or not isinstance(ref, str):
         return False
+    clean_kind, clean_ref = kind.strip(), ref.strip()
     conn = db()
     try:
-        row = conn.execute("SELECT 1 FROM stimuli WHERE id = ?", (_event_id(surface, kind, ref),)).fetchone()
+        row = conn.execute(
+            "SELECT 1 FROM stimuli WHERE id = ? OR (surface = ? AND kind = ? AND ref = ?) LIMIT 1",
+            (_event_id(surface, clean_kind, clean_ref), surface, clean_kind, clean_ref),
+        ).fetchone()
         return row is not None
     finally:
         conn.close()
@@ -223,6 +233,7 @@ def again(surface: str, kind: str, ref: str, payload: Mapping[str, Any]) -> bool
     it is not there or not settled (pending or taken already)."""
     if surface not in SURFACES or not isinstance(kind, str) or not kind.strip() or not isinstance(ref, str) or not ref.strip():
         return False
+    clean_kind, clean_ref = kind.strip(), ref.strip()
     serialized = _serialize_payload(payload)
     now = hand.now()
     conn = db()
@@ -230,10 +241,10 @@ def again(surface: str, kind: str, ref: str, payload: Mapping[str, Any]) -> bool
         with hand.transaction(conn):
             cur = conn.execute(
                 "UPDATE stimuli SET status = 'pending', tick = NULL, taken_at = NULL, payload = ?, updated_at = ?"
-                " WHERE id = ? AND status = 'done'",
-                (serialized, now, _event_id(surface, kind, ref)),
+                " WHERE (id = ? OR (surface = ? AND kind = ? AND ref = ?)) AND status = 'done'",
+                (serialized, now, _event_id(surface, clean_kind, clean_ref), surface, clean_kind, clean_ref),
             )
-        return cur.rowcount == 1
+        return cur.rowcount >= 1
     finally:
         conn.close()
 

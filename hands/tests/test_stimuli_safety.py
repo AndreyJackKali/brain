@@ -37,6 +37,19 @@ class StimuliSafetyTest(unittest.TestCase):
         taken = stimuli.take()
         stimuli.settle(taken["tick"])
         self.assertTrue(stimuli.again("x", " mention ", " 123 ", {"retry": 1}))
+        # Legacy rows written with untrimmed id must still match add/has/again.
+        conn = stimuli.db()
+        try:
+            conn.execute(
+                "INSERT INTO stimuli (id, surface, kind, ref, who, text, payload, at, status, updated_at)"
+                " VALUES ('x: mention : 999 ', 'x', 'mention', '999', NULL, 'old', '{}', 1700000000, 'done', 1700000000)"
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        self.assertTrue(stimuli.has("x", "mention", "999"))
+        self.assertFalse(stimuli.add("x", "mention", "999", "dup"))
+        self.assertTrue(stimuli.again("x", "mention", "999", {"legacy": True}))
 
     def test_follow_up_rejects_nan_inf_bool(self):
         for bad in (float("nan"), float("inf"), float("-inf"), True, False, "1800000000"):
