@@ -218,6 +218,30 @@ class WalletInflowTest(Scratch):
             ledger.check()
         self.assertEqual(self.goal(out["goal_id"])["baseline"], 1)
 
+    def test_a_payment_made_between_the_two_reads_is_not_income(self):
+        with mock.patch.object(checks, "usdc_balance", return_value=10_000_000):
+            self.propose_inflow()
+        wallet = {"balance": 10_000_000, "paid": 0}
+
+        def read(key):
+            seen = wallet[key]
+            wallet.update(balance=4_000_000, paid=6_000_000)  # 6 USDC goes out right after the first read
+            return seen
+
+        with mock.patch.object(checks, "usdc_balance", side_effect=lambda: read("balance")), \
+                mock.patch.object(checks, "usdc_paid_out", side_effect=lambda _since: read("paid")):
+            self.assertEqual(ledger.check()["moved"], [])
+            settled = ledger.check()
+        self.assertEqual(settled["moved"], [])
+        self.assertEqual(settled["open"][0]["evidence"]["inflow_usdc"], 0)
+
+    def test_an_exact_inflow_passes_a_bar_floats_round_up(self):
+        goal = {"params": {"at_least_usdc": 4.03}, "proposed_at": T0}
+        for balance, passed in ((4_029_999, False), (4_030_000, True)):
+            with mock.patch.object(checks, "usdc_balance", return_value=balance), \
+                    mock.patch.object(checks, "usdc_paid_out", return_value=0):
+                self.assertIs(checks._wallet_eval(goal, 0.0)["passed"], passed)
+
 
 class WorldDeltaTest(Scratch):
     def propose_world(self):
@@ -230,6 +254,12 @@ class WorldDeltaTest(Scratch):
             self.propose_world()
         with mock.patch.object(checks, "world_components", return_value={"attention": 2.6}):
             self.assertEqual(ledger.check()["moved"][0]["status"], "solved")
+
+    def test_a_rise_of_exactly_the_bar_passes_whatever_floats_make_of_it(self):
+        self.assertLess(2.3 - 2.0, 0.3)
+        self.assertTrue(checks._rise(2.3, 2.0, 0.3)["passed"])
+        self.assertFalse(checks._rise(2.299999, 2.0, 0.3)["passed"])
+        self.assertFalse(checks._rise(2.0, 2.0, 1e-300)["passed"])
 
     def test_without_hands_world_it_stays_open_and_fails_at_the_deadline(self):
         out = self.propose_world()
@@ -289,6 +319,18 @@ class ProposeRefusalTest(Scratch):
         self.refused("check_params", check={"kind": "pr_merged", "params": {"repo": "../etc/passwd"}})
         self.refused("check_params", check={"kind": "stimuli_count", "params": {"kind": "mention", "at_least": 1.5}})
         self.refused("check_params", check={"kind": "stats_delta", "code": "x", "params": {}})
+
+    def test_malformed_json_values_are_refused_not_a_crash(self):
+        for kind in ([], {}, None, 7):
+            self.refused("check_kind", check={"kind": kind, "params": {}})
+        self.refused("check_params", check={"kind": "stats_delta", "params": {"source": "x", "metric": "followers",
+                                                                               "at_least": 10**400}})
+
+    def test_a_trailing_newline_is_not_part_of_a_name(self):
+        self.refused("invalid", family="x-followers\n")
+        self.refused("check_params", check={"kind": "stats_delta", "params": {"source": "x", "metric": "followers\n",
+                                                                               "at_least": 10}})
+        self.refused("check_params", check={"kind": "pr_merged", "params": {"repo": "a/b\n"}})
 
     def test_bad_goal_fields_are_refused(self):
         self.refused("invalid", component="fame")
@@ -586,6 +628,23 @@ class CheckTest(Scratch):
         self.assertEqual(checked["moved"], [])
         self.assertEqual(len(checked["open"]), 1)
         self.assertIn("database is locked", checked["open"][0]["evidence"]["unavailable"])
+
+    def test_a_baseline_that_cannot_be_written_does_not_fail_a_committed_proposal(self):
+        self.stats(100, T0 - 60)
+        real, calls = hand.transaction, []
+
+        def locked_after_the_insert(conn):
+            calls.append(conn)
+            if len(calls) == 2:
+                raise sqlite3.OperationalError("database is locked")
+            return real(conn)
+
+        with mock.patch.object(hand, "transaction", side_effect=locked_after_the_insert):
+            out = self.propose()
+        self.assertEqual(len(calls), 2)
+        self.assertNotIn("baseline", out)
+        ledger.check()
+        self.assertEqual(self.goal(out["goal_id"])["baseline"], 100)
 
 
 if __name__ == "__main__":

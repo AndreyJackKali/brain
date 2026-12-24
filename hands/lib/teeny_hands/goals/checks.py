@@ -208,7 +208,12 @@ def stimuli_seen(kind: str, surface: str | None, since: float, until: float) -> 
 
 
 def _finite(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:  # an int too large for a float
+        return False
 
 
 def _amount(params: Mapping[str, Any], key: str, whole: bool = False) -> float:
@@ -228,7 +233,7 @@ def _choice(params: Mapping[str, Any], key: str, allowed: tuple[str, ...]) -> st
 
 def _pattern(params: Mapping[str, Any], key: str, pattern: re.Pattern[str], what: str) -> str:
     value = params.get(key)
-    if not isinstance(value, str) or not pattern.match(value):
+    if not isinstance(value, str) or not pattern.fullmatch(value):
         raise BadParams(f'"{key}" must be {what}')
     return value
 
@@ -263,7 +268,10 @@ Result = Json  # {"passed": bool, "evidence": {...}}
 
 def _rise(now: float, base: float, at_least: float, **more: Any) -> Result:
     rise = now - base
-    return {"passed": rise >= at_least, "evidence": {"now": now, "baseline": base, "rise": rise,
+    # 2.3 - 2.0 is a hair under 0.3 in floats: a rise short of the bar only by
+    # the rounding of its two readings has reached it.
+    slack = 4 * math.ulp(max(abs(now), abs(base)))
+    return {"passed": rise > 0 and rise >= at_least - slack, "evidence": {"now": now, "baseline": base, "rise": rise,
                                                       "at_least": at_least, **more}}
 
 
@@ -320,10 +328,14 @@ def _wallet_baseline(_goal: Mapping[str, Any]) -> float:
 
 
 def _wallet_eval(goal: Mapping[str, Any], base: float) -> Result:
-    now = _wallet_baseline(goal)
+    # Payments out first: one made between the two reads then only lowers the
+    # balance. The other way round it would be added back to a balance it had
+    # not left yet, and my own spending would pass as income.
     out = usdc_paid_out(goal.get("baseline_at") or goal["proposed_at"])
+    now = _wallet_baseline(goal)
     inflow = now - base + out
-    want = goal["params"]["at_least_usdc"] * USDC_MICRO
+    # Whole micro-USDC: 4.03 * 1_000_000 is a hair over 4_030_000 in floats.
+    want = max(1, round(goal["params"]["at_least_usdc"] * USDC_MICRO))
     return {"passed": inflow >= want, "evidence": {"usdc_raw_now": now, "usdc_raw_baseline": base,
                                                     "usdc_raw_paid_out": out, "inflow_usdc": inflow / USDC_MICRO,
                                                     "at_least_usdc": goal["params"]["at_least_usdc"]}}
@@ -376,7 +388,7 @@ def validate(check: Any) -> tuple[str, Json]:
     if extra:
         raise BadParams(f"unknown field(s) in check: {', '.join(sorted(extra))}")
     kind = check.get("kind")
-    if kind not in KINDS:
+    if not isinstance(kind, str) or kind not in KINDS:
         raise BadParams(f"unknown check kind {kind!r}; the kinds are {', '.join(KINDS)}")
     params = check.get("params", {})
     if not isinstance(params, Mapping):

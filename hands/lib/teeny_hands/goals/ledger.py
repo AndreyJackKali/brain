@@ -136,7 +136,7 @@ def _validate(body: Any) -> Json:
         "channel": _one_of(body, "channel", CHANNELS),
     }
     family = body.get("family")
-    if not isinstance(family, str) or not _FAMILY.match(family):
+    if not isinstance(family, str) or not _FAMILY.fullmatch(family):
         _refuse('"family" is a short lowercase slug (letters, digits, dashes), like x-followers', "invalid",
                 field="family")
     goal["family"] = family
@@ -218,7 +218,8 @@ def propose(body: Any, source: str | None = None) -> Json:
 
 def _try_baseline(goal_id: int) -> float | None:
     """Records the goal's baseline now when its kind has one and the data
-    can be read; otherwise the first check records it."""
+    can be read and written; otherwise the first check records it. The goal
+    is already committed, so a busy database here never fails the proposal."""
     conn = db()
     try:
         row = conn.execute("SELECT * FROM goals WHERE id = ?", (goal_id,)).fetchone()
@@ -227,11 +228,11 @@ def _try_baseline(goal_id: int) -> float | None:
             return None
         try:
             value = checks.baseline(goal)
+            with hand.transaction(conn):
+                conn.execute("UPDATE goals SET baseline = ?, baseline_at = ? WHERE id = ? AND baseline IS NULL",
+                             (value, hand.now(), goal_id))
         except (checks.Unavailable, hand.HandError, OSError, ValueError, sqlite3.Error):
             return None
-        with hand.transaction(conn):
-            conn.execute("UPDATE goals SET baseline = ?, baseline_at = ? WHERE id = ? AND baseline IS NULL",
-                         (value, hand.now(), goal_id))
         return value
     finally:
         conn.close()
