@@ -140,9 +140,10 @@ def _number(value: Any, what: str = "delivery") -> int:
         raw = value.strip()
         if not raw or not raw.isascii() or not raw.isdigit():
             raise hand.Refused(f"{what} is a delivery's number (hands/deliveries list)")
-        if len(raw.lstrip("0")) > 19:
+        trimmed = raw.lstrip("0") or "0"
+        if len(trimmed) > 19:
             raise hand.Refused(f"{what} is a delivery's number (hands/deliveries list)")
-        number = int(raw)
+        number = int(trimmed)
     else:
         raise hand.Refused(f"{what} is a delivery's number (hands/deliveries list)")
     if number < 1 or number > MAX_SQLITE_INT:

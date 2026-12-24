@@ -65,7 +65,7 @@ class NumberAndPayloadValidationTest(VaultSafetyCase):
                     vault._number(bad)
         self.assertEqual(vault._number(1), 1)
         self.assertEqual(vault._number(" 42 "), 42)
-        self.assertEqual(vault._number("00000000000000000000000007"), 7)
+        self.assertEqual(vault._number("0" * 5000 + "7"), 7)
         self.assertEqual(vault._number(str(vault.MAX_SQLITE_INT)), vault.MAX_SQLITE_INT)
 
     def test_open_link_cancel_reject_non_string_and_unknown_fields(self) -> None:
@@ -183,6 +183,14 @@ class PurgeLockAndBatchTest(VaultSafetyCase):
         vault.take(num, ADDRESS, "ev-p")
         job = self.make_job(status="paid")
         vault.link({"delivery": num, "job": job})
+        num_null = vault.open_({"conversation_id": CID, "for": "null-date cake"})["delivery"]
+        vault.take(num_null, ADDRESS, "ev-p2")
+        conn = vault.db()
+        try:
+            with hand.transaction(conn):
+                conn.execute("UPDATE deliveries SET sealed_at = NULL WHERE id = ?", (num_null,))
+        finally:
+            conn.close()
         events: list[str] = []
         real_lock = hand.lock
         real_db = vault.db
@@ -211,8 +219,11 @@ class PurgeLockAndBatchTest(VaultSafetyCase):
         with mock.patch.object(hand, "lock", side_effect=spy_lock), \
              mock.patch.object(vault, "db", side_effect=lambda: SpyConn(real_db())):
             res = vault.purge()
-        self.assertEqual(res["purged"], 1)
+        self.assertEqual(res["purged"], 2)
         self.assertEqual(events, ["enter:deliveries", "vacuum", "exit:deliveries"])
+        statuses = {d["delivery"]: d["status"] for d in vault.listing()["deliveries"]}
+        self.assertEqual(statuses[num], "purged")
+        self.assertEqual(statuses[num_null], "purged")
 
     def test_concurrent_open_and_purge_serialize_under_lock(self) -> None:
         num = vault.open_({"conversation_id": CID, "for": "cake"})["delivery"]
@@ -239,6 +250,8 @@ class PurgeLockAndBatchTest(VaultSafetyCase):
         t2.start()
         t1.join(timeout=10)
         t2.join(timeout=10)
+        self.assertFalse(t1.is_alive())
+        self.assertFalse(t2.is_alive())
         self.assertEqual(errors, [])
 
 
