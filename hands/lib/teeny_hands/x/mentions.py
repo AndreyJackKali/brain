@@ -32,6 +32,8 @@ keeps the draft for `bin/inbound-consume`, which answers through
 from __future__ import annotations
 
 import json
+import math
+import re
 import sqlite3
 import sys
 from typing import Any, Mapping
@@ -50,6 +52,51 @@ KEY = "mentions"
 STATUSES = ("unscreened", "pending", "held", "skipped", "offered", "drafted", "replied", "refused")
 #: What `mark` may set: the outcomes after a draft.
 MARKS = ("drafted", "replied", "refused", "skipped", "held")
+_ASCII_DIGITS = re.compile(r"[0-9]+")
+_SQLITE_INT64_MAX = (1 << 63) - 1
+
+
+def _id_int(value: Any) -> int | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, int):
+        return value if value >= 0 else None
+    if not isinstance(value, str) or not _ASCII_DIGITS.fullmatch(value):
+        return None
+    trimmed = value.lstrip("0") or "0"
+    if len(trimmed) > 30:
+        return None
+    return int(trimmed)
+
+
+def _finite_ts(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        ts = float(value)
+    except OverflowError:
+        return None
+    return ts if math.isfinite(ts) else None
+
+
+def _positive_limit(limit: Any, name: str = "limit") -> int:
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1 or limit > _SQLITE_INT64_MAX:
+        raise hand.HandError(f"{name} must be a positive integer")
+    return limit
+
+
+def _parse_stored_post(raw: Any) -> Json | None:
+    if not isinstance(raw, str):
+        return None
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    if not isinstance(parsed.get("id"), str) or not parsed["id"] or not isinstance(parsed.get("text"), str):
+        return None
+    return parsed
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS x_cursor (
@@ -122,6 +169,8 @@ def replyable(conn: sqlite3.Connection, text: Any, conversation_id: Any = None, 
             post = json.loads(post)
         except ValueError:
             post = None
+    if not isinstance(post, Mapping):
+        post = None
     mine = {str(i) for i in ((post or {}).get("inReplyToId"), (post or {}).get("quotedId")) if i}
     if conversation_id and str(conversation_id) != str(post_id or ""):
         mine.add(str(conversation_id))
@@ -137,16 +186,21 @@ def skip_unreplyable(conn: sqlite3.Connection | None = None) -> Mapping[str, Any
     the next run. Local only: no call to X, nothing posted."""
     from .. import stimuli
 
+    owned = conn is None
     conn = conn or _db()
-    skipped = 0
-    for row in conn.execute("SELECT id, text, conversation_id, post FROM x_mentions WHERE status = 'offered'").fetchall():
-        if replyable(conn, row["text"], row["conversation_id"], row["id"], row["post"]):
-            continue
-        stimuli.close("x", row["id"])
-        cur = conn.execute("UPDATE x_mentions SET status = 'skipped', note = ?, updated_at = ? WHERE id = ? AND status = 'offered'",
-                           (NOT_REPLYABLE, hand.now(), row["id"]))
-        skipped += cur.rowcount
-    return {"skipped": skipped}
+    try:
+        skipped = 0
+        for row in conn.execute("SELECT id, text, conversation_id, post FROM x_mentions WHERE status = 'offered'").fetchall():
+            if replyable(conn, row["text"], row["conversation_id"], row["id"], row["post"]):
+                continue
+            stimuli.close("x", row["id"])
+            cur = conn.execute("UPDATE x_mentions SET status = 'skipped', note = ?, updated_at = ? WHERE id = ? AND status = 'offered'",
+                               (NOT_REPLYABLE, hand.now(), row["id"]))
+            skipped += cur.rowcount
+        return {"skipped": skipped}
+    finally:
+        if owned:
+            conn.close()
 
 
 def _offer(post: Json) -> None:
@@ -231,13 +285,22 @@ def screen_queued(conn, counts: dict[str, int]) -> None:
     inbound guard (the lexicon, then the judge) makes it `pending` or `held`,
     as `_store` would have. Runs in the spine, beside the core; a judge that
     cannot be reached holds (and the guard's re-screen asks again later)."""
-    for row in conn.execute("SELECT post FROM x_mentions WHERE status = 'unscreened' ORDER BY CAST(id AS INTEGER)").fetchall():
-        post = json.loads(row["post"])
+    for row in conn.execute("SELECT id, post FROM x_mentions WHERE status = 'unscreened' ORDER BY CAST(id AS INTEGER), id").fetchall():
+        post = _parse_stored_post(row["post"])
+        if post is None:
+            changed = conn.execute(
+                "UPDATE x_mentions SET status = 'skipped', note = 'corrupt stored post', updated_at = ?"
+                " WHERE id = ? AND status = 'unscreened'",
+                (hand.now(), row["id"]),
+            ).rowcount
+            if changed:
+                counts["skipped"] += 1
+            continue
         verdict = _screen(post)
         status, note, hold_id = ("pending", None, None) if verdict.kind == "allow" else ("held", verdict.reason, verdict.hold_id)
         changed = conn.execute(
             "UPDATE x_mentions SET status = ?, note = ?, hold_id = ?, updated_at = ? WHERE id = ? AND status = 'unscreened'",
-            (status, note, hold_id, hand.now(), post["id"]),
+            (status, note, hold_id, hand.now(), row["id"]),
         ).rowcount
         if changed:
             counts[status] += 1
@@ -275,9 +338,12 @@ def _poll_due(conn, now: float) -> float | None:
     it every run) have passed since the last read that X answered."""
     every = number_setting("X_MENTIONS_POLL_HOURS", DEFAULT_POLL_HOURS, 0.0, 168.0) * 3600.0
     row = conn.execute("SELECT at FROM x_cursor WHERE name = ?", (POLL,)).fetchone()
-    if row is None or now - row["at"] >= every:
+    if row is None:
         return None
-    return row["at"] + every
+    last_at = _finite_ts(row["at"])
+    if last_at is None or last_at > now + 86400.0 or now - last_at >= every:
+        return None
+    return last_at + every
 
 
 def ingest(max_results: int | None = None, offer: bool = True, x: XApi | None = None, poll: bool = False) -> Mapping[str, Any]:
@@ -286,81 +352,113 @@ def ingest(max_results: int | None = None, offer: bool = True, x: XApi | None = 
     timeline for anything the webhook lost. The run in between makes no X
     call at all. Safe to run at any time and twice at once (a lock), and it
     never answers anyone."""
+    if max_results is not None:
+        if isinstance(max_results, bool) or not isinstance(max_results, int) or not (1 <= max_results <= 100):
+            raise hand.HandError("max_results must be an integer between 1 and 100")
     with hand.lock("x-ingest", timeout=60):
         conn = _db()
-        now = hand.now()
-        next_poll = None if poll else _poll_due(conn, now)
-        counts = {status: 0 for status in STATUSES}
-        posts: list[Json] = []
-        newest = None
-        paused: XPaused | None = None
-        row = conn.execute("SELECT since_id FROM x_cursor WHERE name = 'mentions'").fetchone()
-        since_id = row["since_id"] if row else None
-        if next_poll is None:
-            x = x or XApi.from_settings()
-            wanted = max_results if max_results is not None else int(number_setting("X_MENTIONS_MAX_RESULTS", 20, 5, 100))
-            try:
-                me = cache.reads(x).identity()
-                page = x.mentions_page(me["id"], since_id=since_id, max_results=wanted)
-            except XPaused as why:
-                # The cursor and the poll's clock stay put, so the timeline is
-                # read from here later; what the webhook queued goes on.
-                paused = why
-                page = {"posts": []}
-                me = {}
-            posts = page["posts"]
-            cache.remember(posts)
-            for post in sorted(posts, key=lambda p: int(p["id"])):
-                _store(conn, me, post, counts, now)
-            # Every post the page brought back is stored, so the cursor can move:
-            # a failed offer is retried from the row, not by reading X again.
-            newest = page.get("newestId") or (max((p["id"] for p in posts), key=int) if posts else None)
-            if newest:
-                _set_cursor(conn, "mentions", newest, now)
-            # Only a read X answered counts: a failed one is tried again next run.
-            if paused is None:
-                _set_cursor(conn, POLL, None, now)
-        screened = {status: 0 for status in STATUSES}
-        screen_queued(conn, screened)
-
-        offered, failed = 0, None
-        if offer:
-            drops = _open_drop_posts(conn)
-            for pending in conn.execute(
-                    "SELECT post, conversation_id FROM x_mentions WHERE status = 'pending' ORDER BY id").fetchall():
-                post = json.loads(pending["post"])
-                if pending["conversation_id"] in drops:
-                    # An entry to an open Tiny Drop: hands/giveaway reads it from
-                    # this row; answering every entry would be reply spam.
-                    conn.execute("UPDATE x_mentions SET status = 'skipped', note = 'drop entry', updated_at = ? WHERE id = ?",
-                                 (hand.now(), post["id"]))
-                    continue
-                if not replyable(conn, post.get("text"), pending["conversation_id"], post.get("id"), post):
-                    conn.execute("UPDATE x_mentions SET status = 'skipped', note = ?, updated_at = ? WHERE id = ?",
-                                 (NOT_REPLYABLE, hand.now(), post["id"]))
-                    continue
+        try:
+            now = hand.now()
+            next_poll = None if poll else _poll_due(conn, now)
+            counts = {status: 0 for status in STATUSES}
+            posts: list[Json] = []
+            newest = None
+            paused: XPaused | None = None
+            row = conn.execute("SELECT since_id FROM x_cursor WHERE name = 'mentions'").fetchone()
+            since_id = row["since_id"] if row else None
+            if next_poll is None:
+                x = x or XApi.from_settings()
+                wanted = max_results if max_results is not None else int(number_setting("X_MENTIONS_MAX_RESULTS", 20, 5, 100))
                 try:
-                    _offer(post)
-                except hand.CoreError as exc:
-                    # The rest would fail the same way; the next run retries.
-                    failed = str(exc)
-                    break
-                conn.execute(
-                    "UPDATE x_mentions SET status = 'offered', updated_at = ? WHERE id = ?", (hand.now(), post["id"])
-                )
-                offered += 1
-        new = {status: n for status, n in counts.items() if n}
-        result: dict[str, Any] = {"read": len(posts), "new": new, "offered": offered, "cursor": newest or since_id}
-        if any(screened.values()):
-            result["screened"] = {status: n for status, n in screened.items() if n}
-        if next_poll is not None:
-            result["poll"] = {"skipped": True, "next_at": rules.iso(next_poll)}
-        if paused is not None:
-            result["poll"] = {"skipped": True, **paused.detail}
-        if failed:
-            _warn(f"offer failed, left pending: {failed}")
-            result["offer_error"] = failed
-        return result
+                    me = cache.reads(x).identity()
+                    page = x.mentions_page(me["id"], since_id=since_id, max_results=wanted)
+                except XPaused as why:
+                    # The cursor and the poll's clock stay put, so the timeline is
+                    # read from here later; what the webhook queued goes on.
+                    paused = why
+                    page = {"posts": []}
+                    me = {}
+                raw_posts = page.get("posts") if isinstance(page, Mapping) else []
+                posts = [p for p in (raw_posts or [])
+                         if isinstance(p, Mapping) and _id_int(p.get("id")) is not None and isinstance(p.get("text"), str)]
+                cache.remember(posts)
+                for post in sorted(posts, key=lambda p: _id_int(p["id"]) or 0):
+                    _store(conn, me, post, counts, now)
+                # Every post the page brought back is stored, so the cursor can move
+                # monotonically forward: a failed offer is retried from the row, not
+                # by reading X again, and an older or malformed newestId cannot rewind.
+                cand_ids: list[tuple[int, str]] = []
+                page_newest = page.get("newestId") if isinstance(page, Mapping) else None
+                page_newest_int = _id_int(page_newest)
+                if page_newest_int is not None:
+                    cand_ids.append((page_newest_int, str(page_newest)))
+                for p in posts:
+                    pid = _id_int(p["id"])
+                    if pid is not None:
+                        cand_ids.append((pid, str(p["id"])))
+                if cand_ids:
+                    best_int, best_str = max(cand_ids, key=lambda pair: pair[0])
+                    prev_int = _id_int(since_id)
+                    if prev_int is None or best_int > prev_int:
+                        newest = best_str
+                        _set_cursor(conn, "mentions", newest, now)
+                # Only a read X answered counts: a failed one is tried again next run.
+                if paused is None:
+                    _set_cursor(conn, POLL, None, now)
+            screened = {status: 0 for status in STATUSES}
+            screen_queued(conn, screened)
+
+            offered, failed = 0, None
+            if offer:
+                drops = _open_drop_posts(conn)
+                for pending in conn.execute(
+                        "SELECT id, post, conversation_id FROM x_mentions WHERE status = 'pending'"
+                        " ORDER BY CAST(id AS INTEGER), id").fetchall():
+                    post = _parse_stored_post(pending["post"])
+                    if post is None:
+                        conn.execute(
+                            "UPDATE x_mentions SET status = 'skipped', note = 'corrupt stored post', updated_at = ?"
+                            " WHERE id = ? AND status = 'pending'",
+                            (hand.now(), pending["id"]),
+                        )
+                        continue
+                    if pending["conversation_id"] in drops:
+                        # An entry to an open Tiny Drop: hands/giveaway reads it from
+                        # this row; answering every entry would be reply spam.
+                        conn.execute("UPDATE x_mentions SET status = 'skipped', note = 'drop entry', updated_at = ?"
+                                     " WHERE id = ? AND status = 'pending'",
+                                     (hand.now(), pending["id"]))
+                        continue
+                    if not replyable(conn, post.get("text"), pending["conversation_id"], post.get("id"), post):
+                        conn.execute("UPDATE x_mentions SET status = 'skipped', note = ?, updated_at = ?"
+                                     " WHERE id = ? AND status = 'pending'",
+                                     (NOT_REPLYABLE, hand.now(), pending["id"]))
+                        continue
+                    try:
+                        _offer(post)
+                    except hand.CoreError as exc:
+                        # The rest would fail the same way; the next run retries.
+                        failed = str(exc)
+                        break
+                    conn.execute(
+                        "UPDATE x_mentions SET status = 'offered', updated_at = ? WHERE id = ? AND status = 'pending'",
+                        (hand.now(), pending["id"]),
+                    )
+                    offered += 1
+            new = {status: n for status, n in counts.items() if n}
+            result: dict[str, Any] = {"read": len(posts), "new": new, "offered": offered, "cursor": newest or since_id}
+            if any(screened.values()):
+                result["screened"] = {status: n for status, n in screened.items() if n}
+            if next_poll is not None:
+                result["poll"] = {"skipped": True, "next_at": rules.iso(next_poll)}
+            if paused is not None:
+                result["poll"] = {"skipped": True, **paused.detail}
+            if failed:
+                _warn(f"offer failed, left pending: {failed}")
+                result["offer_error"] = failed
+            return result
+        finally:
+            conn.close()
 
 
 #: The mentions `requests` reads for asks to build: every row the guard let
@@ -373,6 +471,7 @@ def note_requests(limit: int = 200) -> Mapping[str, Any]:
     """Reads the stored mentions (never X again: `ingest` already has them)
     for asks to build something and records each in `build_requests`, once
     per mention. Answers nobody."""
+    limit = _positive_limit(limit)
     from .. import requests as build_requests
 
     conn = open_db(SCHEMA + build_requests.SCHEMA)
@@ -395,25 +494,39 @@ def note_requests(limit: int = 200) -> Mapping[str, Any]:
 
 def mentions_list(status: str | None = None, limit: int = 50) -> Mapping[str, Any]:
     """The queue, newest first."""
+    limit = _positive_limit(limit)
+    if status is not None and (not isinstance(status, str) or status not in STATUSES):
+        raise hand.HandError(f"status must be one of {', '.join(STATUSES)}")
     conn = _db()
-    query = "SELECT id, author_username, text, status, note, hold_id FROM x_mentions"
-    params: tuple[Any, ...] = ()
-    if status:
-        query += " WHERE status = ?"
-        params = (status,)
-    rows = conn.execute(query + " ORDER BY CAST(id AS INTEGER) DESC LIMIT ?", (*params, limit)).fetchall()
-    return {"mentions": [{k: r[k] for k in r.keys() if r[k] is not None} for r in rows]}
+    try:
+        query = "SELECT id, author_username, text, status, note, hold_id FROM x_mentions"
+        params: tuple[Any, ...] = ()
+        if status:
+            query += " WHERE status = ?"
+            params = (status,)
+        rows = conn.execute(query + " ORDER BY CAST(id AS INTEGER) DESC LIMIT ?", (*params, limit)).fetchall()
+        return {"mentions": [{k: r[k] for k in r.keys() if r[k] is not None} for r in rows]}
+    finally:
+        conn.close()
 
 
 def mark(post_id: str, status: str, note: str | None = None) -> Mapping[str, Any]:
     """Records what became of a mention after its draft."""
-    if status not in MARKS:
+    if not isinstance(post_id, str) or not post_id.strip():
+        raise hand.HandError("post_id must be a non-empty string")
+    if not isinstance(status, str) or status not in MARKS:
         raise hand.HandError(f"status must be one of {', '.join(MARKS)}")
+    if note is not None and not isinstance(note, str):
+        raise hand.HandError("note must be a string or None")
     conn = _db()
-    changed = conn.execute(
-        "UPDATE x_mentions SET status = ?, note = ?, updated_at = ? WHERE id = ?",
-        (status, note, hand.now(), post_id),
-    ).rowcount
+    try:
+        with hand.transaction(conn):
+            changed = conn.execute(
+                "UPDATE x_mentions SET status = ?, note = ?, updated_at = ? WHERE id = ?",
+                (status, note, hand.now(), post_id),
+            ).rowcount
+    finally:
+        conn.close()
     if not changed:
         raise hand.Refused("unknown mention", id=post_id)
     from .. import stimuli
@@ -428,12 +541,21 @@ def release_held(post_id: str, hold_id: int) -> bool:
     offer, once the guard's re-screen found it clean. Only a row held by that
     very hold moves; False when there is none (answered, skipped, gone, or
     held for another reason)."""
+    if not isinstance(post_id, str) or not post_id.strip():
+        return False
+    if isinstance(hold_id, bool) or not isinstance(hold_id, int) or not (0 <= hold_id <= _SQLITE_INT64_MAX):
+        return False
     conn = _db()
-    changed = conn.execute(
-        "UPDATE x_mentions SET status = 'pending', note = ?, updated_at = ? WHERE id = ? AND status = 'held' AND hold_id = ?",
-        ("released: the guard re-screened it clean", hand.now(), post_id, hold_id),
-    ).rowcount
-    return changed == 1
+    try:
+        with hand.transaction(conn):
+            changed = conn.execute(
+                "UPDATE x_mentions SET status = 'pending', note = ?, updated_at = ?"
+                " WHERE id = ? AND status = 'held' AND hold_id = ?",
+                ("released: the guard re-screened it clean", hand.now(), post_id, hold_id),
+            ).rowcount
+        return changed == 1
+    finally:
+        conn.close()
 
 
 def _warn(message: str) -> None:
