@@ -95,7 +95,10 @@ def _line(value: Any, name: str, most: int) -> str:
 
 def _whole(value: Any, name: str, low: int, high: int) -> int:
     if isinstance(value, str) and value.strip().isdecimal():
-        value = int(value.strip())
+        try:
+            value = int(value.strip())
+        except ValueError:  # more digits than int() converts: still a string, refused below
+            pass
     if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
         raise hand.HandError(f'"{name}" is a whole number from {low} to {high}')
     return value
@@ -189,7 +192,8 @@ def measure(conn: sqlite3.Connection, exp: Mapping[str, Any]) -> Json:
     untagged with its format) measured between its proposal and its
     deadline, against the surface's other writes of the same kinds.
     `written` counts the same writes whether or not they are measured yet;
-    `pending` is those still waiting for their first metrics row."""
+    `pending` is those whose metric is not measured yet: no metrics row, or
+    on `views` a row without impressions."""
     until = min(hand.now(), float(exp["deadline_at"]))
     since = float(exp["proposed_at"])
     read = board.x_writes if exp["surface"] == "x" else board.moltbook_writes
@@ -211,7 +215,7 @@ def measure(conn: sqlite3.Connection, exp: Mapping[str, Any]) -> Json:
         "baseline_n": len(base),
         "baseline_avg": _num(sum(base) / len(base)) if base else None,
         "written": written,
-        "pending": max(0, written - len(mine)),
+        "pending": max(0, written - len(got)),
         "enough": len(got) >= int(exp["posts"]),
         "past_deadline": hand.now() >= float(exp["deadline_at"]),
     }
@@ -246,8 +250,9 @@ def _why_expired(row: Mapping[str, Any], got: Mapping[str, Any]) -> str | None:
         return (f"auto: the deadline passed with {got['n']} of {row['posts']} planned posts measured;"
                 " too few for a verdict")
     if got["past_deadline"] and now >= float(row["deadline_at"]) + GRACE_DAYS * DAY:
+        against = "no other posts to compare with" if got["baseline_avg"] is None else f"against {got['baseline_avg']}"
         return (f"auto: {got['n']} posts were measured but no verdict came {GRACE_DAYS} days past the deadline"
-                f" (avg {got['avg']} against {got['baseline_avg']})")
+                f" (avg {got['avg']}, {against})")
     return None
 
 
@@ -271,22 +276,30 @@ def _expire(conn: sqlite3.Connection) -> list[Json]:
 def score(exp_id: int | None = None) -> Json:
     """Scores the open experiments (or one) and records the numbers. `due`
     is true once the planned posts are measured or the deadline has passed:
-    then it is time to conclude."""
+    then it is time to conclude. One already concluded is never due, and its
+    recorded numbers stay as they were."""
     conn = db()
     try:
         with hand.transaction(conn):
             expired = _expire(conn)
-        if exp_id is not None:
-            rows = [_row(conn, exp_id)]
-        else:
-            rows = conn.execute("SELECT * FROM experiments WHERE status = 'open' ORDER BY id").fetchall()
-        out = []
-        for row in rows:
-            got = measure(conn, row)
-            if row["status"] == "open":
-                _store(conn, row["id"], got)
-            out.append({"id": row["id"], "surface": row["surface"], "format": row["format"], "metric": row["metric"],
-                        "posts": row["posts"], **got, "due": got["enough"] or got["past_deadline"]})
+        # The write lock is held from reading a status to storing its numbers,
+        # so a conclude in another process cannot land in between and have the
+        # numbers its verdict rests on overwritten. Apart from the expiry
+        # above, which an unknown id must not undo.
+        with hand.transaction(conn):
+            if exp_id is not None:
+                rows = [_row(conn, exp_id)]
+            else:
+                rows = conn.execute("SELECT * FROM experiments WHERE status = 'open' ORDER BY id").fetchall()
+            out = []
+            for row in rows:
+                got = measure(conn, row)
+                is_open = row["status"] == "open"
+                if is_open:
+                    _store(conn, row["id"], got)
+                out.append({"id": row["id"], "surface": row["surface"], "format": row["format"],
+                            "metric": row["metric"], "posts": row["posts"], **got,
+                            "due": is_open and (got["enough"] or got["past_deadline"])})
     finally:
         conn.close()
     return {"scored": out, "expired": expired}

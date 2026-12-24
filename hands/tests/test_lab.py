@@ -6,10 +6,12 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 from x import support  # noqa: F401  (puts hands/lib on the path)
@@ -211,6 +213,70 @@ class LabTest(unittest.TestCase):
         self.at(T0 + ledger.STALE_DAYS * DAY)
         self.assertEqual(ledger.score()["expired"], [])
         self.assertEqual([(i["id"], i["status"]) for i in ledger.listing()["experiments"]], [(1, "open")])
+
+    def test_score_holds_the_write_lock_from_reading_to_storing(self):
+        # A conclude landing between score's read and its write had the numbers its verdict rests on overwritten.
+        ledger.propose(body(posts=1))
+        self.x_post("1", 9, T0 + 1000, fmt="take")
+        self.at(T0 + 2 * DAY)
+        real, attempts = ledger.measure, []
+
+        def measure(conn, row):
+            got = real(conn, row)
+            other = sqlite3.connect(hand.state_dir() / "hands.db", timeout=0, isolation_level=None)
+            try:
+                other.execute("BEGIN IMMEDIATE")
+                other.execute("ROLLBACK")
+                attempts.append("free")
+            except sqlite3.OperationalError:
+                attempts.append("locked")
+            finally:
+                other.close()
+            return got
+
+        with unittest.mock.patch.object(ledger, "measure", measure):
+            ledger.score()
+        self.assertEqual(attempts, ["locked", "locked"])  # the expiry's pass, then the scoring's
+
+    def test_a_concluded_experiment_is_never_due_and_keeps_its_numbers(self):
+        ledger.propose(body(posts=1))
+        self.x_post("1", 9, T0 + 1000, fmt="take")
+        self.at(T0 + 2 * DAY)
+        self.assertIs(ledger.score(1)["scored"][0]["due"], True)
+        ledger.conclude({"id": 1, "verdict": "works", "lesson": "takes win"})
+        self.x_post("2", 1, T0 + 2 * DAY, fmt="take")
+        self.at(T0 + 3 * DAY)
+        self.assertIs(ledger.score(1)["scored"][0]["due"], False)
+        self.assertEqual([(i["n"], i["avg"]) for i in ledger.lessons()["lessons"]], [(1, 9.0)])
+
+    def test_a_post_without_impressions_yet_is_pending_on_views(self):
+        # Its metrics row had likes but no impressions, so it counted neither as measured nor as pending.
+        ledger.propose(body(metric="views", posts=1, deadline_days=2))
+        self.x_post("1", 4, T0 + 1000, fmt="take")
+        x_metrics.db().execute("UPDATE x_post_metrics SET impressions = NULL")
+        self.at(T0 + 2 * DAY + 60)
+        out = ledger.score()
+        self.assertEqual(out["expired"], [])
+        self.assertEqual([(s["n"], s["pending"]) for s in out["scored"]], [(0, 1)])
+        self.at(T0 + (2 + ledger.GRACE_DAYS) * DAY)
+        self.assertEqual([e["id"] for e in ledger.score()["expired"]], [1])  # the grace still ends it
+
+    def test_an_expiry_lesson_without_a_baseline_says_so(self):
+        ledger.propose(body(posts=1, deadline_days=2))
+        self.x_post("1", 4, T0 + 1000, fmt="take")
+        self.at(T0 + (2 + ledger.GRACE_DAYS) * DAY)
+        ledger.score()
+        lesson = ledger.lessons()["lessons"][0]["lesson"]
+        self.assertIn("(avg 4, no other posts to compare with)", lesson)
+        self.assertNotIn("None", lesson)
+
+    def test_a_number_too_long_to_convert_is_a_hand_error(self):
+        # int() raises ValueError past 4300 digits, which the dream's lab operations do not catch.
+        huge = "9" * 5000
+        for call, bad in ((ledger.propose, body(posts=huge)), (ledger.propose, body(deadline_days=huge)),
+                          (ledger.conclude, {"id": huge, "verdict": "unclear", "lesson": "x"})):
+            with self.assertRaises(hand.HandError):
+                call(bad)
 
     def test_cli(self):
         def run(*argv, stdin=None):
