@@ -42,6 +42,10 @@ CREATE TABLE IF NOT EXISTS people_promises (
     note         TEXT
 );
 CREATE INDEX IF NOT EXISTS people_promises_who ON people_promises (surface, who, status);
+CREATE TABLE IF NOT EXISTS people_meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 """
 
 #: Where people write to Teeny (the stimuli surfaces with a person behind them).
@@ -128,12 +132,19 @@ def _legacy_key(who: str) -> str:
     return who.strip().lstrip("@").strip().lower()
 
 
+_LEGACY_KEY_MIGRATION = "legacy_keys_v1"
+
+
 def _reconcile_legacy_promises(conn: sqlite3.Connection) -> None:
     """Re-home promises saved under the old truncated email key (e.g.
-    `brien@example.org` for `pat.o'brien@example.org`) whenever the original
-    sender can be identified unambiguously from saved stimuli."""
+    `brien@example.org` for `pat.o'brien@example.org`) once per database
+    whenever the original sender can be identified unambiguously."""
+    if conn.execute("SELECT 1 FROM people_meta WHERE key = ?", (_LEGACY_KEY_MIGRATION,)).fetchone():
+        return
     rows = conn.execute("SELECT id, surface, who, ref FROM people_promises").fetchall()
     if not rows:
+        with hand.transaction(conn):
+            conn.execute("INSERT OR IGNORE INTO people_meta (key, value) VALUES (?, '1')", (_LEGACY_KEY_MIGRATION,))
         return
     surfaces = sorted({r["surface"] for r in rows})
     marks = ",".join("?" for _ in surfaces)
@@ -172,9 +183,10 @@ def _reconcile_legacy_promises(conn: sqlite3.Connection) -> None:
             target = next(iter(cands))
         if target is not None:
             updates.append((target, r["id"]))
-    if updates:
-        with hand.transaction(conn):
+    with hand.transaction(conn):
+        if updates:
             conn.executemany("UPDATE people_promises SET who = ? WHERE id = ?", updates)
+        conn.execute("INSERT OR IGNORE INTO people_meta (key, value) VALUES (?, '1')", (_LEGACY_KEY_MIGRATION,))
 
 
 def key(who: str) -> str:

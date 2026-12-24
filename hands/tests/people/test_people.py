@@ -189,6 +189,9 @@ class PromiseTest(Scratch):
         text = "\n".join(records.prompt_block(batch))
         self.assertIn("pat.o'brien@example.org on mail", text)
         self.assertIn("send the deck", text)
+        # Migration marker is recorded so later db() opens do not rescan stimuli.
+        with mock.patch.object(records, "_legacy_key", side_effect=AssertionError("should not rescan")):
+            self.assertEqual(records.record("mail", "pat.o'brien@example.org")["messages"], 1)
 
     def test_a_promise_whose_follow_up_fails_rolls_back_atomically(self):
         self.regulars()
