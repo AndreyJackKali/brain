@@ -82,7 +82,10 @@ TREND_STORIES = 4
 TREND_POSTS_PER_STORY = 2
 TREND_MAX_AGE_HOURS = 24.0
 #: An X post's address, as Digg lists it: the handle and the post id.
-_STATUS_URL = re.compile(r"^https://(?:www\.|mobile\.)?(?:x|twitter)\.com/([A-Za-z0-9_]{1,15})/status/([0-9]{1,25})(?:[/?#].*)?$")
+_STATUS_URL = re.compile(
+    r"^https://(?:www\.|mobile\.)?(?:x|twitter)\.com/([A-Za-z0-9_]{1,15})/status/([0-9]{1,25})(?:[/?#].*)?$",
+    re.IGNORECASE,
+)
 
 _HANDLE = re.compile(r"^@?([A-Za-z0-9_]{1,15})$")
 
@@ -184,10 +187,21 @@ def _search_time(seconds: float) -> str:
 
 
 def _created(post: Mapping[str, Any]) -> float | None:
-    try:
-        return datetime.fromisoformat(str(post.get("createdAt")).replace("Z", "+00:00")).timestamp()
-    except ValueError:
+    raw = post.get("createdAt")
+    if not isinstance(raw, str) or not raw.strip():
         return None
+    try:
+        dt = datetime.fromisoformat(re.sub(r"[Zz]$", "+00:00", raw.strip()))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def _post_id_key(post: Mapping[str, Any]) -> int:
+    pid = post.get("id")
+    return int(pid) if isinstance(pid, str) and pid.isdigit() else 0
 
 
 def _quoted_recently(conn: sqlite3.Connection) -> tuple[set[str], set[str]]:
@@ -212,16 +226,22 @@ def quoted() -> Json:
     studio leaves their posts out of what it may quote, since a quote of
     them would be skipped here or refused by `check_peer_rotation`. A read
     of the ledger: it writes nothing and calls no one."""
-    _, handles = _quoted_recently(_db())
+    conn = _db()
+    try:
+        _, handles = _quoted_recently(conn)
+    finally:
+        conn.close()
     return {"days": QUOTED_DAYS, "handles": sorted(handles)}
 
 
-def _reused(conn: sqlite3.Connection, reuse_hours: float, max_age_hours: float, skip_quoted: bool) -> list[Json] | None:
+def _reused(conn: sqlite3.Connection, reuse_hours: float, max_age_hours: float, skip_quoted: bool,
+            wanted: Mapping[str, str], per_peer: int) -> list[Json] | None:
     """The posts of a peers search younger than `reuse_hours`, from the kept
     reads, or None when there is none (then `read` searches). X bills a search
     per post it returns, so the third run of the day draws on the second's
-    read instead of paying again. Held to what a fresh read is: the age, and
-    with `skip_quoted` the authors quoted since."""
+    read instead of paying again. Held to what a fresh read is: the current
+    peer list, `per_peer`, the age, and with `skip_quoted` the authors quoted
+    since."""
     if reuse_hours <= 0:
         return None
     now = hand.now()
@@ -230,20 +250,35 @@ def _reused(conn: sqlite3.Connection, reuse_hours: float, max_age_hours: float, 
         return None
     quoted_ids, quoted_handles = _quoted_recently(conn) if skip_quoted else (set(), set())
     since = now - max_age_hours * 3600.0
-    posts: list[Json] = []
+    raw_posts: list[Json] = []
     for row in conn.execute("SELECT post FROM x_peer_reads WHERE source = 'peer' AND read_at >= ? AND post IS NOT NULL",
                             (last - 60.0,)):
         try:
             post = json.loads(row[0])
         except ValueError:
             continue
+        if not isinstance(post, dict) or not rules.is_x_id(post.get("id")):
+            continue
+        raw_posts.append(post)
+    posts: list[Json] = []
+    per: dict[str, int] = {}
+    seen: set[str] = set()
+    for post in sorted(raw_posts, key=_post_id_key, reverse=True):
+        pid = post["id"]
+        author = str(post.get("authorUsername") or "").lower()
+        if author not in wanted or pid in seen:
+            continue
+        seen.add(pid)
         created = _created(post)
         if created is not None and created < since:
             continue
-        if skip_quoted and (post.get("authorId") in quoted_ids or str(post.get("authorUsername") or "").lower() in quoted_handles):
+        if skip_quoted and (post.get("authorId") in quoted_ids or author in quoted_handles):
             continue
+        if per.get(author, 0) >= per_peer:
+            continue
+        per[author] = per.get(author, 0) + 1
         posts.append(post)
-    return sorted(posts, key=lambda p: int(p["id"]), reverse=True)
+    return posts
 
 
 def read(max_age_hours: float = 8.0, per_peer: int = 2, skip_quoted: bool = False, x: XApi | None = None,
@@ -264,78 +299,82 @@ def read(max_age_hours: float = 8.0, per_peer: int = 2, skip_quoted: bool = Fals
     if skipped:
         out["skipped"] = skipped
     names = names[:PEERS_MAX]
-    conn = _db()
-    if not names:
-        _remember_read(conn, [])
-        out["posts"] = []
-        return out
-    again = _reused(conn, reuse_hours, max_age_hours, skip_quoted)
-    if again is not None:
-        out["posts"] = again
-        out["reused"] = True
-        return out
-    now = hand.now()
-    since = now - max_age_hours * 3600.0
-    reads = cache.reads(x)
-    with hand.transaction(conn):
-        conn.execute("DELETE FROM x_peer_searches WHERE at < ?", (now - 7 * 86400.0,))
-        conn.execute("INSERT INTO x_peer_searches (at) VALUES (?)", (now,))
-    found: list[Json] = []
-    errors: list[Json] = []
-    for chunk, query in queries(names):
-        options = SearchOptions(
-            max_results=min(100, max(10, per_peer * len(chunk))),
-            start_time=_search_time(since),
-            sort_order="recency",
-        )
-        try:
-            found += reads.search_posts(query, options)
-        except XError as error:
-            errors.append({"peers": chunk, "error": str(error)})
-            if isinstance(error, XPaused):
-                # X was not searched, so `reuse_hours` must not read an empty search back.
-                conn.execute("DELETE FROM x_peer_searches WHERE at = ?", (now,))
-                break
-            if error.status == 429:
-                break
     wanted = {n.lower(): n for n in names}
-    quoted_ids, quoted_handles = _quoted_recently(conn) if skip_quoted else (set(), set())
-    left_out: list[str] = []
-    per: dict[str, int] = {}
-    kept: list[Json] = []
-    seen: set[str] = set()
-    for post in sorted(found, key=lambda p: int(p["id"]), reverse=True):
-        author = str(post.get("authorUsername") or "").lower()
-        if author not in wanted or post["id"] in seen:
-            continue
-        seen.add(post["id"])
-        created = _created(post)
-        if created is not None and created < since:
-            continue
-        if skip_quoted and (post.get("authorId") in quoted_ids or author in quoted_handles):
-            if wanted[author] not in left_out:
-                left_out.append(wanted[author])
-            continue
-        if per.get(author, 0) >= per_peer:
-            continue
-        per[author] = per.get(author, 0) + 1
-        kept.append(post)
-    held = 0
-    screened: list[Json] = []
-    for post in kept:
-        if mentions._screen(post).kind == "allow":
-            screened.append(post)
-        else:
-            held += 1
-    _remember_read(conn, screened)
-    out["posts"] = screened
-    if held:
-        out["held"] = held
-    if left_out:
-        out["quoted_recently"] = sorted(left_out, key=str.lower)
-    if errors:
-        out["errors"] = errors
-    return out
+    conn = _db()
+    try:
+        if not names or per_peer <= 0:
+            _remember_read(conn, [])
+            out["posts"] = []
+            return out
+        again = _reused(conn, reuse_hours, max_age_hours, skip_quoted, wanted, per_peer)
+        if again is not None:
+            out["posts"] = again
+            out["reused"] = True
+            return out
+        now = hand.now()
+        since = now - max_age_hours * 3600.0
+        reads = cache.reads(x)
+        found: list[Json] = []
+        errors: list[Json] = []
+        for chunk, query in queries(names):
+            options = SearchOptions(
+                max_results=min(100, max(10, per_peer * len(chunk))),
+                start_time=_search_time(since),
+                sort_order="recency",
+            )
+            try:
+                found += reads.search_posts(query, options)
+            except XError as error:
+                errors.append({"peers": chunk, "error": str(error)})
+                if isinstance(error, XPaused) or error.status == 429:
+                    break
+        # Record a completed search only when every chunk succeeded, so an X
+        # pause, 429, or transient outage never leaves `reuse_hours` reading an
+        # empty or partial search back.
+        if not errors:
+            with hand.transaction(conn):
+                conn.execute("DELETE FROM x_peer_searches WHERE at < ?", (now - 7 * 86400.0,))
+                conn.execute("INSERT INTO x_peer_searches (at) VALUES (?)", (now,))
+        quoted_ids, quoted_handles = _quoted_recently(conn) if skip_quoted else (set(), set())
+        left_out: list[str] = []
+        per: dict[str, int] = {}
+        kept: list[Json] = []
+        seen: set[str] = set()
+        valid_found = [p for p in found if isinstance(p, Mapping) and rules.is_x_id(p.get("id"))]
+        for post in sorted(valid_found, key=_post_id_key, reverse=True):
+            author = str(post.get("authorUsername") or "").lower()
+            if author not in wanted or post["id"] in seen:
+                continue
+            seen.add(post["id"])
+            created = _created(post)
+            if created is not None and created < since:
+                continue
+            if skip_quoted and (post.get("authorId") in quoted_ids or author in quoted_handles):
+                if wanted[author] not in left_out:
+                    left_out.append(wanted[author])
+                continue
+            if per.get(author, 0) >= per_peer:
+                continue
+            per[author] = per.get(author, 0) + 1
+            kept.append(post)
+        held = 0
+        screened: list[Json] = []
+        for post in kept:
+            if mentions._screen(post).kind == "allow":
+                screened.append(post)
+            else:
+                held += 1
+        _remember_read(conn, screened)
+        out["posts"] = screened
+        if held:
+            out["held"] = held
+        if left_out:
+            out["quoted_recently"] = sorted(left_out, key=str.lower)
+        if errors:
+            out["errors"] = errors
+        return out
+    finally:
+        conn.close()
 
 
 def _remember_read(conn: sqlite3.Connection, posts: Sequence[Mapping[str, Any]], source: str = "peer") -> None:
@@ -395,57 +434,67 @@ def trending(max_age_hours: float = TREND_MAX_AGE_HOURS, stories: int = TREND_ST
     except Exception as exc:  # noqa: BLE001 - another hand's outage is never this read's failure
         out["unavailable"] = f"{type(exc).__name__}: {exc}"[:300]
         return out
+    if not isinstance(board, Mapping):
+        out["unavailable"] = "trend hand returned an unreadable response"
+        return out
     if board.get("unavailable"):
         out["trend_unavailable"] = board["unavailable"]
     conn = _db()
-    since = hand.now() - max_age_hours * 3600.0
-    own = hand.x_handle().lower()
-    _, quoted_handles = _quoted_recently(conn) if skip_quoted else (set(), set())
-    found: list[Json] = []
-    seen: set[str] = set()
-    left_out: list[str] = []
-    for story in (board.get("stories") or [])[:stories]:
-        if not isinstance(story, Mapping):
-            continue
-        for listed in (story.get("posts") or [])[:per_story]:
-            if not isinstance(listed, Mapping):
+    try:
+        since = hand.now() - max_age_hours * 3600.0
+        own = hand.x_handle().lower()
+        _, quoted_handles = _quoted_recently(conn) if skip_quoted else (set(), set())
+        found: list[Json] = []
+        seen: set[str] = set()
+        left_out: list[str] = []
+        raw_stories = board.get("stories")
+        story_list = raw_stories[:max(0, stories)] if isinstance(raw_stories, list) else []
+        for story in story_list:
+            if not isinstance(story, Mapping):
                 continue
-            match = _STATUS_URL.match(str(listed.get("url") or ""))
-            text = listed.get("text")
-            if not match or match.group(2) in seen or not isinstance(text, str) or not text.strip():
-                continue
-            author, post_id = match.group(1), match.group(2)
-            seen.add(post_id)
-            if author.lower() == own:
-                continue
-            created = _created({"createdAt": listed.get("at")}) if listed.get("at") else None
-            if created is not None and created < since:
-                continue
-            if skip_quoted and author.lower() in quoted_handles:
-                if author not in left_out:
-                    left_out.append(author)
-                continue
-            post: Json = {"id": post_id, "text": text, "authorUsername": author}
-            if listed.get("by"):
-                post["authorName"] = listed["by"]
-            if listed.get("at"):
-                post["createdAt"] = listed["at"]
-            post["story"] = {k: story[k] for k in ("id", "title", "rank", "score") if k in story}
-            found.append(post)
-    held = 0
-    screened: list[Json] = []
-    for post in found:
-        if mentions._screen(post).kind == "allow":
-            screened.append(post)
-        else:
-            held += 1
-    _remember_read(conn, screened, source="trend")
-    out["posts"] = screened
-    if held:
-        out["held"] = held
-    if left_out:
-        out["quoted_recently"] = sorted(left_out, key=str.lower)
-    return out
+            raw_posts = story.get("posts")
+            post_list = raw_posts[:max(0, per_story)] if isinstance(raw_posts, list) else []
+            for listed in post_list:
+                if not isinstance(listed, Mapping):
+                    continue
+                match = _STATUS_URL.match(str(listed.get("url") or "").strip())
+                text = listed.get("text")
+                if not match or match.group(2) in seen or not isinstance(text, str) or not text.strip():
+                    continue
+                author, post_id = match.group(1), match.group(2)
+                seen.add(post_id)
+                if author.lower() == own:
+                    continue
+                created = _created({"createdAt": listed.get("at")}) if listed.get("at") else None
+                if created is not None and created < since:
+                    continue
+                if skip_quoted and author.lower() in quoted_handles:
+                    if author not in left_out:
+                        left_out.append(author)
+                    continue
+                post: Json = {"id": post_id, "text": text, "authorUsername": author}
+                if listed.get("by"):
+                    post["authorName"] = listed["by"]
+                if listed.get("at"):
+                    post["createdAt"] = listed["at"]
+                post["story"] = {k: story[k] for k in ("id", "title", "rank", "score") if k in story}
+                found.append(post)
+        held = 0
+        screened: list[Json] = []
+        for post in found:
+            if mentions._screen(post).kind == "allow":
+                screened.append(post)
+            else:
+                held += 1
+        _remember_read(conn, screened, source="trend")
+        out["posts"] = screened
+        if held:
+            out["held"] = held
+        if left_out:
+            out["quoted_recently"] = sorted(left_out, key=str.lower)
+        return out
+    finally:
+        conn.close()
 
 
 # --- suggest ----------------------------------------------------------------------------------
@@ -498,7 +547,8 @@ def _body(body: Any) -> tuple[list[Json], list[str]]:
     raw = body.get("candidates")
     if not isinstance(raw, list) or not 1 <= len(raw) <= MAX_CANDIDATES:
         raise hand.HandError(f'"candidates" is a list of 1 to {MAX_CANDIDATES} suggestions')
-    media_ids = body.get("media_ids") or []
+    raw_media = body.get("media_ids")
+    media_ids = [] if raw_media is None else raw_media
     if not isinstance(media_ids, list) or not all(isinstance(m, str) and m for m in media_ids):
         raise hand.HandError('"media_ids" must be a list of media ids')
     return [_candidate(c) for c in raw], list(media_ids)
@@ -532,7 +582,9 @@ def _bar(conn: sqlite3.Connection, top: Json, media_ids: Sequence[str] = ()) -> 
     if top["format"] == "meme" and not media_ids and not hand.dry_run():
         return "meme", "the meme could not be made, and a meme quote is not posted without its picture; kept, not posted"
     if top["format"] == "visit":
-        last = conn.execute("SELECT max(at) FROM x_peer_candidates WHERE status = 'posted' AND format = 'visit'").fetchone()[0]
+        last = conn.execute(
+            "SELECT max(at) FROM x_peer_candidates WHERE status IN ('posted', 'posting') AND format = 'visit'"
+        ).fetchone()[0]
         if last is not None and last > now - VISIT_DAYS * 86400.0:
             return "visit", f"a visit went out {rules.iso(last)}; one a week, the next from {rules.iso(last + VISIT_DAYS * 86400.0)}"
     return None
@@ -589,47 +641,50 @@ def suggest(body: Any, x: XApi | None = None) -> Json:
     live = not hand.dry_run()
     check_paused()  # before anything is kept or judged: the same suggestions may come again later
     conn = _db()
-    with hand.lock("x-peer-suggest"):
-        bar = (("editor", f"the studio's editor passed on it: {vetoed}; kept, not posted") if vetoed else None) \
-            or _bar(conn, top, media_ids) or _reacts(conn, top, body.get("meme"))
-        status = "skipped" if bar else ("posting" if live else "kept")
-        batch = secrets.token_hex(6)
-        now = hand.now()
-        ids: list[int] = []
-        if live:
-            with hand.transaction(conn):
-                for rank, c in enumerate(candidates):
-                    ids.append(conn.execute(
-                        "INSERT INTO x_peer_candidates (batch, rank, quote_of, author, text, relevance, why, source, format,"
-                        " status, rule, reason, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                        (batch, rank, c["quote_of"], _author(conn, c["quote_of"]), c["text"], c["relevance"], c["why"],
-                         c["source"], c["format"], status if rank == top_rank else "kept",
-                         bar[0] if bar and rank == top_rank else None, bar[1] if bar and rank == top_rank else None, now),
-                    ).lastrowid)
-        out: Json = {"stored": len(ids), "top": top_rank}
-        if not live:
-            out["dry_run"] = True
-        if bar:
-            return {**out, "posted": None, "skipped": {"rule": bar[0], "reason": bar[1], "quote_of": top["quote_of"]}}
-        draft: Json = {"text": top["text"], "quote_of": top["quote_of"], "format": f"peer-{top['format']}",
-                       "producer": "peer-quote"}
-        if media_ids:
-            draft["media_ids"] = media_ids
-        try:
-            posted = publish.post(draft, x)
-        except hand.Refused as refused:
+    try:
+        with hand.lock("x-peer-suggest"):
+            bar = (("editor", f"the studio's editor passed on it: {vetoed}; kept, not posted") if vetoed else None) \
+                or _bar(conn, top, media_ids) or _reacts(conn, top, body.get("meme"))
+            status = "skipped" if bar else ("posting" if live else "kept")
+            batch = secrets.token_hex(6)
+            now = hand.now()
+            ids: list[int] = []
             if live:
-                # X's own pause says nothing about the quote: it is only kept.
-                _settle(conn, ids[top_rank], "kept" if isinstance(refused, XPaused) else "refused", refused.detail.get("rule") or "refused", refused.reason)
-            raise
-        except Exception as exc:
-            if live:
-                _settle(conn, ids[top_rank], "failed", "error", f"{type(exc).__name__}: {exc}"[:300])
-            raise
-        if not live:
-            return {**out, "posted": None, "would_post": posted.get("would_post"), "quote_of": top["quote_of"]}
-        _settle(conn, ids[top_rank], "posted", None, None, posted.get("id"))
-        return {**out, "posted": posted}
+                with hand.transaction(conn):
+                    for rank, c in enumerate(candidates):
+                        ids.append(conn.execute(
+                            "INSERT INTO x_peer_candidates (batch, rank, quote_of, author, text, relevance, why, source, format,"
+                            " status, rule, reason, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                            (batch, rank, c["quote_of"], _author(conn, c["quote_of"]), c["text"], c["relevance"], c["why"],
+                             c["source"], c["format"], status if rank == top_rank else "kept",
+                             bar[0] if bar and rank == top_rank else None, bar[1] if bar and rank == top_rank else None, now),
+                        ).lastrowid)
+            out: Json = {"stored": len(ids), "top": top_rank}
+            if not live:
+                out["dry_run"] = True
+            if bar:
+                return {**out, "posted": None, "skipped": {"rule": bar[0], "reason": bar[1], "quote_of": top["quote_of"]}}
+            draft: Json = {"text": top["text"], "quote_of": top["quote_of"], "format": f"peer-{top['format']}",
+                           "producer": "peer-quote"}
+            if media_ids:
+                draft["media_ids"] = media_ids
+            try:
+                posted = publish.post(draft, x)
+            except hand.Refused as refused:
+                if live:
+                    # X's own pause says nothing about the quote: it is only kept.
+                    _settle(conn, ids[top_rank], "kept" if isinstance(refused, XPaused) else "refused", refused.detail.get("rule") or "refused", refused.reason)
+                raise
+            except Exception as exc:
+                if live:
+                    _settle(conn, ids[top_rank], "failed", "error", f"{type(exc).__name__}: {exc}"[:300])
+                raise
+            if not live:
+                return {**out, "posted": None, "would_post": posted.get("would_post"), "quote_of": top["quote_of"]}
+            _settle(conn, ids[top_rank], "posted", None, None, posted.get("id"))
+            return {**out, "posted": posted}
+    finally:
+        conn.close()
 
 
 def _settle(conn: sqlite3.Connection, row_id: int, status: str, rule: str | None, reason: str | None,
@@ -646,15 +701,21 @@ def record_touch(quoted: Mapping[str, Any], our_post_id: str, fmt: str | None) -
     """A quote that went out, of a post by a peer on the list: one
     x_peer_touches row. False when the author is not a peer."""
     author = str(quoted.get("authorUsername") or "")
+    their_post_id = quoted.get("id")
+    if not isinstance(their_post_id, str) or not their_post_id:
+        return False
     names = {n.lower(): n for n in handles()[0]}
     if author.lower() not in names:
         return False
     conn = _db()
-    with hand.transaction(conn):
-        conn.execute(
-            "INSERT INTO x_peer_touches (handle, their_post_id, our_post_id, format, at) VALUES (?, ?, ?, ?, ?)",
-            (author.lower(), quoted["id"], our_post_id, fmt, hand.now()),
-        )
+    try:
+        with hand.transaction(conn):
+            conn.execute(
+                "INSERT INTO x_peer_touches (handle, their_post_id, our_post_id, format, at) VALUES (?, ?, ?, ?, ?)",
+                (author.lower(), their_post_id, our_post_id, fmt, hand.now()),
+            )
+    finally:
+        conn.close()
     return True
 
 
@@ -665,25 +726,28 @@ def suggestions(days: int = 7) -> Json:
     """Every suggestion of the last `days`, newest first, with what became
     of it, and the counts the playbook and the operator read."""
     conn = _db()
-    since = hand.now() - days * 86400.0
-    rows = conn.execute(
-        "SELECT * FROM x_peer_candidates WHERE at >= ? ORDER BY at DESC, batch, rank", (since,)
-    ).fetchall()
-    listed = []
-    for r in rows:
-        item = {k: r[k] for k in ("quote_of", "author", "relevance", "format", "status", "rule", "reason", "post_id",
-                                  "text", "why", "source") if r[k] not in (None, "")}
-        item["at"] = rules.iso(r["at"])
-        listed.append(item)
-    tops = [r for r in rows if r["status"] != "kept"]
-    last_visit = conn.execute("SELECT max(at) FROM x_peer_candidates WHERE status = 'posted' AND format = 'visit'").fetchone()[0]
-    return {
-        "suggestions": listed,
-        "runs": len({r["batch"] for r in rows}),
-        "posted": sum(1 for r in tops if r["status"] == "posted"),
-        "skipped": sum(1 for r in tops if r["status"] == "skipped"),
-        "last_visit_at": rules.iso(last_visit) if last_visit is not None else None,
-    }
+    try:
+        since = hand.now() - days * 86400.0
+        rows = conn.execute(
+            "SELECT * FROM x_peer_candidates WHERE at >= ? ORDER BY at DESC, batch, rank", (since,)
+        ).fetchall()
+        listed = []
+        for r in rows:
+            item = {k: r[k] for k in ("quote_of", "author", "relevance", "format", "status", "rule", "reason", "post_id",
+                                      "text", "why", "source") if r[k] not in (None, "")}
+            item["at"] = rules.iso(r["at"])
+            listed.append(item)
+        tops = [r for r in rows if r["status"] != "kept"]
+        last_visit = conn.execute("SELECT max(at) FROM x_peer_candidates WHERE status = 'posted' AND format = 'visit'").fetchone()[0]
+        return {
+            "suggestions": listed,
+            "runs": len({r["batch"] for r in rows}),
+            "posted": sum(1 for r in tops if r["status"] == "posted"),
+            "skipped": sum(1 for r in tops if r["status"] == "skipped"),
+            "last_visit_at": rules.iso(last_visit) if last_visit is not None else None,
+        }
+    finally:
+        conn.close()
 
 
 def _latest_metrics(conn: sqlite3.Connection, post_id: str) -> Json | None:
@@ -703,41 +767,44 @@ def report(days: int = 14) -> Json:
     within ANSWER_HOURS), which accounts mentioned Teeny for the first time
     in that window, and the latest metrics of the quote."""
     conn = open_db(rules.SCHEMA + SCHEMA + mentions.SCHEMA)
-    now = hand.now()
-    since = now - days * 86400.0
-    touches = conn.execute("SELECT * FROM x_peer_touches WHERE at >= ? ORDER BY at DESC", (since,)).fetchall()
-    order = [n.lower() for n in handles()[0]]
-    for t in touches:
-        if t["handle"] not in order:
-            order.append(t["handle"])
-    out = []
-    for name in order:
-        recent = []
-        for t in (t for t in touches if t["handle"] == name):
-            until = t["at"] + ANSWER_HOURS * 3600.0
-            authors = [r[0] for r in conn.execute(
-                "SELECT DISTINCT lower(author_username) FROM x_mentions WHERE seen_at >= ? AND seen_at < ?"
-                " AND author_username IS NOT NULL", (t["at"], until))]
-            new = sorted(a for a in authors if a != name and not conn.execute(
-                "SELECT 1 FROM x_mentions WHERE lower(author_username) = ? AND seen_at < ?", (a, t["at"])).fetchone())
-            item: Json = {
-                "at": rules.iso(t["at"]),
-                "their_post_id": t["their_post_id"],
-                "our_post_id": t["our_post_id"],
-                "format": t["format"],
-                "peer_answered": name in authors,
-                "new_accounts": new,
-            }
-            measured = _latest_metrics(conn, t["our_post_id"])
-            if measured:
-                item["metrics"] = measured
-            recent.append(item)
-        out.append({
-            "handle": name,
-            "touches": len(recent),
-            "answered": sum(1 for t in recent if t["peer_answered"]),
-            "new_accounts": sum(len(t["new_accounts"]) for t in recent),
-            "last_touch_at": recent[0]["at"] if recent else None,
-            "recent": recent,
-        })
-    return {"days": days, "peers": out}
+    try:
+        now = hand.now()
+        since = now - days * 86400.0
+        touches = conn.execute("SELECT * FROM x_peer_touches WHERE at >= ? ORDER BY at DESC", (since,)).fetchall()
+        order = [n.lower() for n in handles()[0]]
+        for t in touches:
+            if t["handle"] not in order:
+                order.append(t["handle"])
+        out = []
+        for name in order:
+            recent = []
+            for t in (t for t in touches if t["handle"] == name):
+                until = t["at"] + ANSWER_HOURS * 3600.0
+                authors = [r[0] for r in conn.execute(
+                    "SELECT DISTINCT lower(author_username) FROM x_mentions WHERE seen_at >= ? AND seen_at < ?"
+                    " AND author_username IS NOT NULL", (t["at"], until))]
+                new = sorted(a for a in authors if a != name and not conn.execute(
+                    "SELECT 1 FROM x_mentions WHERE lower(author_username) = ? AND seen_at < ?", (a, t["at"])).fetchone())
+                item: Json = {
+                    "at": rules.iso(t["at"]),
+                    "their_post_id": t["their_post_id"],
+                    "our_post_id": t["our_post_id"],
+                    "format": t["format"],
+                    "peer_answered": name in authors,
+                    "new_accounts": new,
+                }
+                measured = _latest_metrics(conn, t["our_post_id"])
+                if measured:
+                    item["metrics"] = measured
+                recent.append(item)
+            out.append({
+                "handle": name,
+                "touches": len(recent),
+                "answered": sum(1 for t in recent if t["peer_answered"]),
+                "new_accounts": sum(len(t["new_accounts"]) for t in recent),
+                "last_touch_at": recent[0]["at"] if recent else None,
+                "recent": recent,
+            })
+        return {"days": days, "peers": out}
+    finally:
+        conn.close()
