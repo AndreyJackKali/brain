@@ -307,5 +307,37 @@ class CalendarTest(Scratch):
         self.assertEqual((done.returncode, json.loads(done.stdout)["rule"]), (2, "unproven"))
 
 
+    def test_spaced_abbreviations_and_leading_dot_decimals(self):
+        # Spaced short abbreviations ("100 K") must scale, not match bare 100.
+        self.assertEqual(calendar._numbers("100 K followers"), {100_000.0})
+        self.assertEqual(calendar._numbers("100-k followers"), {100_000.0})
+        # Leading-dot decimals must preserve distinct values (.5k == 0.5k != 5k).
+        self.assertEqual(calendar._numbers(".5k followers"), {500.0})
+        self.assertEqual(calendar._numbers("0.5k followers"), {500.0})
+        self.assertEqual(calendar._numbers("5k followers"), {5_000.0})
+        self.stats([("2026-09-07", "x", "followers", 96), ("2026-09-14", "x", "followers", 104)])
+        self.assertEqual(self.refused({"text": "100 K followers", "round": "x.followers:100"}).detail["rule"], "number")
+        self.stats([("2026-09-07", "x", "followers", 4900), ("2026-09-14", "x", "followers", 5010)])
+        self.assertEqual(self.refused({"text": ".5k followers", "round": "x.followers:5000"}).detail["rule"], "number")
+        out = calendar.announce({"text": "5 k followers", "round": "x.followers:5000"})
+        self.assertTrue(out["recorded"])
+
+    def test_fallback_record_prevents_duplicate_when_both_db_ledgers_fail(self):
+        self.replies(50)
+        real, opened = calendar.db, []
+
+        def flaky_db():
+            opened.append(1)
+            if len(opened) > 2:
+                raise sqlite3.OperationalError("database is locked")
+            return real()
+
+        with mock.patch.object(calendar, "db", flaky_db), contextlib.redirect_stderr(io.StringIO()):
+            out = calendar.announce({"text": "fifty real replies", "first": "fifty-replies"})
+        self.assertFalse(out["recorded"])
+        # Even without x_posts or firsts_announced rows, the fallback file keeps it announced.
+        self.assertEqual(calendar.due()["firsts"], [])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -49,7 +49,7 @@ ROUNDS = tuple(sorted({m * 10**e for e in range(2, 8) for m in (1, 2.5, 5) if (m
 ROUND_WINDOW_DAYS = 7
 _ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 #: A number and the magnitude it is written with ("100k", "2.5 million").
-_NUMBER = re.compile(r"(\d[\d,]*(?:\.\d+)?)(?:(k|m|mil|bn?)\b|[\s-]*(hundred|thousand|million|billion)\b)?", re.IGNORECASE)
+_NUMBER = re.compile(r"(\d[\d,]*(?:\.\d+)?|(?<!\d)\.\d+)(?:[\s-]*(?:(k|m|mil|bn?)\b|(hundred|thousand|million|billion)\b))?", re.IGNORECASE)
 _MAGNITUDES = {"hundred": 100, "k": 10**3, "thousand": 10**3, "m": 10**6, "mil": 10**6, "million": 10**6,
                "b": 10**9, "bn": 10**9, "billion": 10**9}
 TEXT_MAX = 1000
@@ -117,9 +117,42 @@ def _posted(conn: sqlite3.Connection) -> dict[str, Json]:
     return {r["key"]: dict(r) for r in rows}
 
 
+def _fallback_path() -> Path:
+    return hand.root() / "state" / "firsts_announced_fallback.jsonl"
+
+
+def _fallback_announced() -> dict[str, Json]:
+    path = _fallback_path()
+    if not path.exists():
+        return {}
+    out: dict[str, Json] = {}
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        key = row.get("key")
+        if isinstance(key, str) and key:
+            out.setdefault(key, {"key": key, "post_id": row.get("post_id"), "at": row.get("at")})
+    return out
+
+
+def _record_fallback(key: str, post_id: str, text: str, at: float) -> bool:
+    path = _fallback_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps({"key": key, "post_id": post_id, "text": text, "at": at}) + "\n")
+        return True
+    except OSError:
+        return False
+
+
 def _announced(conn: sqlite3.Connection) -> dict[str, Json]:
     own = {r["key"]: dict(r) for r in conn.execute("SELECT key, post_id, at FROM firsts_announced")}
-    return {**_posted(conn), **own}
+    return {**_fallback_announced(), **_posted(conn), **own}
 
 
 def listing() -> Json:
@@ -271,18 +304,29 @@ def announce(body: Any) -> Json:
         if posted.get("dry_run") or not posted.get("id"):
             out["recorded"] = False
             return out
-        # The post is out. A ledger that cannot record it is logged, not
-        # raised: an error here would invite a retry that posts it twice.
-        try:
-            conn = db()
+        # The post is out. Retry SQLite briefly, then write a durable fallback
+        # file if SQLite remains unavailable, never raising (a raise invites a
+        # duplicate post retry).
+        post_id = str(posted["id"])
+        now = hand.now()
+        last_exc: sqlite3.Error | None = None
+        for _ in range(3):
             try:
-                with hand.transaction(conn):
-                    conn.execute("INSERT OR IGNORE INTO firsts_announced (key, post_id, text, at) VALUES (?, ?, ?, ?)",
-                                 (item["key"], str(posted["id"]), text, hand.now()))
-            finally:
-                conn.close()
-        except sqlite3.Error as exc:
-            print(f"hands/firsts: posted {posted['id']} but could not record it: {type(exc).__name__}", file=sys.stderr)
+                conn = db()
+                try:
+                    with hand.transaction(conn):
+                        conn.execute("INSERT OR IGNORE INTO firsts_announced (key, post_id, text, at) VALUES (?, ?, ?, ?)",
+                                     (item["key"], post_id, text, now))
+                finally:
+                    conn.close()
+                last_exc = None
+                break
+            except sqlite3.Error as exc:
+                last_exc = exc
+        if last_exc is not None:
+            saved = _record_fallback(item["key"], post_id, text, now)
+            print(f"hands/firsts: posted {post_id} but could not record in db ({type(last_exc).__name__}); fallback={saved}",
+                  file=sys.stderr)
             out["recorded"] = False
             return out
         out["recorded"] = True
