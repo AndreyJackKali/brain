@@ -108,6 +108,23 @@ class HoldsStoreSafetyTest(support.Scratch):
             self.assertEqual(holds.get(h["id"])["status"], "pending")
 
     def test_existing_inbound_and_pending_outage_tolerate_malformed_context_rows(self):
+        holds.list_holds()
+        conn = hand.db()
+        try:
+            conn.execute(
+                "INSERT INTO guard_holds (at, direction, kind, context, category, reason, held_by, text, status)"
+                " VALUES (?, 'inbound', 'message', '{not valid json', 'hate', 'slur', 'screen', 'bad words', 'pending')",
+                (holds.iso(hand.now()),),
+            )
+            conn.execute(
+                "INSERT INTO guard_holds (at, direction, kind, context, category, reason, held_by, text, status)"
+                " VALUES (?, 'inbound', 'message', '{not valid json', 'unknown', 'the judge could not be reached: HTTP 503', 'judge', 'outage words', 'pending')",
+                (holds.iso(hand.now()),),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
         valid_screen = holds.record(
             direction="inbound",
             kind="message",
@@ -126,21 +143,6 @@ class HoldsStoreSafetyTest(support.Scratch):
             by="judge",
             text="outage words",
         )
-        conn = hand.db()
-        try:
-            conn.execute(
-                "INSERT INTO guard_holds (at, direction, kind, context, category, reason, held_by, text, status)"
-                " VALUES (?, 'inbound', 'message', '{not valid json', 'hate', 'slur', 'screen', 'bad words', 'pending')",
-                (holds.iso(hand.now()),),
-            )
-            conn.execute(
-                "INSERT INTO guard_holds (at, direction, kind, context, category, reason, held_by, text, status)"
-                " VALUES (?, 'inbound', 'message', '{not valid json', 'unknown', 'the judge could not be reached: HTTP 503', 'judge', 'outage words', 'pending')",
-                (holds.iso(hand.now()),),
-            )
-            conn.commit()
-        finally:
-            conn.close()
 
         found = holds.existing_inbound("message", {"surface": "x", "post_id": "42"}, "bad words")
         self.assertIsNotNone(found)
