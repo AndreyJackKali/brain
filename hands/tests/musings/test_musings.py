@@ -97,5 +97,53 @@ class MusingsTest(unittest.TestCase):
         self.assertNotIn("musings", out)
 
 
+    def test_programmatic_bounds_prevent_negative_cap_corruption(self):
+        self.configure(MUSINGS_PER_DAY="4")
+        for bad_n in (0, -5, cli.MOST + 1, True):
+            with self.assertRaises(hand.Refused) as ctx:
+                cli.musings("x", bad_n, 0.9, 100)
+            self.assertEqual(ctx.exception.detail["rule"], "shape")
+        for bad_temp in (-0.1, 2.1, float("nan"), float("inf"), True):
+            with self.assertRaises(hand.Refused) as ctx:
+                cli.musings("x", 1, bad_temp, 100)
+            self.assertEqual(ctx.exception.detail["rule"], "shape")
+        for bad_tokens in (0, -1, cli.MAX_TOKENS + 1, False):
+            with self.assertRaises(hand.Refused) as ctx:
+                cli.musings("x", 1, 0.9, bad_tokens)
+            self.assertEqual(ctx.exception.detail["rule"], "shape")
+        # None of those invalid calls touched today's cap.
+        self.assertEqual(self.muse("x", "--n", "4")[0], 0)
+
+    def test_lone_surrogates_and_non_ascii_or_traversal_models_refused_before_cap(self):
+        self.configure(MUSINGS_PER_DAY="1")
+        with self.assertRaises(hand.Refused) as ctx:
+            cli.musings("bad\ud800text", 1, 0.9, 100)
+        self.assertEqual(ctx.exception.detail["rule"], "body")
+        for bad_model in (
+            "tinker://run-9/sampler_weights/..",
+            "tinker://../sampler_weights/final",
+            "tinker://r\u00fan/sampler_weights/final",
+            "tinker://run-9/sampler_weights/f\u00efnal",
+        ):
+            self.configure(MUSINGS_PER_DAY="1", TINKER_MUSER=bad_model)
+            code, out, sent = self.muse("x", "--n", "1")
+            self.assertEqual((code, out["rule"], sent), (2, "model", []))
+        self.configure(MUSINGS_PER_DAY="1", TINKER_MUSER=MODEL)
+        self.assertEqual(self.muse("x", "--n", "1")[0], 0)
+
+    def test_cli_rejects_non_ascii_digits_and_nan_heat(self):
+        for argv in (["x", "--n", "\u0661"], ["x", "--tokens", "\u0661\u0660"], ["x", "--temperature", "nan"]):
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as ctx:
+                    cli.parser().parse_args(argv)
+            self.assertEqual(ctx.exception.code, 2)
+
+    def test_said_ignores_blank_texts(self):
+        said.keep(["   ", "", "real raw line"])
+        self.assertFalse(said.heard(""))
+        self.assertFalse(said.heard("   "))
+        self.assertTrue(said.heard("real raw line"))
+
+
 if __name__ == "__main__":
     unittest.main()

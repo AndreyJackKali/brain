@@ -16,19 +16,28 @@ KEEP_DAYS = 3
 
 def heard(text: str) -> bool:
     """Whether my raw voice said exactly this in the last KEEP_DAYS."""
+    if not isinstance(text, str):
+        return False
+    stripped = text.strip()
+    if not stripped:
+        return False
     conn = hand.open_db(SCHEMA)
     try:
         since = hand.now() - KEEP_DAYS * 86_400
-        return conn.execute("SELECT 1 FROM musings_said WHERE text = ? AND at >= ?", (text.strip(), since)).fetchone() is not None
+        return conn.execute("SELECT 1 FROM musings_said WHERE text = ? AND at >= ?", (stripped, since)).fetchone() is not None
     finally:
         conn.close()
 
 
 def keep(texts: list[str]) -> None:
+    clean = [t.strip() for t in texts if isinstance(t, str) and t.strip()]
+    if not clean:
+        return
+    now = hand.now()
     conn = hand.open_db(SCHEMA)
     try:
         with hand.transaction(conn):
-            conn.execute("DELETE FROM musings_said WHERE at < ?", (hand.now() - KEEP_DAYS * 86_400,))
-            conn.executemany("INSERT OR REPLACE INTO musings_said (text, at) VALUES (?, ?)", [(t.strip(), hand.now()) for t in texts])
+            conn.execute("DELETE FROM musings_said WHERE at < ?", (now - KEEP_DAYS * 86_400,))
+            conn.executemany("INSERT OR REPLACE INTO musings_said (text, at) VALUES (?, ?)", [(t, now) for t in clean])
     finally:
         conn.close()

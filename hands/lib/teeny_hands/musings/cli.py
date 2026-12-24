@@ -13,6 +13,7 @@ post that is my raw voice word for word and leave its words alone.
 from __future__ import annotations
 
 import argparse
+import math
 import re
 from concurrent.futures import ThreadPoolExecutor
 
@@ -31,11 +32,18 @@ CREATE TABLE IF NOT EXISTS musings (
 TEMPERATURE = 0.9
 TIMEOUT_SECS = 60
 MOST = 32
+MAX_TOKENS = 2000
+_MODEL = re.compile(r"^tinker://([A-Za-z0-9:._-]+)/sampler_weights/([A-Za-z0-9._-]+)$")
 
 
 def _whole(low: int, high: int):
     def parse(value: str) -> int:
-        number = int(value)
+        if not value.isascii():
+            raise argparse.ArgumentTypeError(f"{low}..{high}")
+        try:
+            number = int(value)
+        except ValueError as exc:
+            raise argparse.ArgumentTypeError(f"{low}..{high}") from exc
         if not low <= number <= high:
             raise argparse.ArgumentTypeError(f"{low}..{high}")
         return number
@@ -44,30 +52,54 @@ def _whole(low: int, high: int):
 
 
 def _heat(value: str) -> float:
-    heat = float(value)
-    if not 0 <= heat <= 2:
+    if not value.isascii():
+        raise argparse.ArgumentTypeError("0..2")
+    try:
+        heat = float(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("0..2") from exc
+    if not (math.isfinite(heat) and 0 <= heat <= 2):
         raise argparse.ArgumentTypeError("0..2")
     return heat
 
 
+def _valid_model(model: str) -> bool:
+    match = _MODEL.fullmatch(model)
+    if not match:
+        return False
+    run_part, name_part = match.groups()
+    return run_part not in {".", ".."} and name_part not in {".", ".."}
+
+
 def musings(instructions: str, n: int, temperature: float, tokens: int) -> dict:
-    if not instructions.strip():
+    if not isinstance(instructions, str) or not instructions.strip():
         raise hand.Refused("say what to muse on", rule="body")
+    try:
+        instructions.encode("utf-8")
+    except UnicodeEncodeError:
+        raise hand.Refused("instructions is not valid Unicode text", rule="body") from None
+    if type(n) is not int or not 1 <= n <= MOST:
+        raise hand.Refused(f"n must be an integer in 1..{MOST}", rule="shape")
+    if isinstance(temperature, bool) or not isinstance(temperature, (int, float)) or not (math.isfinite(temperature) and 0 <= temperature <= 2):
+        raise hand.Refused("temperature must be in 0..2", rule="shape")
+    if type(tokens) is not int or not 1 <= tokens <= MAX_TOKENS:
+        raise hand.Refused(f"tokens must be an integer in 1..{MAX_TOKENS}", rule="shape")
     model = (hand.setting("TINKER_MUSER") or "").strip()
     if not model:
         return {"status": "off", "musings": [], "note": "TINKER_MUSER names no model"}
-    if not re.fullmatch(r"tinker://[\w:.-]+/sampler_weights/[\w.-]+", model):
+    if not _valid_model(model):
         raise hand.Refused("TINKER_MUSER is not tinker://<run>/sampler_weights/<name>", rule="model")
     most = hand.number("MUSINGS_PER_DAY", 500, 0, 20_000)
-    conn = hand.open_db(SCHEMA)
-    try:
-        with hand.transaction(conn):
-            used = conn.execute("SELECT COALESCE(SUM(asked), 0) FROM musings WHERE at >= ?", (hand.day_start(),)).fetchone()[0]
-            if used + n > most:
-                raise hand.Refused(f"today's {most} musings are spent (MUSINGS_PER_DAY)", rule="cap")
-            conn.execute("INSERT INTO musings (at, asked) VALUES (?, ?)", (hand.now(), n))
-    finally:
-        conn.close()
+    with hand.lock("musings", timeout=30):
+        conn = hand.open_db(SCHEMA)
+        try:
+            with hand.transaction(conn):
+                used = conn.execute("SELECT COALESCE(SUM(asked), 0) FROM musings WHERE at >= ?", (hand.day_start(),)).fetchone()[0]
+                if used + n > most:
+                    raise hand.Refused(f"today's {most} musings are spent (MUSINGS_PER_DAY)", rule="cap")
+                conn.execute("INSERT INTO musings (at, asked) VALUES (?, ?)", (hand.now(), n))
+        finally:
+            conn.close()
     messages = [{"role": "system", "content": jobs.DRAFT_SYSTEM}, {"role": "user", "content": instructions}]
 
     def one(_: int) -> str | hand.HandError:
@@ -76,7 +108,7 @@ def musings(instructions: str, n: int, temperature: float, tokens: int) -> dict:
         except hand.HandError as exc:
             return exc
 
-    with ThreadPoolExecutor(MOST) as pool:
+    with ThreadPoolExecutor(max_workers=min(n, MOST)) as pool:
         answers = list(pool.map(one, range(n)))
     texts = [a for a in answers if isinstance(a, str) and a.strip()]
     if not texts:
@@ -90,7 +122,7 @@ def parser() -> argparse.ArgumentParser:
     root.add_argument("instructions", help="what to tell the model, as it is")
     root.add_argument("--n", type=_whole(1, MOST), default=5, help="how many answers")
     root.add_argument("--temperature", type=_heat, default=TEMPERATURE)
-    root.add_argument("--tokens", type=_whole(1, 2000), default=400, help="the longest answer")
+    root.add_argument("--tokens", type=_whole(1, MAX_TOKENS), default=400, help="the longest answer")
     root.set_defaults(handler=lambda a, _: musings(a.instructions, a.n, a.temperature, a.tokens))
     return root
 
