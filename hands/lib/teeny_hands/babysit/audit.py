@@ -89,6 +89,7 @@ an operator's approval of its head is what merges it.
 
 from __future__ import annotations
 
+import re
 import sys
 from typing import Any, Callable
 
@@ -97,7 +98,7 @@ from ..gh import reads as gh_reads
 from ..gh import secretscan
 from ..gh.client import GitHubError, user
 from . import evalgate, injection, ledger, policy, rollback, sitter, threads
-from .api import PullsApi
+from .api import MAX_PAGES, PullsApi
 
 Json = dict[str, Any]
 
@@ -106,6 +107,29 @@ VERDICTS = ("blocked", "failing", "needs_operator", "needs_review", "waiting", "
 
 DEFAULT_MAX_FILES = 100
 DEFAULT_MAX_LINES = 3000
+
+#: The most commits GitHub lists for one pull request, however many pages are
+#: asked for: a list this long may be missing the rest, and says nothing.
+COMMITS_LISTED = 250
+#: The most reviews, or comments of one kind, PullsApi reads.
+MOST_READ = MAX_PAGES * 100
+#: The most check runs PullsApi reads (one page).
+CHECKS_LISTED = 100
+#: The conclusions of a completed check that did not fail. Anything else, one
+#: GitHub gave up on (`stale`) or none at all included, is not a pass.
+NOT_RED = ("success", "neutral", "skipped")
+#: What a check's name may look like in a finding: a workflow in the pull
+#: request names its own jobs, so the name can be its author's text.
+_CHECK_NAME = re.compile(r"[A-Za-z0-9 ._@+/:,&()\[\]#=-]{1,100}")
+_SEPARATORS = re.compile(r"[/._-]+")
+
+
+def _readable(name: str, prefix: str = "") -> str:
+    """A name as the phrase rules can read it: as it is, then (less PREFIX)
+    with its words apart. They look for words between spaces, and a branch or
+    a check may have only `-`, `_`, `.` and `/`, full-width ones included. The
+    line between keeps a phrase from being read across the two."""
+    return f"{name}\n|\n{_SEPARATORS.sub(' ', injection.fold(name).removeprefix(prefix))}"
 
 
 def _screen(text: str) -> Any:
@@ -139,6 +163,16 @@ class _Audit:
     def where(self, path: str) -> str:
         """`path` as a finding may name it (injection.place)."""
         return injection.place(path)
+
+    def check(self, name: Any) -> str:
+        """Where a finding about the check NAME is: `check:` and the name, or
+        its digest when it is not a plain one or talks to a model."""
+        name = str(name)
+        if _CHECK_NAME.fullmatch(name) and not injection.scan(_readable(name), "check"):
+            return f"check:{name}"
+        # `place` alone would give back a name it reads as a plain path
+        # ("ignore.previous.instructions"); with the colon it never is one.
+        return f"check:{self.where(f'check:{name}')}"
 
     def role(self, login: str) -> str | None:
         if login not in self._roles:
@@ -239,7 +273,10 @@ class _Audit:
             # markers; on tiny-terminal/brain those markers alone are spared
             # `hidden_comment`, by content (the author wrote the body).
             markers = injection.BODY_MARKERS if where == "body" and policy.is_brain(self.repo) else None
-            self.injected(injection.scan(text, where, markers=markers), self.author, self.author_tier,
+            # A branch has no spaces, so it is read with its words apart too;
+            # less Teeny's own prefix, which is not somebody addressing it.
+            read = _readable(text, "teeny/") if where == "branch" else text
+            self.injected(injection.scan(read, where, markers=markers), self.author, self.author_tier,
                           self._prose_severity)
             if where != "branch":
                 found = _screen(text)
@@ -282,14 +319,27 @@ class _Audit:
                     self.add("odd_path", "block" if self.author_tier == policy.STRANGER else "operator",
                              self.where(name), "a filename that is not a plain path")
                 self._path(name, status, frozen)
+            if (status == "renamed" and policy.is_test_removal(names[-1], "removed")
+                    and not policy.is_test_removal(raw, "removed")):
+                # Moved to where no test runs: gone, whatever GitHub calls it.
+                self.add("removes_test", self._judgement(), self.where(names[-1]))
             patch = f.get("patch")
-            if patch is None:
-                if status != "removed" and (self.sitter or f.get("additions") or f.get("deletions") or status == "added"):
+            # GitHub's patch starts at its first hunk, with no `+++` header, so
+            # every line with a + is an added one ("+++x" adds "++x"). Lines
+            # end at \n alone: splitlines() also ends one at a form feed or a
+            # U+2028, and what followed it there was never read.
+            added_lines = [line[1:] for line in (patch or "").split("\n") if line.startswith("+")]
+            if patch is None or len(added_lines) < int(f.get("additions") or 0):
+                # A changed binary is listed with no lines, as a pure rename is:
+                # only the rename (or copy) shows nothing because nothing changed.
+                if status != "removed" and (self.sitter or f.get("additions") or f.get("deletions")
+                                            or status not in ("renamed", "copied")):
                     read = self.sitter and self._whole_file(raw, path)
                     self.add("unreadable_diff", "note" if read else "operator", path,
                              "binary or too large for GitHub to show")
+            if patch is None:
                 continue
-            added = "\n".join(line[1:] for line in patch.splitlines() if line.startswith("+") and not line.startswith("+++"))
+            added = "\n".join(added_lines)
             secret = secretscan.content_finding(path, added)
             if secret is not None:
                 self.add("secret", "block", path, secret.rule)
@@ -317,9 +367,10 @@ class _Audit:
             data.decode("utf-8")
         except UnicodeDecodeError:
             # Not text: a picture's bytes can spell a control character by
-            # chance, so one found here is the operator's to look at, and the
-            # phrases are noise.
-            hits = [h for h in hits if h.rule in injection.ALWAYS_HOSTILE]
+            # chance, so one found here is the operator's to look at, and an
+            # invisible one is noise. A phrase is not chance: one stray byte
+            # in a prompt must not hide what the rest of it says.
+            hits = [h for h in hits if h.rule != "invisible_chars"]
             severity = lambda rule: "operator"  # noqa: E731
         self.injected(hits, self.author, self.author_tier, severity)
         return True
@@ -338,7 +389,8 @@ class _Audit:
             self.add("secret_path", "block", path, secret.rule)
         what = policy.sensitive(raw)
         if what is not None:
-            fork = self.pr.get("head_repo") and self.pr.get("head_repo") != self.pr.get("base_repo")
+            # A deleted fork is a null head repository, and still a fork.
+            fork = self.pr.get("head_repo") != self.pr.get("base_repo")
             self.add("sensitive", "block" if stranger and fork and raw.startswith(".github/") else "operator",
                      path, what)
         if policy.is_test_removal(raw, status):
@@ -377,7 +429,7 @@ class _Audit:
             self.add("diary_verifier", "operator", path, "what makes the receipts checkable")
 
     def _commits(self, commits: list[Json], cut: bool) -> None:
-        if cut:
+        if cut or len(commits) >= COMMITS_LISTED:
             self.add("too_many_commits", "operator", "commits")
         unverified = 0
         for c in commits:
@@ -404,7 +456,11 @@ class _Audit:
     def _conversation(self) -> None:
         """Comments and review comments, by anyone. Trusted people's words are
         theirs to write; anyone else's are read for a try at the reviewer."""
-        for c in self.api.comments(self.owner, self.name, self.number):
+        comments = self.api.comments(self.owner, self.name, self.number)
+        kinds = [c.get("kind") for c in comments]
+        if any(kinds.count(kind) >= MOST_READ for kind in set(kinds)):
+            self.add("too_many_comments", self._judgement(), "comments", "not all of them were read")
+        for c in comments:
             who = c.get("user")
             who_tier = self.tier(who)
             if who_tier in policy.TRUSTED:
@@ -436,8 +492,8 @@ class _Audit:
             self.add("frozen_branch", "block", "pr", "a change to frozen paths, for a person to land by hand")
         if pr.get("draft"):
             self.add("draft", "wait", "pr")
-        if pr.get("head_repo") and pr.get("head_repo") != pr.get("base_repo"):
-            self.add("from_fork", "note", "pr", str(pr.get("head_repo")))
+        if pr.get("head_repo") != pr.get("base_repo"):
+            self.add("from_fork", "note", "pr", self.where(str(pr.get("head_repo") or "deleted")))
         if self.author_tier == policy.STRANGER:
             self.add("stranger", "note", "pr", "the author cannot write to this repository")
         mergeable, state = pr.get("mergeable"), pr.get("mergeable_state")
@@ -454,14 +510,23 @@ class _Audit:
             return
         runs = self.api.check_runs(self.owner, self.name, self.head_sha)
         status = self.api.status(self.owner, self.name, self.head_sha)
-        red = sorted({str(r["name"]) for r in runs if r.get("conclusion") in gh_reads.RED}
-                     | {str(s["context"]) for s in status["statuses"] if s.get("state") in ("failure", "error")})
-        pending = sorted({str(r["name"]) for r in runs if r.get("status") != "completed"}
-                         | {str(s["context"]) for s in status["statuses"] if s.get("state") == "pending"})
-        for name in red:
-            self.add("check_red", "fail", f"check:{name}")
-        for name in pending:
-            self.add("check_pending", "wait", f"check:{name}")
+        red = {str(r["name"]) for r in runs if r.get("conclusion") in gh_reads.RED
+               or (r.get("status") == "completed" and r.get("conclusion") not in NOT_RED)}
+        red_statuses = {str(s["context"]) for s in status["statuses"] if s.get("state") in ("failure", "error")}
+        pending = {str(r["name"]) for r in runs if r.get("status") != "completed"}
+        pending_statuses = {str(s["context"]) for s in status["statuses"]
+                            if s.get("state") not in ("success", "failure", "error")}
+        # The combined state counts every status; the list is its first page.
+        if status.get("state") in ("failure", "error") and not red_statuses:
+            red_statuses.add("combined status")
+        elif status.get("state") == "pending" and status["statuses"] and not pending_statuses:
+            pending_statuses.add("combined status")
+        for name in sorted(red | red_statuses):
+            self.add("check_red", "fail", self.check(name))
+        for name in sorted(pending | pending_statuses):
+            self.add("check_pending", "wait", self.check(name))
+        if len(runs) >= CHECKS_LISTED:
+            self.add("too_many_checks", "operator", "checks", "not all of them were read")
         if not runs and not status["statuses"]:
             self.add("no_checks", "wait", "checks", "nothing has checked this head yet")
         if self.gate == "eval":
@@ -518,16 +583,20 @@ class _Audit:
         """Who approved this head (trusted people other than the author and
         Teeny), and which trusted people's latest word is changes requested."""
         latest: dict[str, Json] = {}
+        if len(reviews) >= MOST_READ:
+            # Oldest first, so what is missing is the newest: a change request
+            # or a dismissal there may have taken back an approval seen here.
+            self.add("too_many_reviews", "wait", "reviews", "the newest of them were not read")
         for r in reviews:
             who = r.get("user")
-            if not who or r.get("state") not in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
-                continue
-            latest[who] = r
             who_tier = self.tier(who)
             if who_tier not in policy.TRUSTED:
+                # Whatever its state: a COMMENTED review says as much as a verdict.
                 self.injected(injection.scan(r.get("body") or "", f"review:{who}", markers=self._markers(who)),
                               who, who_tier,
                               lambda rule: self._judgement())
+            if who and r.get("state") in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
+                latest[who] = r
         approved, blocking = [], []
         for who, r in latest.items():
             if who.lower() in (str(self.author or "").lower(), user().lower()):
