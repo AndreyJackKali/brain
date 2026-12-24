@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import struct
 import subprocess
 
 from .support import ART, REPO, Scratch, changed
@@ -289,6 +290,37 @@ class SymlinkedRootTest(Scratch):
     def test_an_absolute_path_through_the_link_is_the_same_picture(self):
         out = memes.caption({"image": str(self.link / ART), "top": "hi"})["asset"]
         self.assertEqual(out["detail"]["source"], ART)
+
+
+@needs_pillow
+class ExifTest(Scratch):
+    def photo(self, *extra, orientation=6):
+        """A 1000x800 JPEG, red on its left half, whose EXIF has `orientation`
+        and the `extra` raw entries."""
+        from PIL import Image
+
+        entries = sorted([struct.pack(">HHIHH", 0x0112, 3, 1, orientation, 0), *extra])
+        exif = b"Exif\0\0MM\0*\0\0\0\x08" + struct.pack(">H", len(entries)) + b"".join(entries) + b"\0" * 4
+        image = Image.new("RGB", (1000, 800), (0, 0, 255))
+        image.paste((255, 0, 0), (0, 0, 500, 800))
+        image.save(self.root / "state/media/photo.jpg", exif=exif)
+        return "state/media/photo.jpg"
+
+    def test_a_tag_pillow_cannot_write_back_does_not_stop_the_picture_being_turned(self):
+        bad = {"a float where a short goes": struct.pack(">HHIf", 0x0128, 11, 1, 1.5),
+               "bytes where a rational goes": struct.pack(">HHI4s", 0x011A, 7, 4, b"abcd"),
+               "text where a number goes": struct.pack(">HHI4s", 0x0100, 2, 4, b"abc\0")}
+        for orientation in range(1, 9):
+            good = compose.prepare(self.load(self.photo(orientation=orientation)))
+            for name, entry in bad.items():
+                with self.subTest(name, orientation=orientation):
+                    made = compose.prepare(self.load(self.photo(entry, orientation=orientation)))
+                    self.assertEqual(made.size, good.size)
+                    self.assertEqual(made.tobytes(), good.tobytes())
+
+    def test_a_caption_on_such_a_photo_is_made(self):
+        out = memes.caption({"image": self.photo(struct.pack(">HHIf", 0x0128, 11, 1, 1.5)), "top": "hi"})["asset"]
+        self.assertEqual(self.load(out["path"]).size, (800, 1000))
 
 
 @needs_pillow

@@ -4,8 +4,11 @@ HTTP layer (giphy._get), except where the real transport is the point."""
 
 from __future__ import annotations
 
+import io
 import json
 import socket
+import threading
+import urllib.error
 import urllib.parse
 from unittest import mock
 
@@ -72,7 +75,8 @@ class GifSearchTest(Scratch):
 
     def test_ids_and_pages_that_are_not_giphys_are_dropped(self):
         fake = FakeGiphy(data=[gif("../etc"), gif("ok1", url="https://evil.example/gifs/ok1"),
-                               gif("ok2", url="http://giphy.com/gifs/ok2"), gif("ok3"), "not a gif", gif("ok3")])
+                               gif("ok2", url="http://giphy.com/gifs/ok2"), gif("ok3"), "not a gif", gif("ok3"),
+                               gif("ok4\n", url="https://giphy.com/gifs/ok4")])
         self.assertEqual([g["id"] for g in self.search(fake)["gifs"]], ["ok3"])
 
     def test_a_page_url_is_returned_only_when_it_is_a_plain_giphy_page(self):
@@ -119,7 +123,7 @@ class GifSearchTest(Scratch):
         self.assertNotIn(KEY, str(caught.exception))
 
     def test_an_answer_it_cannot_read_is_an_error(self):
-        for raw in (b"not json", b'{"data": "nope"}', b"[]"):
+        for raw in (b"not json", b'{"data": "nope"}', b"[]", b"[" * 200_000):
             with self.assertRaises(hand.HandError):
                 self.search(FakeGiphy(raw=raw))
 
@@ -139,6 +143,45 @@ class GifSearchTest(Scratch):
             giphy.search("robot", 3)
         self.assertIn("could not reach Giphy", str(caught.exception))
         self.assertNotIn(KEY, str(caught.exception))
+
+    def answered_with(self, raw):
+        """A search against a local server that answers `raw` and hangs up."""
+        with socket.create_server(("127.0.0.1", 0)) as server:
+            server.settimeout(10)
+
+            def serve():
+                connection, _ = server.accept()
+                with connection:
+                    connection.recv(65536)
+                    connection.sendall(raw)
+
+            thread = threading.Thread(target=serve, daemon=True)
+            thread.start()
+            self.env(GIPHY_API_BASE=f"http://127.0.0.1:{server.getsockname()[1]}")
+            try:
+                return giphy.search("robot", 3)
+            finally:
+                thread.join(10)
+
+    def test_an_answer_cut_off_or_not_http_is_an_error_not_a_crash(self):
+        for raw in (b"SSH-2.0-nope\r\n\r\n", b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nff\r\n{\"da"):
+            with self.subTest(raw=raw), self.assertRaises(hand.HandError) as caught:
+                self.answered_with(raw)
+            self.assertIn("could not reach Giphy", str(caught.exception))
+
+    def test_a_base_url_that_is_not_a_url_never_puts_the_key_in_the_error(self):
+        self.env(GIPHY_API_BASE="http://127.0.0.1:1/a b")
+        with self.assertRaises(hand.HandError) as caught:
+            giphy.search("robot", 3)
+        self.assertNotIn(KEY, str(caught.exception))
+        self.assertIsNone(caught.exception.__context__)
+
+    def test_an_error_status_closes_its_answer(self):
+        body = io.BytesIO(b"no")
+        error = urllib.error.HTTPError("https://api.giphy.com/", 500, "no", {}, body)
+        with mock.patch.object(giphy._OPENER, "open", side_effect=error):
+            self.assertEqual(giphy._get("https://api.giphy.com/"), (500, b""))
+        self.assertTrue(body.closed)
 
     def test_the_cli_takes_the_query_and_a_bounded_max(self):
         from teeny_hands.meme import cli

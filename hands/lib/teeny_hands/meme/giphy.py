@@ -23,6 +23,7 @@ The URL carries the key, so no error here ever names it.
 
 from __future__ import annotations
 
+import http.client
 import json
 import re
 import urllib.error
@@ -59,8 +60,11 @@ def _get(url: str) -> tuple[int, bytes]:
         with _OPENER.open(request, timeout=TIMEOUT_SECONDS) as response:
             return response.status, response.read(MAX_ANSWER_BYTES + 1)
     except urllib.error.HTTPError as exc:
+        exc.close()  # it holds the connection open until it is
         return exc.code, b""
-    except (urllib.error.URLError, OSError, ValueError) as exc:
+    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as exc:
+        # HTTPException is none of the others: an answer cut off or not HTTP
+        # at all, and InvalidURL, whose own message quotes the URL and its key.
         failure = hand.HandError(f"could not reach Giphy ({type(getattr(exc, 'reason', exc)).__name__})")
     raise failure
 
@@ -90,7 +94,7 @@ def _clean(gif: Any) -> dict[str, str] | None:
     if not isinstance(gif, Mapping):
         return None
     gif_id, rating, url = gif.get("id"), gif.get("rating"), gif.get("url")
-    if not isinstance(gif_id, str) or not GIF_ID.match(gif_id):
+    if not isinstance(gif_id, str) or not GIF_ID.fullmatch(gif_id):
         return None
     if not isinstance(rating, str) or rating.strip().lower() not in RATINGS:
         return None
@@ -134,7 +138,7 @@ def search(query: Any, limit: int = DEFAULT_RESULTS) -> dict[str, Any]:
         raise hand.HandError("Giphy's answer was too large to read")
     try:
         data = json.loads(body).get("data")
-    except (ValueError, AttributeError):
+    except (ValueError, AttributeError, RecursionError):  # RecursionError: nested too deep to parse
         data = None
     if not isinstance(data, list):
         raise hand.HandError("Giphy's answer was not a list of GIFs")

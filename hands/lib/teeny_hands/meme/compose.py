@@ -21,6 +21,7 @@ what is legible is a share of the width, not a count of pixels.
 from __future__ import annotations
 
 import functools
+import struct
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -217,15 +218,38 @@ def _draw(draw: Any, block: Block, centre_x: float, top: float, fill: tuple, out
         y += block.line_height + block.gap
 
 
+def _upright(image: Any) -> Any:
+    """A copy of `image` turned the way its EXIF says. Pillow writes the rest
+    of the EXIF back once it has turned a picture, and fails on a tag whose
+    value is not of its type; such a picture is still turned, and only its
+    EXIF is left behind."""
+    Image, _, _, ImageOps = _pil()
+    unreadable = (struct.error, TypeError, ValueError, SyntaxError, LookupError, AttributeError, OSError)
+    try:
+        return ImageOps.exif_transpose(image)
+    except unreadable:
+        pass
+    try:
+        orientation = image.getexif().get(0x0112)
+    except unreadable:
+        orientation = None
+    turn = Image.Transpose
+    method = {2: turn.FLIP_LEFT_RIGHT, 3: turn.ROTATE_180, 4: turn.FLIP_TOP_BOTTOM, 5: turn.TRANSPOSE,
+              6: turn.ROTATE_270, 7: turn.TRANSVERSE, 8: turn.ROTATE_90}.get(orientation)
+    upright = image.copy() if method is None else image.transpose(method)
+    upright.info.pop("exif", None)
+    return upright
+
+
 def prepare(image: Any) -> Any:
     """A picture made ready to draw on: turned upright (EXIF), flattened to
     RGB on white, and scaled into MIN_WIDTH..MAX_SIDE. Unfit when it is too
     small to caption."""
-    Image, _, _, ImageOps = _pil()
+    Image = _pil()[0]
     if min(image.size) < MIN_INPUT_SIDE:
         raise Unfit(f"the picture is {image.size[0]}x{image.size[1]}; a side under {MIN_INPUT_SIDE} px is too "
                     f"small to caption")
-    image = fit.normalise(ImageOps.exif_transpose(image))
+    image = fit.normalise(_upright(image))
     if image.mode == "RGBA":
         rgba = image.convert("RGBA")
         flat = Image.new("RGB", rgba.size, WHITE)
