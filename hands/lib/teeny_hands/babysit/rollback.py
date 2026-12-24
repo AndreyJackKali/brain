@@ -101,6 +101,26 @@ def check(api: PullsApi | None = None) -> Json | None:
     return out or None
 
 
+def _detail_dict(row: Any) -> Json | None:
+    if not isinstance(row, dict):
+        return None
+    detail = row.get("detail")
+    return detail if isinstance(detail, dict) else None
+
+
+def _finite_ts(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    num = float(value)
+    return num if math.isfinite(num) else None
+
+
+def _safe_inline(value: Any) -> str:
+    text = str(value) if isinstance(value, str) else ""
+    cleaned = re.sub(r"[\x00-\x1f\x7f`]+", " ", text).strip()
+    return cleaned or "(invalid)"
+
+
 def blocked_places() -> set[str]:
     """The paths (as injection.place names them) of every bad deploy in the
     last ROLLBACK_BLOCK_HOURS."""
@@ -108,7 +128,15 @@ def blocked_places() -> set[str]:
         return set()
     out: set[str] = set()
     for row in ledger.actions_since("deploy_bad", hand.now() - ROLLBACK_BLOCK_HOURS * 3600):
-        out.update(str(p) for p in row["detail"].get("paths") or [])
+        detail = _detail_dict(row)
+        if detail is None:
+            continue
+        paths = detail.get("paths")
+        if not isinstance(paths, list):
+            continue
+        for p in paths:
+            if isinstance(p, str) and p:
+                out.add(injection.place(p))
     return out
 
 
@@ -119,7 +147,13 @@ def holds_everything() -> bool:
     if not policy.self_merge_all_on() or hand.dry_run():
         return False
     for row in ledger.actions_since("deploy_bad", hand.now() - ROLLBACK_BLOCK_HOURS * 3600):
-        if row["detail"].get("paths_cut"):
+        detail = _detail_dict(row)
+        if detail is None:
+            return True
+        if detail.get("paths_cut"):
+            return True
+        paths = detail.get("paths")
+        if not isinstance(paths, list) or any(not isinstance(p, str) or not p for p in paths):
             return True
     # The look-back is the hold's own (ROLLBACK_BLOCK_HOURS), not `check`'s two
     # windows: a judgement that kept failing past those still holds, until the
@@ -127,7 +161,9 @@ def holds_everything() -> bool:
     newest = ledger.actions_since("deploy_ff", hand.now() - ROLLBACK_BLOCK_HOURS * 3600)
     if not newest or _judged(newest[0]):
         return False
-    at = float(newest[0]["at"])
+    at = _finite_ts(newest[0].get("at") if isinstance(newest[0], dict) else None)
+    if at is None:
+        return True
     start, end = math.floor(at), at + ROLLBACK_WINDOW_MINUTES * 60
     return bool(_doctor_failures(start, end)) or _fell_back(start, end)
 
@@ -140,8 +176,22 @@ def _judged(row: Json) -> bool:
     return any(ledger.acted(verb, row["repo"], row["number"], row["head_sha"]) for verb in verbs)
 
 
+def _pr_numbers(detail: Json, fallback: int) -> list[int]:
+    raw = detail.get("numbers")
+    out: list[int] = []
+    if isinstance(raw, list):
+        for item in raw:
+            if isinstance(item, int) and not isinstance(item, bool) and item > 0 and item not in out:
+                out.append(item)
+    return out or [fallback]
+
+
 def _judge(row: Json, gh: Callable[[], PullsApi]) -> Json:
-    at, repo, number, sha = float(row["at"]), str(row["repo"]), int(row["number"]), row["head_sha"]
+    at = _finite_ts(row.get("at"))
+    if at is None:
+        raise hand.HandError("deploy_ff row has non-finite timestamp")
+    repo, number, sha = str(row["repo"]), int(row["number"]), row["head_sha"]
+    row_detail = _detail_dict(row) or {}
     start, end = math.floor(at), at + ROLLBACK_WINDOW_MINUTES * 60
     doctor = _doctor_failures(start, end)
     fell = _fell_back(start, end)
@@ -150,8 +200,8 @@ def _judge(row: Json, gh: Callable[[], PullsApi]) -> Json:
     if not bad and hand.now() < end:
         return {**base, "watching": number}
     verdict = "deploy_bad" if bad else "deploy_ok"
-    numbers = [int(n) for n in row["detail"].get("numbers") or [number]]
-    detail: Json = {"deploy_id": row["id"], "numbers": numbers, "base": row["detail"].get("from")}
+    numbers = _pr_numbers(row_detail, number)
+    detail: Json = {"deploy_id": row["id"], "numbers": numbers, "base": row_detail.get("from")}
     if bad:
         # Raises when GitHub cannot be read: nothing is recorded, and
         # `holds_everything` keeps every self-merge waiting until a later run
@@ -166,24 +216,60 @@ def _judge(row: Json, gh: Callable[[], PullsApi]) -> Json:
 
 
 def _when(value: Any) -> float | None:
-    """bin/doctor's and last_good.py's `at` (UTC, %Y-%m-%dT%H:%M:%SZ)."""
+    """bin/doctor's and last_good.py's `at` (UTC ISO-8601, with or without fractional seconds)."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
     try:
-        return dt.datetime.strptime(str(value), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc).timestamp()
+        parsed = dt.datetime.fromisoformat(text)
     except ValueError:
         return None
+    if parsed.tzinfo is None:
+        return None
+    ts = parsed.timestamp()
+    return ts if math.isfinite(ts) else None
+
+
+def _read_marker(name: str) -> tuple[bool, Json | None]:
+    """Return (exists, parsed_dict_or_None) for a marker file under state_dir."""
+    path = hand.state_dir() / name
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return False, None
+    except OSError:
+        return True, None
+    try:
+        value = json.loads(raw)
+    except ValueError:
+        return True, None
+    return True, value if isinstance(value, dict) else None
 
 
 def _read(name: str) -> Json | None:
-    try:
-        value = json.loads((hand.state_dir() / name).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return value if isinstance(value, dict) else None
+    _, value = _read_marker(name)
+    return value
 
 
 def _inside(value: Json | None, start: float, end: float) -> bool:
     when = _when(value.get("at")) if value else None
     return when is not None and start <= when <= end
+
+
+def _check_name(check: dict[str, Any]) -> str:
+    raw = check.get("check")
+    if isinstance(raw, str) and _CHECK_NAME.fullmatch(raw):
+        return raw
+    return "a check"
+
+
+def _failed_count_positive(report: Json) -> bool:
+    failed = report.get("failed")
+    return isinstance(failed, int) and not isinstance(failed, bool) and failed > 0
 
 
 def _doctor_failures(start: float, end: float) -> list[str]:
@@ -192,30 +278,58 @@ def _doctor_failures(start: float, end: float) -> list[str]:
     (state/doctor-failures.jsonl, which a later green run cannot overwrite).
     Names only (bin/doctor's), never their detail."""
     names: list[str] = []
-    report = _read(DOCTOR)
-    if _inside(report, start, end):
-        names += [str(c.get("check")) for c in report.get("checks") or []
-                  if isinstance(c, dict) and c.get("status") == "fail"]
-        if not names and report.get("ok") is False:
-            names = ["doctor"]
+    exists, report = _read_marker(DOCTOR)
+    if exists and report is None:
+        try:
+            mtime = (hand.state_dir() / DOCTOR).stat().st_mtime
+        except OSError:
+            mtime = None
+        if mtime is not None and start <= mtime <= end:
+            names.append("doctor")
+    elif _inside(report, start, end):
+        checks = report.get("checks")
+        if isinstance(checks, list):
+            names += [_check_name(c) for c in checks if isinstance(c, dict) and c.get("status") == "fail"]
+        if not names and (report.get("ok") is False or _failed_count_positive(report) or (checks is not None and not isinstance(checks, list))):
+            names.append("doctor")
     try:
         lines = (hand.state_dir() / DOCTOR_FAILURES).read_text(encoding="utf-8").splitlines()
     except OSError:
         lines = []
     for line in lines:
+        if not line.strip():
+            continue
         try:
             kept = json.loads(line)
         except ValueError:
             continue
         if isinstance(kept, dict) and _inside(kept, start, end):
-            found = [str(c.get("check")) for c in kept.get("checks") or [] if isinstance(c, dict)]
+            checks = kept.get("checks")
+            found: list[str] = []
+            if isinstance(checks, list):
+                for c in checks:
+                    if not isinstance(c, dict):
+                        continue
+                    status = c.get("status")
+                    if status is None or status == "fail":
+                        found.append(_check_name(c))
             names += found or ["doctor"]
-    names = list(dict.fromkeys(names))
-    return [name if _CHECK_NAME.fullmatch(name) else "a check" for name in names]
+    return list(dict.fromkeys(names))
 
 
 def _fell_back(start: float, end: float) -> bool:
-    return _inside(_read(deploy.FALLBACK), start, end)
+    exists, marker = _read_marker(deploy.FALLBACK)
+    if not exists:
+        return False
+    if marker is not None and _when(marker.get("at")) is not None:
+        return _inside(marker, start, end)
+    # Fail closed if the fallback marker exists but is corrupted/missing `at`
+    # and was modified inside the deploy window.
+    try:
+        mtime = (hand.state_dir() / deploy.FALLBACK).stat().st_mtime
+    except OSError:
+        return True
+    return start <= mtime <= end
 
 
 def _paths(api: PullsApi, repo: str, numbers: list[int]) -> tuple[list[str], bool]:
@@ -226,11 +340,17 @@ def _paths(api: PullsApi, repo: str, numbers: list[int]) -> tuple[list[str], boo
     cut = False
     for number in numbers:
         files, was_cut = api.files(owner, name, number)
-        cut = cut or was_cut
+        cut = cut or bool(was_cut)
+        if not isinstance(files, list):
+            cut = True
+            continue
         for f in files:
+            if not isinstance(f, dict):
+                cut = True
+                continue
             for raw in (f.get("filename"), f.get("previous_filename")):
-                if raw:
-                    out.add(injection.place(str(raw)))
+                if isinstance(raw, str) and raw:
+                    out.add(injection.place(raw))
     return sorted(out), cut
 
 
@@ -305,10 +425,13 @@ def revert_branch(number: int, sha: str) -> str:
 def _revert_commit(bad: Json) -> tuple[str, str]:
     """The revert's branch and the commit it adds to, made in the clone's git
     directory. _Skip when it cannot be a clean return to the old tree."""
+    detail = _detail_dict(bad) or {}
     repo, number, sha = str(bad["repo"]), int(bad["number"]), str(bad["head_sha"] or "")
-    base = str(bad["detail"].get("base") or "")
+    base = str(detail.get("base") or "")
     if repo.lower() != selfclone.repo().lower():
         raise _Skip(f"{repo} is not Teeny's own clone")
+    if isinstance(number, bool) or number <= 0:
+        raise _Skip("the deploy recorded no valid pull request number")
     if not _SHA.fullmatch(sha) or not _SHA.fullmatch(base):
         raise _Skip("the deploy recorded no commit to go back to")
     if not selfclone.gitdir().is_dir():
@@ -375,16 +498,21 @@ def title(number: int) -> str:
 def body(bad: Json) -> str:
     """The babysitter's own words, the doctor's check names and the paths as
     the audit names them; never a word of the pull request."""
-    detail, sha = bad["detail"], str(bad["head_sha"] or "")
-    numbers = ", ".join(f"#{n}" for n in detail.get("numbers") or [bad["number"]])
+    detail = _detail_dict(bad) or {}
+    sha = _safe_inline(bad.get("head_sha") or "")
+    raw_nums = _pr_numbers(detail, int(bad["number"]))
+    numbers = ", ".join(f"#{n}" for n in raw_nums)
     lines = [f"The babysitter self-merged {numbers} and deployed it to the live checkout at `{sha[:12]}`; "
              f"within {ROLLBACK_WINDOW_MINUTES} minutes the box was unhealthy.", "", "## What it saw", ""]
-    doctor = detail.get("doctor") or []
+    raw_doctor = detail.get("doctor")
+    doctor = [c if isinstance(c, str) and _CHECK_NAME.fullmatch(c) else "a check"
+              for c in (raw_doctor if isinstance(raw_doctor, list) else [])]
     if doctor:
         lines.append("- the doctor (state/doctor.json) failed after the deploy: " + ", ".join(f"`{c}`" for c in doctor))
     if detail.get("fallback"):
         lines.append("- bin/spine could not boot it and fell back to last-good (state/spine-fallback.json)")
-    paths = detail.get("paths") or []
+    raw_paths = detail.get("paths")
+    paths = [_safe_inline(p) for p in (raw_paths if isinstance(raw_paths, list) else []) if isinstance(p, str) and p]
     if detail.get("paths_cut"):
         lines.append("- the list of changed files was cut short, so the hold is on every self-merge, not on paths")
     listed = ", ".join(f"`{p}`" for p in paths[:LISTED_PATHS]) or "none read"
