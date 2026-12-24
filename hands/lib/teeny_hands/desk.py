@@ -11,7 +11,13 @@ the only folder its file tools reach (docs/architecture.md, section 6a).
 
 A report the hand refuses is kept beside it as <name>-done.rejected.json
 with the reason, and the reason is put on the next offer, so the agent sees
-why and the desk never loops on it.
+why and the desk never loops on it. That holds for anything left under the
+report's name: a link, a folder, a pipe or JSON no parser can take is set
+aside the same way, never followed or waited on.
+
+A settled report takes its offer off the desk before the next claim, so a
+claim that fails never leaves finished work out to be done twice. One pass
+runs at a time per desk (state/locks/desk-<name>.lock).
 
 A report left while the desk offered nothing (its job or task was null)
 that names no job or task either only says there was nothing to do: it is
@@ -27,8 +33,12 @@ told twice.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
+import shutil
+import stat
+import sys
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
@@ -40,6 +50,11 @@ REPORTERS = {"task": "operator"}
 #: The desk's name -> the key its offer puts the work under; the report
 #: names it as `<key>_id`.
 OFFERED = {"task": "task"}
+#: The most of a report (or offer) the desk reads; a real one is a few KB.
+MAX_FILE_BYTES = 1024 * 1024
+#: The most of a refusal's reason the next offer and the inbox carry: it may
+#: quote the report.
+REASON_CHARS = 2000
 
 
 def folder() -> Path:
@@ -52,10 +67,69 @@ def _relative(path: Path) -> str:
     return str(path.resolve().relative_to(hand.root().resolve()))
 
 
+def _remove(path: Path) -> None:
+    """Takes whatever is at `path` away, if anything: a folder whole, a link
+    itself and never what it points to."""
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path)
+    else:
+        path.unlink(missing_ok=True)
+
+
+def _move(source: Path, target: Path) -> None:
+    """Renames `source` over `target`, whatever kind either is: os.replace
+    alone refuses a file over a folder and a folder over a file."""
+    if (target.is_dir() and not target.is_symlink()) or (source.is_dir() and not source.is_symlink()):
+        _remove(target)
+    os.replace(source, target)
+
+
 def _write(path: Path, payload: Mapping[str, Any]) -> None:
+    text = json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False) + "\n"
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
-    os.replace(tmp, path)
+    # The agent can write in this folder, so the name is cleared and made
+    # anew ("x"): a link left there is never written through.
+    _remove(tmp)
+    try:
+        with open(tmp, "x", encoding="utf-8") as fh:
+            fh.write(text)
+        _move(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def _read(path: Path) -> Any:
+    """The JSON in a file the agent can write. Refused unless it is a plain
+    file of at most MAX_FILE_BYTES (a link is not followed, a pipe is not
+    waited on); ValueError when it is not JSON."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENXIO):  # a link, a socket
+            raise hand.Refused(f"{path.name} must be a plain file") from exc
+        raise
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise hand.Refused(f"{path.name} must be a plain file")
+        with open(fd, "rb", closefd=False) as fh:
+            raw = fh.read(MAX_FILE_BYTES + 1)
+    finally:
+        os.close(fd)
+    if len(raw) > MAX_FILE_BYTES:
+        raise hand.Refused(f"{path.name} is over {MAX_FILE_BYTES} bytes")
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except RecursionError:
+        raise ValueError(f"{path.name} is nested too deeply") from None
+
+
+def _reason(exc: Exception) -> str:
+    """Why a report was refused, as text that can be written anywhere: a
+    reason may quote the report, and JSON's \\ud800 is a character no UTF-8
+    file, database or stdout takes."""
+    text = exc.reason if isinstance(exc, hand.Refused) else str(exc)
+    return text[:REASON_CHARS].encode("utf-8", "replace").decode("utf-8")
 
 
 def run(name: str, settle: Callable[[Any], Mapping[str, Any]], claim: Callable[[bool], Mapping[str, Any]],
@@ -66,6 +140,14 @@ def run(name: str, settle: Callable[[Any], Mapping[str, Any]], claim: Callable[[
     report, so its claim is still the agent's to resume. `present`, when
     given, rewrites the offer into what the agent is shown (paths relative
     to its own root, for an agent rooted below the checkout)."""
+    # Two passes at once (cron's and one by hand) would settle one report twice.
+    with hand.lock(f"desk-{name}"):
+        return _pass(name, settle, claim, shape, present)
+
+
+def _pass(name: str, settle: Callable[[Any], Mapping[str, Any]], claim: Callable[[bool], Mapping[str, Any]],
+          shape: str, present: Callable[[dict[str, Any]], dict[str, Any]] | None) -> dict[str, Any]:
+    """One pass of the desk (`run`), under its lock."""
     desk = folder()
     offer_path, report_path = desk / f"{name}.json", desk / f"{name}-done.json"
     rejected_path = desk / f"{name}-done.rejected.json"
@@ -73,25 +155,32 @@ def run(name: str, settle: Callable[[Any], Mapping[str, Any]], claim: Callable[[
     settled: dict[str, Any] | None = None
     rejected: str | None = None
     discarded: str | None = None
-    if report_path.exists() and _nothing_to_report(name, offer_path, report_path):
+    # lexists: a link to nowhere is still something left under the report's name.
+    if os.path.lexists(report_path) and _nothing_to_report(name, offer_path, report_path):
         report_path.unlink()
         discarded = f"{report_path.name} named no {OFFERED[name]} and none was offered"
-    elif report_path.exists():
+    elif os.path.lexists(report_path):
         try:
-            report = json.loads(report_path.read_text())
-            settled = dict(settle(report))
-            report_path.unlink()
-            rejected_path.unlink(missing_ok=True)
-            reason_path.unlink(missing_ok=True)
-        except (ValueError, hand.Refused, hand.HandError) as exc:
-            rejected = exc.reason if isinstance(exc, hand.Refused) else str(exc)
-            os.replace(report_path, rejected_path)
+            settled = dict(settle(_read(report_path)))
+        except (ValueError, OverflowError, RecursionError, OSError, hand.Refused, hand.HandError) as exc:
+            # A path in the report too long for the system is the report's
+            # fault. Any other OSError (a full disk) is the box's: the report
+            # stays for the next pass.
+            if isinstance(exc, OSError) and exc.errno != errno.ENAMETOOLONG:
+                raise
+            rejected = _reason(exc)
+            _move(report_path, rejected_path)
             _write(reason_path, {"reason": rejected})
-    if rejected is None and not rejected_path.exists():
+        else:
+            # The offer first: from here on its work is done, and an agent
+            # that starts before the next claim is written must not redo it.
+            for path in (offer_path, report_path, rejected_path, reason_path):
+                _remove(path)
+    if rejected is None and not os.path.lexists(rejected_path):
         # A reason with no refused report beside it is about an earlier job.
         # The agent lists this folder, and on 2026-11-22 the (since retired) builder took a
         # reason eight days old as the verdict on the job in front of it.
-        reason_path.unlink(missing_ok=True)
+        _remove(reason_path)
     _tell_the_mind(name, settled, rejected)
     offer = dict(claim(rejected is not None))
     offer["report_to"] = _relative(report_path)
@@ -113,7 +202,6 @@ def _cron_store() -> Any:
     """bin/lib/cron_store.py: the one reader of the core's cron jobs and runs (the scheduler is
     OpenClaw's automations; bin/lib/cron_store.py says how they are read)."""
     import importlib.util
-    import sys
 
     loaded = sys.modules.get("cron_store")
     if loaded is not None:
@@ -153,9 +241,9 @@ def _nothing_to_report(name: str, offer_path: Path, report_path: Path) -> bool:
     if key is None:
         return False
     try:
-        offer = json.loads(offer_path.read_text())
-        report = json.loads(report_path.read_text())
-    except (OSError, ValueError):
+        offer = _read(offer_path)
+        report = _read(report_path)
+    except (OSError, ValueError, hand.Refused):
         return False
     if not isinstance(offer, dict) or not isinstance(report, dict):
         return False
@@ -184,5 +272,5 @@ def _tell_the_mind(name: str, settled: Mapping[str, Any] | None, rejected: str |
         else:
             stimuli.add(who, "report_rejected", f"{name}:{hand.now():.0f}",
                         f"the {who}'s report was turned away: {rejected}", payload={"reason": rejected})
-    except (hand.HandError, OSError, ValueError) as exc:
-        print(f"desk: could not tell the mind about the {name} report: {exc}", file=__import__("sys").stderr)
+    except Exception as exc:  # noqa: BLE001 - a side channel (a locked hands.db is sqlite3.Error)
+        print(f"desk: could not tell the mind about the {name} report: {exc}", file=sys.stderr)
