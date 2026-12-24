@@ -102,7 +102,7 @@ class CollectSafetyTest(Scratch):
 - status: not fully complete
 
 ## fifth arc
-- status: done, shipped cleanly
+- status: not only completed, but deployed
 """
         arcs = collect.arc_points(text)
         self.assertNotIn("", arcs)

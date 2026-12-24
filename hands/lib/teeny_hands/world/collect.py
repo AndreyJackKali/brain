@@ -430,7 +430,7 @@ def shipped(conn: sqlite3.Connection, date: str) -> tuple[float, Json]:
 
 _DONE = re.compile(r"\b(done|complete|completed|reached|achieved)\b")
 _NOT_DONE = re.compile(
-    r"\b(?:not|never|almost|nearly|half|partially|barely|to\s+be)\b(?:\s+[a-z0-9_-]+){0,2}\s+\b(?:done|complete|completed|reached|achieved)\b"
+    r"\b(?:not(?!\s+only\b)|never|almost|nearly|half|partially|barely|to\s+be)\b(?:\s+[a-z0-9_-]+){0,2}\s+\b(?:done|complete|completed|reached|achieved)\b"
 )
 
 
