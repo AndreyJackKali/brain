@@ -301,3 +301,40 @@ class SanitizedNamesTest(SafetyScratch):
         self.assertEqual(rows[0]["check"], red_places[0].removeprefix("check:"))
         self.assertIn("FAILED test_x.py::test_a", rows[0].get("excerpt", ""))
         self.assertEqual(rows[0].get("log"), "0.txt")
+
+    def test_check_label_reserves_path_digest_prefix_against_collision(self):
+        emoji_label = audit.check_label("pytest 🧪")
+        self.assertTrue(emoji_label.startswith("path#"))
+        # A literal check named identically to a generated digest must be hashed too
+        literal_label = audit.check_label(emoji_label)
+        self.assertTrue(literal_label.startswith("path#"))
+        self.assertNotEqual(literal_label, emoji_label)
+
+    def test_too_many_comments_blocks_sitter_merge(self):
+        self.configure(BABYSIT="1", BABYSIT_MERGE="1", BABYSIT_SELF_MERGE="1", BABYSIT_SELF_MERGE_ALL="1",
+                       BABYSIT_REPOS=REPO)
+        comments = [{"id": n, "user": {"login": "alice"}, "body": "ok"} for n in range(500)]
+        self.pull_request(author="tiny-terminal", branch="teeny/mind-fix", reviews=[])
+        self.pages(f"/repos/{REPO}/issues/7/comments", comments)
+        result = audit.audit(REPO, 7)
+        self.assertTrue(result["sitter"])
+        self.assertEqual(self.rules(result).get("too_many_comments"), "operator")
+        self.assertEqual(result["verdict"], "needs_operator")
+
+    def test_sitter_retry_matches_sanitized_non_ascii_check_label(self):
+        label = audit.check_label("pytest 🧪")
+        self.assertTrue(label.startswith("path#"))
+        run = {"id": 4242, "name": "pytest 🧪", "status": "completed", "conclusion": "failure"}
+        self.gh.route("GET", f"/repos/{REPO}/commits/{HEAD}/check-runs", {"check_runs": [run]})
+        self.gh.route("GET", f"/repos/{REPO}/commits/{HEAD}/status", {"state": "success", "statuses": []})
+        self.gh.route("GET", f"/repos/{REPO}/actions/jobs/4242", {"run_id": 9001})
+        self.gh.route("POST", f"/repos/{REPO}/actions/runs/9001/rerun-failed-jobs", {})
+        now = {
+            "repo": REPO,
+            "number": 7,
+            "head_sha": HEAD,
+            "brief": {"red_checks": [{"check": label}]},
+        }
+        out = sitter._retry(now, PullsApi(), {"reason": "flaky test"})
+        self.assertEqual(out["decision"], "retry")
+        self.assertEqual(out["runs"], 1)

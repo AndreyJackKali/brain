@@ -980,13 +980,16 @@ def _retry(now: Json, api: PullsApi, report: Json) -> Json:
     if retries(ledger.sitter_rows(now["repo"], now["number"]), now["head_sha"]) >= MAX_RETRIES:
         return _failed(now, "retries", f"the failed jobs were run again {MAX_RETRIES} times at this head already: "
                        "find the cause, or wait", again=True)
+    from .audit import check_label
+
     red = {r["check"] for r in now["brief"]["red_checks"]}
     if not red:
         return _failed(now, "retries", "there is no red check to run again", again=True)
     runs_now = [r for r in api.check_runs(owner, name, now["head_sha"])
-                if r["name"] in red and r.get("conclusion") in RED]
+                if check_label(r["name"]) in red and r.get("conclusion") in RED]
     statuses = [s for s in api.status(owner, name, now["head_sha"])["statuses"]
-                if s.get("context") in red and s.get("state") in ("failure", "error")]
+                if s.get("context") is not None and check_label(s["context"]) in red
+                and s.get("state") in ("failure", "error")]
     if not runs_now and not statuses:
         _drop()  # what was red is not any more: nothing to run, nothing to push
         return {"number": now["number"], "decision": "retry", "runs": 0}

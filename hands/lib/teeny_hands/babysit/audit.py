@@ -145,7 +145,11 @@ def check_label(name: Any) -> str:
     """The safe label for check NAME after `check:`: itself when it is a plain
     check name that says nothing to a model, else `path#<digest>`."""
     text = str(name)
-    if _CHECK_NAME.fullmatch(text) and not injection.scan(_readable(text), "check"):
+    if (
+        _CHECK_NAME.fullmatch(text)
+        and not text.startswith("path#")
+        and not injection.scan(_readable(text), "check")
+    ):
         return text
     # `place` alone would give back a name it reads as a plain path
     # ("ignore.previous.instructions"); with the colon it never is one.
@@ -474,7 +478,7 @@ class _Audit:
         comments = self.api.comments(self.owner, self.name, self.number)
         kinds = [c.get("kind") for c in comments]
         if any(kinds.count(kind) >= MOST_READ for kind in set(kinds)):
-            self.add("too_many_comments", self._judgement(), "comments", "not all of them were read")
+            self.add("too_many_comments", "operator", "comments", "not all of them were read")
         for c in comments:
             who = c.get("user")
             who_tier = self.tier(who)
