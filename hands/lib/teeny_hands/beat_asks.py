@@ -38,6 +38,8 @@ statuses are kept; never anybody else's.
 
 from __future__ import annotations
 
+import math
+import re
 import sqlite3
 import sys
 from typing import Any, Mapping
@@ -45,6 +47,8 @@ from typing import Any, Mapping
 from . import hand
 
 Json = dict[str, Any]
+_ASCII_DIGITS = re.compile(r"[0-9]+")
+_SQLITE_INT64_MAX = (1 << 63) - 1
 
 #: The intents that are asks, and the ledger each one's ref points into.
 INTENTS = ("hand_to_mind", "propose_change", "queue_task", "pitch_x")
@@ -94,12 +98,40 @@ def _about(text: Any) -> str:
     return words if len(words) <= ABOUT_CHARS else words[:ABOUT_CHARS].rstrip() + "..."
 
 
+def _finite_ts(value: Any) -> float | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        ts = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return ts if math.isfinite(ts) else None
+
+
+def _parse_id(text: str) -> int | None:
+    """Parse an ASCII non-negative integer fitting in SQLite signed 64-bit INT."""
+    if not _ASCII_DIGITS.fullmatch(text):
+        return None
+    trimmed = text.lstrip("0") or "0"
+    if len(trimmed) > 19:
+        return None
+    val = int(trimmed)
+    return val if val <= _SQLITE_INT64_MAX else None
+
+
 def record(intent: str, ref: str, about: Any, thread: str | None = None, last: str | None = None) -> int:
     """One ask the beat made, by INTENT and the REF its own ledger knows it
     by (`request:12`, `task:4`, `pitch:<hash>`). The same ask twice is one
     row; answers its id."""
-    if intent not in INTENTS:
+    if not isinstance(intent, str) or intent not in INTENTS:
         raise hand.HandError(f"intent is one of {', '.join(INTENTS)}")
+    if not isinstance(ref, str) or not ref.strip():
+        raise hand.HandError("ref must be a non-empty string")
+    if thread is not None and not isinstance(thread, str):
+        raise hand.HandError("thread must be a string or None")
+    if last is not None and not isinstance(last, str):
+        raise hand.HandError("last must be a string or None")
+    ref = ref.strip()
     conn = _db()
     try:
         with hand.transaction(conn):
@@ -111,9 +143,10 @@ def record(intent: str, ref: str, about: Any, thread: str | None = None, last: s
     return int(row[0])
 
 
-def _close(conn: sqlite3.Connection, ask_id: int, ended: str) -> None:
-    conn.execute("UPDATE beat_asks SET status = 'closed', ended = ?, last = ?, closed_at = ? WHERE id = ?",
-                 (ended, ended, hand.now(), ask_id))
+def _close(conn: sqlite3.Connection, ask_id: int, ended: str) -> bool:
+    cur = conn.execute("UPDATE beat_asks SET status = 'closed', ended = ?, last = ?, closed_at = ?"
+                       " WHERE id = ? AND status = 'open'", (ended, ended, hand.now(), ask_id))
+    return cur.rowcount == 1
 
 
 def _beats_open_asks() -> list[sqlite3.Row]:
@@ -134,8 +167,11 @@ def _adopt(conn: sqlite3.Connection, found: list[sqlite3.Row]) -> None:
     """Every one of FOUND that has no row yet. Read before the write
     transaction: another connection may not take the lock while it is held."""
     for r in found:
+        created = _finite_ts(r["created_at"])
+        if created is None:
+            created = hand.now()
         conn.execute("INSERT OR IGNORE INTO beat_asks (intent, ref, about, created_at, last) VALUES (?, ?, ?, ?, ?)",
-                     (REQUEST_SOURCES[r["source"]], f"request:{r['id']}", _about(r["text"]), float(r["created_at"]),
+                     (REQUEST_SOURCES[r["source"]], f"request:{r['id']}", _about(r["text"]), created,
                       _ASK_LAST.get(r["status"], r["status"])))
 
 
@@ -227,15 +263,19 @@ def refresh() -> list[Json]:
         for row in rows:
             kind, _, key = str(row["ref"]).partition(":")
             try:
-                if kind == "request" and key.isdigit():
-                    last, ended = _request_state(int(key))
-                elif kind == "task" and key.isdigit():
-                    last, ended = _task_state(int(key))
+                parsed_id = _parse_id(key) if kind in ("request", "task") else None
+                if kind == "request" and parsed_id is not None:
+                    last, ended = _request_state(parsed_id)
+                elif kind == "task" and parsed_id is not None:
+                    last, ended = _task_state(parsed_id)
                 elif kind == "pitch":
-                    if hand.now() - float(row["created_at"]) < STUDIO_HOURS * 3600:
+                    created = _finite_ts(row["created_at"])
+                    if created is None:
+                        last, ended = "unknown", "its created_at timestamp is invalid"
+                    elif hand.now() - created < STUDIO_HOURS * 3600:
                         last, ended = "on the studio's desk", None
                     else:
-                        last = ended = _pitch_ended(float(row["created_at"]))
+                        last = ended = _pitch_ended(created)
                 else:
                     last, ended = "unknown", "its ref names no ledger"
             except sqlite3.Error as exc:
@@ -243,9 +283,11 @@ def refresh() -> list[Json]:
                 continue
             with hand.transaction(conn):
                 if ended is None:
-                    conn.execute("UPDATE beat_asks SET last = ? WHERE id = ?", (last, row["id"]))
+                    conn.execute("UPDATE beat_asks SET last = ? WHERE id = ? AND status = 'open'", (last, row["id"]))
                     continue
-                _close(conn, row["id"], ended)
+                did_close = _close(conn, row["id"], ended)
+            if not did_close:
+                continue
             if row["intent"] == "pitch_x":
                 _tell_pitch(row, ended)
             closed.append({"id": row["id"], "intent": row["intent"], "ended": ended})
@@ -274,17 +316,25 @@ def waiting() -> list[Json]:
         rows = conn.execute("SELECT * FROM beat_asks WHERE status = 'open' ORDER BY created_at DESC, id DESC").fetchall()
     finally:
         conn.close()
-    return [{"id": r["id"], "intent": r["intent"], "ref": r["ref"], "about": r["about"],
-             "age": max(0.0, hand.now() - float(r["created_at"])), "last": r["last"] or "sent"}
-            for r in sorted(rows, key=lambda r: ORDER.get(r["intent"], 3))]
+    now = hand.now()
+    out: list[Json] = []
+    for r in sorted(rows, key=lambda r: ORDER.get(r["intent"], 3)):
+        created = _finite_ts(r["created_at"])
+        age = max(0.0, now - created) if created is not None else 0.0
+        out.append({"id": r["id"], "intent": r["intent"], "ref": r["ref"], "about": r["about"],
+                    "age": age, "last": r["last"] or "sent"})
+    return out
 
 
 def closed_since(since: float) -> list[Json]:
     """The asks that ended after SINCE, oldest first."""
+    since_ts = _finite_ts(since)
+    if since_ts is None:
+        raise hand.HandError("since must be a finite number")
     conn = _db()
     try:
         rows = conn.execute("SELECT * FROM beat_asks WHERE status = 'closed' AND closed_at >= ? ORDER BY closed_at, id",
-                            (since,)).fetchall()
+                            (since_ts,)).fetchall()
     finally:
         conn.close()
     return [{"id": r["id"], "intent": r["intent"], "ref": r["ref"], "about": r["about"], "ended": r["ended"]}
