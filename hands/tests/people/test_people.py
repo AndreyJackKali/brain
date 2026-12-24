@@ -4,13 +4,16 @@ and a beat's prompt carries the records of the people in that beat only."""
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "lib"))
@@ -92,6 +95,42 @@ class RecordTest(Scratch):
         self.assertIsNone(records.record("x", "nobody"))
 
 
+class SenderTest(Scratch):
+    def test_an_address_in_the_senders_name_is_not_who_they_are(self):
+        for sender in ('"ann@example.org" <mallory@evil.example>',
+                       '"<ann@example.org>" <mallory@evil.example>',
+                       '"a \\" <ann@example.org>" <mallory@evil.example>',
+                       "ann@example.org via List <mallory@evil.example>",
+                       "mallory@evil.example (<ann@example.org>)",
+                       "<mallory@evil.example> (ann@example.org)"):
+            with self.subTest(sender=sender):
+                self.assertEqual(records.key(sender), "mallory@evil.example")
+
+    def test_an_address_is_kept_whole(self):
+        for sender, who in (("Pat <Pat.O'Brien@example.org>", "pat.o'brien@example.org"),
+                            ("o'brien@example.org", "o'brien@example.org"),
+                            ("José <joséa@example.org>", "joséa@example.org")):
+            with self.subTest(sender=sender):
+                self.assertEqual(records.key(sender), who)
+                self.assertEqual(records.key(who), who)  # a key read again is the same key
+
+    def test_plain_senders_and_handles_read_as_before(self):
+        for sender, who in (("Cleo <CLEO@example.org>", "cleo@example.org"), ("<cleo@example.org>", "cleo@example.org"),
+                            ("cleo@example.org", "cleo@example.org"), ("mailto:cleo@example.org.", "cleo@example.org"),
+                            (" @Ann ", "ann"), ("Ann B", "ann b"), ("", "")):
+            with self.subTest(sender=sender):
+                self.assertEqual(records.key(sender), who)
+
+    def test_a_spoofed_name_brings_nobody_elses_record_into_the_beat(self):
+        self.regulars()
+        records.promise({"surface": "mail", "who": "cleo@example.org", "what": "send the notes", "due_in_hours": 48})
+        spoof = '"cleo@example.org" <mallory@evil.example>'
+        self.said("mail", spoof, "m9", "what did you promise me?", T0)
+        batch = [{"surface": "mail", "kind": "message", "who": spoof, "ref": "m9", "text": "what did you promise me?"}]
+        self.assertEqual(records.prompt_block(batch), [])
+        self.assertEqual(records.record("mail", "cleo@example.org")["messages"], 2)
+
+
 class PromiseTest(Scratch):
     def test_a_promise_recorded_a_week_ago_raises_a_follow_up_today(self):
         self.regulars()
@@ -124,6 +163,38 @@ class PromiseTest(Scratch):
         self.assertEqual(stimuli.raise_due(), 0)
         with self.assertRaises(hand.Refused):
             records.close({"id": made["promise"]}, "dropped")
+
+    def test_a_promise_whose_follow_up_fails_is_not_left_open(self):
+        self.regulars()
+        body = {"surface": "x", "who": "ann", "what": "ship it", "due_in_hours": 24}
+        with mock.patch.object(stimuli, "follow_up", side_effect=sqlite3.OperationalError("database is locked")):
+            with self.assertRaises(sqlite3.OperationalError):
+                records.promise(body)
+        self.assertNotIn("promises", records.record("x", "ann"))
+        records.promise(body)  # the retry makes it once
+        self.assertEqual(len(records.record("x", "ann")["promises"]), 1)
+        self.assertEqual(len(stimuli.follow_ups()["follow_ups"]), 1)
+
+    def test_of_two_closes_at_once_one_is_refused(self):
+        self.regulars()
+        pid = records.promise({"surface": "x", "who": "ann", "what": "ship it", "due_in_hours": 24})["promise"]
+        real = hand.transaction
+
+        @contextlib.contextmanager
+        def after_a_rival(conn):  # the other close lands just before this one's write lock
+            patched.stop()
+            records.close({"id": pid, "note": "shipped"}, "kept")
+            with real(conn):
+                yield conn
+
+        patched = mock.patch.object(hand, "transaction", after_a_rival)
+        patched.start()
+        self.addCleanup(mock.patch.stopall)
+        with self.assertRaises(hand.Refused) as refused:
+            records.close({"id": pid}, "dropped")
+        self.assertEqual(refused.exception.detail["rule"], "status")
+        kept = records.record("x", "ann")["promises"][0]
+        self.assertEqual((kept["status"], kept["note"]), ("kept", "shipped"))
 
     def test_no_promise_to_someone_who_never_wrote(self):
         with self.assertRaises(hand.Refused) as refused:
@@ -168,6 +239,16 @@ class PromptTest(Scratch):
         self.assertIn("send the notes", text)
         self.assertNotIn("ann", text)
 
+    def test_a_follow_up_ref_that_is_no_promise_id_costs_nobody_their_record(self):
+        # The beat writes a follow-up's ref itself, so it may be anything.
+        self.regulars()
+        records.promise({"surface": "x", "who": "ann", "what": "ship the plant timer", "due_in_hours": 48})
+        for ref in ("promise:\u00b2", "promise:" + "9" * 30, "promise:" + "9" * 5000, "promise:", "promise:1x"):
+            with self.subTest(ref=ref[:20]):
+                batch = [{"surface": "self", "kind": "follow_up", "ref": "1", "text": "...", "payload": {"ref": ref}},
+                         {"surface": "x", "kind": "mention", "who": "Ann", "ref": "2", "text": "any news?"}]
+                self.assertEqual(records.people_in(batch), [("x", "ann")])
+                self.assertIn("ship the plant timer", "\n".join(records.prompt_block(batch)))
 
     def test_people_the_beat_already_shows_are_left_out(self):
         # An X mention is a turn addressed to its person, with their asks and

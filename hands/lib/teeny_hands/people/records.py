@@ -65,15 +65,24 @@ def db() -> sqlite3.Connection:
     return conn
 
 
-_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+#: An address, whole: o'brien@x.org is not brien@x.org.
+_ADDRESS = r"""[^<>@\s,;:()"]+@[^<>@\s,;:()"]+\.[^<>@\s,;:()".]+"""
+_EMAIL = re.compile(_ADDRESS)
+_ANGLE = re.compile(rf"<\s*({_ADDRESS})\s*>")
+#: A sender's quoted name and (comment): the sender's own free text.
+_FREE_TEXT = re.compile(r'"(?:\\.|[^"\\])*"|\([^()]*\)')
+#: The ref of a promise's follow-up, its id within SQLite's integers.
+_PROMISE_REF = re.compile(r"promise:([0-9]{1,18})")
 
 
 def key(who: str) -> str:
     """A handle as the ledgers compare it: trimmed, no leading @, lowercase;
-    for a "Name <address>" sender, the address."""
-    found = _EMAIL.search(who)
+    for a "Name <address>" sender, the address. The name is whatever the
+    sender typed, so an address in it is never who they are."""
+    sender = _FREE_TEXT.sub(" ", who)
+    found = _ANGLE.findall(sender) or _EMAIL.findall(sender)[:1]
     if found:
-        return found.group(0).lower()
+        return found[-1].lower()
     return who.strip().lstrip("@").strip().lower()
 
 
@@ -298,7 +307,18 @@ def promise(body: Any) -> Json:
     # The follow-up names no one: the waiting list rides in every beat, and a
     # person's promise belongs only in a beat about them. When it is raised,
     # the beat's people block (prompt_block) brings the record by its ref.
-    follow = stimuli.follow_up(float(due_at), f"a promise you made comes due (promise #{pid})", ref=f"promise:{pid}")
+    try:
+        follow = stimuli.follow_up(float(due_at), f"a promise you made comes due (promise #{pid})", ref=f"promise:{pid}")
+    except BaseException:
+        # No follow-up, no promise: left open it would never be raised, and a
+        # retry would make it twice.
+        conn = db()
+        try:
+            with hand.transaction(conn):
+                conn.execute("DELETE FROM people_promises WHERE id = ?", (pid,))
+        finally:
+            conn.close()
+        raise
     conn = db()
     try:
         with hand.transaction(conn):
@@ -316,12 +336,12 @@ def close(body: Any, status: str) -> Json:
     note = body.get("note") if isinstance(body.get("note"), str) else None
     conn = db()
     try:
-        row = conn.execute("SELECT * FROM people_promises WHERE id = ?", (body["id"],)).fetchone()
-        if row is None:
-            raise hand.Refused(f"no promise #{body['id']}", rule="unknown")
-        if row["status"] != "open":
-            raise hand.Refused(f"promise #{row['id']} is already {row['status']}", rule="status")
-        with hand.transaction(conn):
+        with hand.transaction(conn):  # read under the write lock: two closes at once, and one is refused
+            row = conn.execute("SELECT * FROM people_promises WHERE id = ?", (body["id"],)).fetchone()
+            if row is None:
+                raise hand.Refused(f"no promise #{body['id']}", rule="unknown")
+            if row["status"] != "open":
+                raise hand.Refused(f"promise #{row['id']} is already {row['status']}", rule="status")
             conn.execute("UPDATE people_promises SET status = ?, closed_at = ?, note = ? WHERE id = ?",
                          (status, hand.now(), _clip(note, WHAT_CHARS) if note else None, row["id"]))
     finally:
@@ -361,10 +381,11 @@ def people_in(batch: Iterable[Mapping[str, Any]]) -> list[tuple[str, str]]:
             if s.get("surface") in SURFACES and isinstance(s.get("who"), str) and key(s["who"]):
                 pair = (s["surface"], key(s["who"]))
             elif (s.get("surface"), s.get("kind")) == ("self", "follow_up"):
-                ref = str((s.get("payload") or {}).get("ref") or "")
-                if ref.startswith("promise:") and ref[8:].isdigit():
+                # A follow-up's ref is free text the beat wrote.
+                ref = _PROMISE_REF.fullmatch(str((s.get("payload") or {}).get("ref") or ""))
+                if ref:
                     conn = conn or db()
-                    row = conn.execute("SELECT surface, who FROM people_promises WHERE id = ?", (int(ref[8:]),)).fetchone()
+                    row = conn.execute("SELECT surface, who FROM people_promises WHERE id = ?", (int(ref[1]),)).fetchone()
                     if row:
                         pair = (row["surface"], row["who"])
             if pair and pair not in found:
