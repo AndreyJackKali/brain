@@ -22,6 +22,8 @@ Nothing else prints one: `create` and `list` answer with sites and handles.
 from __future__ import annotations
 
 import base64
+import errno
+import math
 import os
 import re
 import secrets as _random
@@ -34,8 +36,10 @@ from .. import hand
 
 KEY_FILE = "keychain.env"
 KEY_NAME = "KEYCHAIN_KEY"
-_SITE = re.compile(r"^(?=.{3,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
-_HANDLE = re.compile(r"^[A-Za-z0-9._@+-]{1,100}$")
+_SITE = re.compile(r"^(?=.{3,253}\Z)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}\Z")
+_HANDLE = re.compile(r"^[A-Za-z0-9._@+-]{1,100}\Z")
+_NONCE_LEN = 12
+_GCM_TAG_LEN = 16
 #: A generated password: long, from letters, digits and a few symbols most
 #: sites accept, with at least one of each kind.
 PASSWORD_LENGTH = 24
@@ -63,26 +67,53 @@ def path() -> Path:
 def _db() -> sqlite3.Connection:
     target = path()
     target.parent.mkdir(parents=True, exist_ok=True)
-    fresh = not target.exists()
+    if target.is_symlink():
+        raise hand.HandError("state/keychain.db must not be a symlink")
+    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(target, flags, 0o600)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise hand.HandError("state/keychain.db must not be a symlink") from exc
+        raise
+    try:
+        os.fchmod(fd, 0o600)
+    finally:
+        os.close(fd)
     conn = sqlite3.connect(target, timeout=30)
-    conn.row_factory = sqlite3.Row
-    if fresh:
-        os.chmod(target, 0o600)
-    conn.executescript(SCHEMA)
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.executescript(SCHEMA)
+    except BaseException:
+        conn.close()
+        raise
     return conn
 
 
-def site(value: Any) -> str:
-    text = str(value or "").strip().lower().rstrip(".")
-    if text.startswith("www."):
-        text = text[4:]
+def _normalize_host(value: Any, label: str) -> str:
+    if not isinstance(value, str):
+        raise hand.HandError(f"{label} must be a hostname string, like example.com")
+    text = value.strip().lower()
+    if text.endswith("."):
+        text = text[:-1]
     if not _SITE.match(text):
-        raise hand.HandError("--site is a site's domain, like example.com")
+        raise hand.HandError(f"{label} is a site's domain, like example.com")
+    return text
+
+
+def site(value: Any) -> str:
+    text = _normalize_host(value, "--site")
+    if text.startswith("www."):
+        candidate = text[4:]
+        if _SITE.match(candidate):
+            text = candidate
     return text
 
 
 def handle(value: Any) -> str:
-    text = str(value or "").strip()
+    if not isinstance(value, str):
+        raise hand.HandError("--handle must be a string")
+    text = value.strip()
     if not _HANDLE.match(text):
         raise hand.HandError("--handle is the user name or address on that site (letters, digits, . _ @ + -)")
     return text
@@ -92,11 +123,16 @@ def _key() -> bytes:
     """KEYCHAIN_KEY from secrets/keychain.env, never from the environment
     (a model's shell must not be able to hand one in)."""
     file = hand.secrets_dir() / KEY_FILE
+    if file.is_symlink():
+        raise hand.HandError(f"secrets/{KEY_FILE} must not be a symlink")
     try:
-        values = hand._parse_env_file(file.read_text())  # noqa: SLF001 - the hands' one env-file reader
-    except OSError as exc:
-        raise hand.HandError(f"no keychain key: secrets/{KEY_FILE} cannot be read ({exc.strerror})") from exc
+        values = hand._parse_env_file(file.read_text(encoding="utf-8"))  # noqa: SLF001 - the hands' one env-file reader
+    except (OSError, UnicodeDecodeError) as exc:
+        detail = getattr(exc, "strerror", None) or str(exc)
+        raise hand.HandError(f"no keychain key: secrets/{KEY_FILE} cannot be read ({detail})") from exc
     raw = values.get(KEY_NAME, "").strip()
+    if not raw:
+        raise hand.HandError(f"{KEY_NAME} is missing from secrets/{KEY_FILE}")
     try:
         key = base64.b64decode(raw, validate=True)
     except ValueError as exc:
@@ -127,25 +163,43 @@ def generate() -> str:
             return word
 
 
+def _now_finite() -> float:
+    ts = hand.now()
+    if isinstance(ts, bool) or not isinstance(ts, (int, float)) or not math.isfinite(ts):
+        raise hand.HandError("invalid clock timestamp")
+    return float(ts)
+
+
+def _create_locked(site_: str, handle_: str) -> Json:
+    cipher = _cipher()
+    nonce = os.urandom(_NONCE_LEN)
+    sealed = cipher.encrypt(nonce, generate().encode(), _aad(site_, handle_))
+    now = _now_finite()
+    conn = _db()
+    try:
+        try:
+            with conn:
+                exists = conn.execute("SELECT 1 FROM keychain WHERE site = ? AND handle = ?",
+                                      (site_, handle_)).fetchone()
+                if exists:
+                    raise hand.Refused(f"{handle_} on {site_} already has a password; it is kept", rule="exists",
+                                       site=site_, handle=handle_)
+                conn.execute("INSERT INTO keychain (site, handle, nonce, sealed, created_at) VALUES (?, ?, ?, ?, ?)",
+                             (site_, handle_, nonce, sealed, now))
+        except sqlite3.IntegrityError as exc:
+            raise hand.Refused(f"{handle_} on {site_} already has a password; it is kept", rule="exists",
+                               site=site_, handle=handle_) from exc
+    finally:
+        conn.close()
+    return {"site": site_, "handle": handle_, "created": True}
+
+
 def create(site_: str, handle_: str) -> Json:
     """A new password for one account, sealed and stored. An account that
     already has one keeps it: creating twice is refused, never a reset."""
     site_, handle_ = site(site_), handle(handle_)
-    cipher = _cipher()
-    nonce = os.urandom(12)
-    sealed = cipher.encrypt(nonce, generate().encode(), _aad(site_, handle_))
-    conn = _db()
-    try:
-        with conn:
-            exists = conn.execute("SELECT 1 FROM keychain WHERE site = ? AND handle = ?", (site_, handle_)).fetchone()
-            if exists:
-                raise hand.Refused(f"{handle_} on {site_} already has a password; it is kept", rule="exists",
-                                   site=site_, handle=handle_)
-            conn.execute("INSERT INTO keychain (site, handle, nonce, sealed, created_at) VALUES (?, ?, ?, ?, ?)",
-                         (site_, handle_, nonce, sealed, hand.now()))
-    finally:
-        conn.close()
-    return {"site": site_, "handle": handle_, "created": True}
+    with hand.lock("keychain"):
+        return _create_locked(site_, handle_)
 
 
 def listing() -> Json:
@@ -160,6 +214,9 @@ def listing() -> Json:
 def _open(site_: str, handle_: str | None) -> tuple[str, str]:
     """The handle and the password of an account on a site (the only one, or
     the one named)."""
+    site_ = site(site_)
+    if handle_ is not None:
+        handle_ = handle(handle_)
     conn = _db()
     try:
         if handle_ is None:
@@ -173,8 +230,12 @@ def _open(site_: str, handle_: str | None) -> tuple[str, str]:
     if len(rows) > 1:
         raise hand.Refused(f"{len(rows)} accounts on {site_}; name one with --handle", rule="ambiguous", site=site_)
     row = rows[0]
+    nonce, sealed = row["nonce"], row["sealed"]
+    if (not isinstance(nonce, (bytes, bytearray, memoryview)) or len(nonce) != _NONCE_LEN
+            or not isinstance(sealed, (bytes, bytearray, memoryview)) or len(sealed) < _GCM_TAG_LEN):
+        raise hand.HandError(f"the password for {site_} is malformed")
     try:
-        word = _cipher().decrypt(row["nonce"], row["sealed"], _aad(row["site"], row["handle"])).decode()
+        word = _cipher().decrypt(bytes(nonce), bytes(sealed), _aad(row["site"], row["handle"])).decode()
     except Exception as exc:  # noqa: BLE001 - InvalidTag and friends: never echo what failed to open
         raise hand.HandError(f"the password for {site_} does not open with this key") from exc
     return row["handle"], word
@@ -183,7 +244,9 @@ def _open(site_: str, handle_: str | None) -> tuple[str, str]:
 def secret_for(host: str, handle_: str | None = None) -> str:
     """The password of the account on the site `host` is, or is under: the
     longest stored site that matches. For the browser's fill only."""
-    host = host.strip().lower().rstrip(".")
+    host = _normalize_host(host, "--host")
+    if handle_ is not None:
+        handle_ = handle(handle_)
     conn = _db()
     try:
         sites = [r[0] for r in conn.execute("SELECT DISTINCT site FROM keychain")]
@@ -203,7 +266,8 @@ def site_of(host: str) -> str:
     """The site a page host belongs to: its registrable name, roughly (the
     last two labels, three under a country's `co.`/`com.` and the like), so
     a login page on accounts.example.com fills the example.com password."""
-    labels = host.strip().lower().rstrip(".").split(".")
+    host = _normalize_host(host, "--host")
+    labels = host.split(".")
     keep = 3 if len(labels) >= 3 and len(labels[-1]) == 2 and labels[-2] in _TWO_LEVEL else 2
     return ".".join(labels[-keep:])
 
@@ -225,14 +289,17 @@ def account_for(site_: str, create_handle: str | None = None) -> Json | None:
     if not ready():
         return None
     site_ = site(site_)
-    conn = _db()
-    try:
-        row = conn.execute("SELECT site, handle FROM keychain WHERE site = ? ORDER BY handle LIMIT 1",
-                           (site_,)).fetchone()
-    finally:
-        conn.close()
-    if row is not None:
-        return {"site": row["site"], "handle": row["handle"], "created": False}
-    if create_handle is None:
-        return None
-    return create(site_, create_handle)
+    if create_handle is not None:
+        create_handle = handle(create_handle)
+    with hand.lock("keychain"):
+        conn = _db()
+        try:
+            row = conn.execute("SELECT site, handle FROM keychain WHERE site = ? ORDER BY handle LIMIT 1",
+                               (site_,)).fetchone()
+        finally:
+            conn.close()
+        if row is not None:
+            return {"site": row["site"], "handle": row["handle"], "created": False}
+        if create_handle is None:
+            return None
+        return _create_locked(site_, create_handle)
