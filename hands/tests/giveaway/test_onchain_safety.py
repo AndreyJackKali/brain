@@ -115,18 +115,26 @@ class OnchainValidationAndSecurityTest(ChainCase):
     def test_concurrent_create_distribution_executes_only_once(self) -> None:
         started = threading.Event()
         release = threading.Event()
+        build_calls = 0
         exec_calls = 0
         orig_core = self.fake_core
+        orig_build = self.impl.build
 
-        def slow_core(method: str, params: dict, timeout: float = 0):
+        def slow_build(op: str, request: dict) -> dict:
+            nonlocal build_calls
+            build_calls += 1
+            started.set()
+            release.wait(timeout=5)
+            return orig_build(op, request)
+
+        def counting_core(method: str, params: dict, timeout: float = 0):
             nonlocal exec_calls
             if method == "wallet_execute_prepared_program":
                 exec_calls += 1
-                started.set()
-                release.wait(timeout=5)
             return orig_core(method, params, timeout=timeout)
 
-        self.impl.core = slow_core
+        self.impl.build = slow_build
+        self.impl.core = counting_core
         results: list[dict] = []
         errors: list[BaseException] = []
 
@@ -141,6 +149,8 @@ class OnchainValidationAndSecurityTest(ChainCase):
         t1.start()
         self.assertTrue(started.wait(timeout=5))
         t2.start()
+        # Give t2 time to enter create_distribution and block on hand.lock while t1 is still before _record()
+        threading.Event().wait(0.15)
         release.set()
         t1.join(timeout=10)
         t2.join(timeout=10)
@@ -148,6 +158,7 @@ class OnchainValidationAndSecurityTest(ChainCase):
         self.assertFalse(t2.is_alive())
         self.assertEqual(errors, [])
         self.assertEqual(len(results), 2)
+        self.assertEqual(build_calls, 1)
         self.assertEqual(exec_calls, 1)
         self.assertEqual(results[0]["txs"]["create"], SIG)
         self.assertEqual(results[1]["txs"]["create"], SIG)
