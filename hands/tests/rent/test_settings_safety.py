@@ -36,26 +36,38 @@ class RentSettingsSafetyTest(unittest.TestCase):
             settings.check({"RENTAHUMAN_API_KEY": True})  # type: ignore[dict-item]
 
     def test_amount_rejects_scientific_notation_underscores_unicode_negzero_and_dos(self) -> None:
-        for bad in (
+        base_env = {
+            "RENT_MAX_PER_BOUNTY_USD": "1",
+            "RENT_MAX_PER_DAY_USD": "50",
+            "RENT_MAX_PER_MONTH_USD": "100",
+        }
+        format_bad = (
             "1e10000000",
             "0e9999999",
             "1e2",
             "1E+1",
             "1_0",
             "+10",
-            "-0",
-            "-0.00",
-            "-5",
             "NaN",
             "Infinity",
             "٥",
-            "10.001",
             "1" + "0" * 40,
             "1.",
             ".",
-        ):
-            with self.subTest(raw=bad), self.assertRaises(settings.SettingsError):
-                settings.load({"RENT_MAX_PER_DAY_USD": bad})
+        )
+        for bad in format_bad:
+            with self.subTest(raw=bad), self.assertRaises(settings.SettingsError) as caught:
+                settings.load({**base_env, "RENT_MAX_PER_DAY_USD": bad})
+            self.assertIn("is not a number", str(caught.exception))
+
+        for bad in ("-0", "-0.00", "-5"):
+            with self.subTest(raw=bad), self.assertRaises(settings.SettingsError) as caught:
+                settings.load({**base_env, "RENT_MAX_PER_DAY_USD": bad})
+            self.assertIn("above zero", str(caught.exception))
+
+        with self.assertRaises(settings.SettingsError) as caught:
+            settings.load({**base_env, "RENT_MAX_PER_DAY_USD": "10.001"})
+        self.assertIn("more than two decimals", str(caught.exception))
 
         found = settings.load({"RENT_MAX_PER_DAY_USD": "0", "RENT_MAX_PER_MONTH_USD": "0.00"})
         self.assertFalse(found.on)
@@ -64,23 +76,26 @@ class RentSettingsSafetyTest(unittest.TestCase):
         self.assertEqual((found2.per_bounty_cents, found2.per_day_cents, found2.per_month_cents), (50, 1025, 2000))
 
     def test_count_rejects_oversized_digit_strings_underscores_unicode_and_plus(self) -> None:
-        for bad in (
-            "9" * 5000,
-            "1_0",
-            "+3",
-            "-1",
-            "٥",
-            "3.0",
-            "0",
-        ):
-            with self.subTest(raw=bad), self.assertRaises(settings.SettingsError):
+        for bad in ("1_0", "+3", "٥", "3.0"):
+            with self.subTest(raw=bad), self.assertRaises(settings.SettingsError) as caught:
                 settings.load({"RENT_OPEN_MAX": bad})
+            self.assertIn("whole number", str(caught.exception))
+
+        for bad in ("-1", "0"):
+            with self.subTest(raw=bad), self.assertRaises(settings.SettingsError) as caught:
+                settings.load({"RENT_OPEN_MAX": bad})
+            self.assertIn("above zero", str(caught.exception))
+
+        with self.assertRaises(settings.SettingsError) as caught:
+            settings.load({"RENT_OPEN_MAX": "9" * 5000})
+        self.assertIn("ceiling", str(caught.exception))
 
         # Zero is allowed for RENT_AUTO_ACCEPT_HOURS (never auto-accept).
         found = settings.load({"RENT_AUTO_ACCEPT_HOURS": "0000"})
         self.assertEqual(found.auto_accept_hours, 0)
-        with self.assertRaises(settings.SettingsError):
+        with self.assertRaises(settings.SettingsError) as caught:
             settings.load({"RENT_AUTO_ACCEPT_HOURS": "9" * 5000})
+        self.assertIn("ceiling", str(caught.exception))
 
     def test_day_cap_above_month_cap_is_rejected_when_on(self) -> None:
         with self.assertRaises(settings.SettingsError) as caught:
