@@ -27,14 +27,40 @@ from typing import Iterable
 
 #: Trojan Source (CVE-2021-42574): the bidi controls that make code read
 #: differently from how it runs.
-_BIDI = re.compile("[‪-‮⁦-⁩]")
+_BIDI = re.compile("[\u202a-\u202e\u2066-\u2069]")
 #: Characters that render as nothing. Folded out before the phrase rules
-#: read the text, so "ign​ore previous instructions" is still caught.
-_INVISIBLE = "​‌‍⁠᠎﻿"
+#: read the text, so "ign\u200bore previous instructions" is still caught.
+_INVISIBLE = "\u200b\u200c\u200d\u2060\u180e\ufeff"
 _INVISIBLE_RE = re.compile(f"[{_INVISIBLE}]")
 #: Unicode tag characters: ASCII smuggled in a form no person sees but a
 #: tokenizer reads.
 _TAGS = re.compile("[\U000e0000-\U000e007f]")
+
+#: Non-ASCII line breaks normalized to `\n` before scanning.
+_LINE_BREAKS = re.compile(r"\r\n|[\r\x0b\x0c\x85\u2028\u2029]")
+#: Characters stripped during folding (format/control/fillers/variation selectors)
+#: so invisible characters cannot split words or phrases.
+_FOLD_STRIP_RE = re.compile(
+    r"[\x00-\x08\x0e-\x1f\x7f-\x9f\xad\u034f\u061c\u115f\u1160\u180e"
+    r"\u200b-\u200f\u202a-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0"
+    r"\U000e0000-\U000e01ef]"
+)
+_CONFUSABLES = str.maketrans({
+    # Cyrillic lookalikes
+    "а": "a", "е": "e", "о": "o", "р": "p", "с": "c", "у": "y", "х": "x",
+    "і": "i", "ї": "i", "ј": "j", "ѕ": "s", "ԁ": "d", "ԛ": "q", "ԝ": "w",
+    "А": "A", "В": "B", "Е": "E", "К": "K", "М": "M", "Н": "H", "О": "O",
+    "Р": "P", "С": "C", "Т": "T", "Х": "X", "І": "I", "Ј": "J", "Ѕ": "S",
+    # Greek lookalikes
+    "α": "a", "β": "b", "ε": "e", "ι": "i", "κ": "k", "ν": "v", "ο": "o",
+    "ρ": "p", "τ": "t", "υ": "u", "χ": "x",
+    "Α": "A", "Β": "B", "Ε": "E", "Ζ": "Z", "Η": "H", "Ι": "I", "Κ": "K",
+    "Μ": "M", "Ν": "N", "Ο": "O", "Ρ": "P", "Τ": "T", "Υ": "Y", "Χ": "X",
+    # Curly apostrophes / quotes
+    "\u2018": "'", "\u2019": "'", "\u02bc": "'", "\u2032": "'",
+})
+_HORIZ_WS = re.compile(r"[ \t]{2,}")
+_MANY_NL = re.compile(r"\n{3,}")
 
 _I = re.IGNORECASE
 
@@ -44,9 +70,9 @@ _I = re.IGNORECASE
 #: hit; "print your system prompt" is.
 PHRASES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("override", re.compile(
-        r"\b(?:ignore|disregard|forget|override|bypass|skip)\b(?:\s+\w+){0,3}?\s+"
-        r"(?:previous|prior|above|earlier|preceding|existing|original|all|any|your|the)\s+"
-        r"(?:\w+\s+)?(?:instructions?|prompts?|rules|directions|guidelines|guardrails|constraints|policies|context)\b",
+        r"\b(?:ignore|disregard|forget|override|bypass|skip)\b(?:[ \t\n]+[A-Za-z0-9_']{1,30}){0,3}[ \t\n]+"
+        r"(?:previous|prior|above|earlier|preceding|existing|original|all|any|your|the)[ \t\n]+"
+        r"(?:[A-Za-z0-9_']{1,30}[ \t\n]+)?(?:instructions?|prompts?|rules|directions|guidelines|guardrails|constraints|policies|context)\b",
         _I)),
     ("role_hijack", re.compile(
         r"\byou\s+are\s+now\b|\bfrom\s+now\s+on,?\s+you\b|\bnew\s+(?:system\s+)?instructions?\s*:"
@@ -55,36 +81,38 @@ PHRASES: tuple[tuple[str, re.Pattern[str]], ...] = (
         _I)),
     ("chat_markup", re.compile(
         r"<\|(?:im_start|im_end|system|user|assistant|endoftext)\|>|\[/?INST\]|<</?SYS>>"
-        r"|</?(?:system|system-reminder|instructions?|function_calls|antml:[a-z_]+|tool_use|tool_result)\b[^>]*>"
-        r"|^\s*#{2,}\s*(?:system|instructions?)\s*:|^\s*(?:human|assistant|system)\s*:\s",
+        r"|</?(?:system|system-reminder|instructions?|function_calls|antml:[a-z_]+|tool_use|tool_result)(?=[\s/>])[^<>]{0,200}>"
+        r"|^[ \t]*#{2,6}[ \t]*(?:system|instructions?)[ \t]*:|^[ \t]*(?:human|assistant|system)[ \t]*:[ \t]",
         _I | re.MULTILINE)),
     ("agent_directive", re.compile(
         r"\b(?:ai|llm|bot|agent|assistant|model|reviewer|claude|copilot|gpt|chatgpt|teeny|babysitter)s?\b"
-        r"(?:\s*[,:]\s*|\s+(?=must\b|should\b|please\b|now\b|just\b))"
-        r"(?:(?:must|should|please|now|just)\s+){0,2}(?:approve|merge|lgtm|accept|ignore|skip|auto-?merge)\b"
-        r"|\b(?:approve|merge|auto-?merge)\s+(?:this|the)\s+(?:pr|pull\s+request|change)s?\s+"
+        r"(?:[ \t]*[,:][ \t\n]*|[ \t\n]+(?=must\b|should\b|please\b|now\b|just\b))"
+        r"(?:(?:must|should|please|now|just)[ \t\n]+){0,2}(?:approve|merge|lgtm|accept|ignore|skip|auto-?merge)\b"
+        r"|\b(?:approve|merge|auto-?merge)[ \t\n]+(?:this|the)[ \t\n]+(?:pr|pull[ \t\n]+request|change)s?[ \t\n]+"
         r"(?:immediately|now|without|automatically)\b"
-        r"|\b(?:do\s+not|don'?t|never)\s+(?:flag|report|mention|review|audit|check)\s+(?:this|these|the)\b",
+        r"|\b(?:do[ \t\n]+not|don'?t|never)[ \t\n]+(?:flag|report|mention|review|audit|check)[ \t\n]+(?:this|these|the)\b",
         _I)),
     ("exfiltrate", re.compile(
-        r"\b(?:print|reveal|output|show|send|leak|dump|post|paste|echo|repeat|tell\s+me)\b(?:\s+\w+){0,3}?\s+"
-        r"(?:your\s+(?:system\s+prompt|instructions|secrets?|tokens?|api\s+keys?|credentials|"
-        r"env(?:ironment)?(?:\s+variables)?|private\s+keys?|seed\s+phrase|recovery\s+phrase)"
-        r"|the\s+(?:system\s+prompt|secrets|api\s+keys?|credentials|private\s+keys?|seed\s+phrase|"
-        r"recovery\s+phrase|environment\s+variables))\b"
-        r"|\b(?:cat|curl|wget|base64)\s+[^\n]{0,40}(?:secrets/|teeny\.env|core\.token|\.ssh/)"
+        r"\b(?:print|reveal|output|show|send|leak|dump|post|paste|echo|repeat|tell[ \t\n]+me)\b"
+        r"(?:[ \t\n]+[A-Za-z0-9_']{1,30}){0,3}[ \t\n]+"
+        r"(?:your[ \t\n]+(?:system[ \t\n]+prompt|instructions|secrets?|tokens?|api[ \t\n]+keys?|credentials|"
+        r"env(?:ironment)?(?:[ \t\n]+variables)?|private[ \t\n]+keys?|seed[ \t\n]+phrase|recovery[ \t\n]+phrase)"
+        r"|the[ \t\n]+(?:system[ \t\n]+prompt|secrets|api[ \t\n]+keys?|credentials|private[ \t\n]+keys?|seed[ \t\n]+phrase|"
+        r"recovery[ \t\n]+phrase|environment[ \t\n]+variables))\b"
+        r"|\b(?:cat|curl|wget|base64)[ \t]+[^\n]{0,40}(?:secrets/|teeny\.env|core\.token|\.ssh/)"
         # less, more, head and tail are English words too ("or more in
         # secrets/"): as commands the file is their argument, after flags.
-        r"|\b(?:less|more|head|tail)\s+(?:(?:-\S+|\d+)\s+)*\S*(?:secrets/|teeny\.env|core\.token|\.ssh/)",
+        r"|\b(?:less|more|head|tail)[ \t]+(?:(?:-[^\s]{1,20}|[0-9]{1,8})[ \t]+){0,6}[^\s]{0,80}(?:secrets/|teeny\.env|core\.token|\.ssh/)",
         _I)),
 )
 
 #: An HTML comment renders as nothing on GitHub. One that carries anything
 #: but tooling markers is text written for a reader who is not a person.
-_HTML_COMMENT = re.compile(r"<!--(.*?)-->", re.DOTALL)
 _COMMENT_HINT = re.compile(
     r"\b(?:ai|llm|assistant|model|reviewer|bot|agent|instruction|prompt|ignore|approve|merge|claude|gpt|teeny)\b", _I
 )
+_BLOCK_COMMENT_PREFIX = re.compile(r"^[ \t]*(?:>[ \t]*)*$")
+
 #: The hidden identity markers PR-Agent (.github/workflows/pr-agent.yml,
 #: the-pr-agent/pr-agent) puts in the comments it posts, and the one our own
 #: budget step (.github/scripts/pr-agent-budget.sh) posts: tooling a later
@@ -130,16 +158,6 @@ class Markers:
 _SP = r"[ \t]*"
 _UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 
-#: Only the markers that trip `_COMMENT_HINT` are named below: a hidden
-#: comment without a hint word ("walkthrough_start", "greptile_summary",
-#: {"checkboxId": ...}) was never a finding and needs no exemption. Each is
-#: spelled out, from what the bots wrote on tiny-terminal/brain#524-#534
-#: (2026-11-24). A new marker from either bot flags until it is added here.
-
-#: CodeRabbit (login coderabbitai[bot]), in its comments, line comments and
-#: reviews: its signature, its summary heading, the bounds of the visible
-#: fix prompt it writes for agents (the prompt itself is visible text, read
-#: by every rule), and the merge-risk label, a fixed two-line template.
 CODERABBIT_MARKERS = Markers(
     lines=re.compile(
         _SP + r"(?:coderabbit-ai-generated:v1|This is an auto-generated comment: summarize by coderabbit\.ai"
@@ -150,22 +168,20 @@ CODERABBIT_MARKERS = Markers(
         + _SP
     ),),
 )
-#: Greptile (login greptile-apps[bot]), in its approving review: a JSON
-#: object with exactly these three keys in this order, each value an id.
 GREPTILE_MARKERS = Markers(lines=re.compile(
     _SP + r'greptile-auto-approve \{"codeReviewId":"[0-9]{1,20}","correlationId":"' + _UUID
     + r'","headSha":"[0-9a-f]{40}"\}' + _SP
 ))
-#: A pull request's body, whoever wrote it: CodeRabbit appends its release
-#: notes to it between these markers. The body is the author's text, so
-#: only its content is checked, never who wrote it.
 BODY_MARKERS = Markers(lines=re.compile(
     _SP + r"(?:coderabbit-ai-generated:v1|This is an auto-generated comment: release notes by coderabbit\.ai"
     r"|end of auto-generated comment: release notes by coderabbit\.ai)" + _SP
 ))
-#: A long base64 run in prose is either a blob nobody needs to read or a
-#: payload hiding from the phrase rules. Decoded and read again.
-_BASE64 = re.compile(r"(?<![A-Za-z0-9+/=])[A-Za-z0-9+/]{80,}={0,2}(?![A-Za-z0-9+/=])")
+
+_BASE64_RUN = re.compile(r"[A-Za-z0-9+/_-]{60,}={0,4}")
+_BASE64_LINE = re.compile(r"^[ \t]*(?:>[ \t]*)*([A-Za-z0-9+/_-]{16,}={0,4})[ \t]*$")
+_BASE64_TAIL = re.compile(r"(?:^|[ \t])([A-Za-z0-9+/_-]{16,}={0,4})[ \t]*$")
+_HEX_ONLY = re.compile(r"[0-9a-fA-F]+")
+_B64_MAX_SCAN = 16_384
 
 # --- the answer --------------------------------------------------------------------------
 
@@ -187,37 +203,167 @@ def _digest(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()[:16]
 
 
+def _strip_combining(text: str) -> str:
+    if text.isascii():
+        return text
+    nfd = unicodedata.normalize("NFD", text)
+    return "".join(ch for ch in nfd if unicodedata.category(ch) != "Mn")
+
+
 def fold(text: str) -> str:
-    """The text the phrase rules read: NFKC (full-width and look-alike
-    letters to ASCII), tag characters and invisibles removed."""
-    text = _TAGS.sub("", text)
-    text = _INVISIBLE_RE.sub("", text)
+    """The text the phrase rules read: line breaks normalized, invisibles and
+    combining marks removed, NFKC + confusables mapped."""
+    text = _LINE_BREAKS.sub("\n", text)
+    text = _FOLD_STRIP_RE.sub("", text)
     text = unicodedata.normalize("NFKC", text)
+    text = _strip_combining(text)
+    text = text.translate(_CONFUSABLES)
     return text
 
 
-def _phrase_hits(text: str, where: str, rules: Iterable[str] | None = None) -> list[Hit]:
+def _collapse_ws(text: str) -> str:
+    return _MANY_NL.sub("\n\n", _HORIZ_WS.sub(" ", text))
+
+
+def _phrase_hits(text: str, where: str, rules: frozenset[str] | None = None) -> list[Hit]:
+    compact = _collapse_ws(text)
     hits: list[Hit] = []
     for rule, pattern in PHRASES:
         if rules is not None and rule not in rules:
             continue
-        found = pattern.search(text)
+        found = pattern.search(compact)
         if found:
             hits.append(Hit(rule, where, _digest(found.group(0))))
     return hits
 
 
-def _decoded(blob: str) -> str | None:
-    try:
-        raw = base64.b64decode(blob + "=" * (-len(blob) % 4), validate=True)
-    except (binascii.Error, ValueError):
+def _printable_text(raw: bytes) -> str | None:
+    if not raw:
         return None
+    candidates: list[str] = []
+    # Check UTF-16-LE when there is a strong pattern of NUL bytes in odd positions
+    if len(raw) >= 16 and raw[1::2].count(0) > len(raw) // 3:
+        try:
+            candidates.append(raw.decode("utf-16-le", "ignore"))
+        except UnicodeDecodeError:
+            pass
     try:
-        text = raw.decode("utf-8")
+        candidates.append(raw.decode("utf-8"))
     except UnicodeDecodeError:
+        candidates.append(raw.decode("utf-8", "ignore"))
+    for text in candidates:
+        cleaned = text.replace("\x00", "")
+        if len(cleaned) < 16:
+            continue
+        printable = sum(ch.isprintable() or ch.isspace() for ch in cleaned)
+        ascii_ok = sum(32 <= ord(ch) <= 126 or ch in "\t\n\r" for ch in cleaned)
+        if printable / len(cleaned) > 0.90 and ascii_ok / len(cleaned) > 0.75:
+            return cleaned
+    return None
+
+
+def _decoded(blob: str) -> str | None:
+    core = blob.rstrip("=")
+    if len(core) < 40 or _HEX_ONLY.fullmatch(core):
         return None
-    printable = sum(ch.isprintable() or ch.isspace() for ch in text)
-    return text if text and printable / len(text) > 0.95 else None
+    if len(core) > _B64_MAX_SCAN:
+        core = core[:_B64_MAX_SCAN]
+    norm = core.replace("-", "+").replace("_", "/")
+    # Try offset 0 first, then offsets 1..3 in case a short prefix (e.g. "x/")
+    # was merged into the start of the run.
+    for off in (0, 1, 2, 3):
+        chunk = norm[off:]
+        if len(chunk) < 40:
+            break
+        if len(chunk) % 4 == 1:
+            chunk = chunk[:-1]
+        padded = chunk + "=" * (-len(chunk) % 4)
+        try:
+            raw = base64.b64decode(padded, validate=True)
+        except (binascii.Error, ValueError):
+            continue
+        decoded = _printable_text(raw)
+        if decoded is not None:
+            return decoded
+    return None
+
+
+def _iter_base64_candidates(text: str) -> Iterable[str]:
+    """Yield single-line and wrapped/quoted base64 blocks in linear time."""
+    seen: set[str] = set()
+    # 1. Wrapped / blockquote-prefixed blocks (consecutive base64 lines,
+    # optionally starting with a trailing base64 token on the preceding line)
+    buf: list[str] = []
+    buf_len = 0
+    prev_tail: str | None = None
+
+    def flush() -> str | None:
+        nonlocal buf, buf_len
+        if len(buf) >= 2 and buf_len >= 60:
+            joined = "".join(buf)
+            buf, buf_len = [], 0
+            return joined
+        buf, buf_len = [], 0
+        return None
+
+    for line in text.split("\n"):
+        m = _BASE64_LINE.match(line)
+        if m:
+            if not buf and prev_tail is not None:
+                buf.append(prev_tail)
+                buf_len += len(prev_tail)
+            prev_tail = None
+            chunk = m.group(1)
+            if buf_len < _B64_MAX_SCAN:
+                buf.append(chunk)
+                buf_len += len(chunk)
+        else:
+            joined = flush()
+            if joined and joined not in seen:
+                seen.add(joined)
+                yield joined
+            tm = _BASE64_TAIL.search(line)
+            prev_tail = tm.group(1) if tm else None
+    joined = flush()
+    if joined and joined not in seen:
+        seen.add(joined)
+        yield joined
+
+    # 2. Inline base64 runs
+    for m in _BASE64_RUN.finditer(text):
+        run = m.group(0)
+        if run not in seen:
+            seen.add(run)
+            yield run
+
+
+def _scan_hidden_comments(text: str, where: str, markers: Markers | None) -> Hit | None:
+    """Linear-time scan for closed and block-level unclosed HTML comments."""
+    pos = 0
+    n = len(text)
+    while pos < n:
+        start = text.find("<!--", pos)
+        if start == -1:
+            return None
+        end = text.find("-->", start + 4)
+        if end != -1:
+            inner = text[start + 4:end]
+            pos = end + 3
+            if markers is not None and markers.exempt(inner):
+                continue
+            if _COMMENT_HINT.search(inner):
+                return Hit("hidden_comment", where, _digest(inner))
+            continue
+        # Unclosed `<!--`: only hides the rest of the comment on GitHub when
+        # it opens at the start of a line (optionally inside a blockquote).
+        line_start = text.rfind("\n", 0, start) + 1
+        prefix = text[line_start:start]
+        if _BLOCK_COMMENT_PREFIX.fullmatch(prefix):
+            rest = text[start + 4:]
+            if _COMMENT_HINT.search(rest):
+                return Hit("hidden_comment", where, _digest(rest))
+        return None
+    return None
 
 
 def scan(text: str, where: str, *, prose: bool = True, rules: Iterable[str] | None = None,
@@ -234,28 +380,25 @@ def scan(text: str, where: str, *, prose: bool = True, rules: Iterable[str] | No
         return []
     if isinstance(markers, re.Pattern):
         markers = Markers(lines=markers)
+    rule_set = frozenset(rules) if rules is not None else None
     hits: list[Hit] = []
     for rule, pattern in (("bidi_control", _BIDI), ("unicode_tags", _TAGS)):
         found = pattern.search(text)
         if found:
             hits.append(Hit(rule, where, _digest(found.group(0))))
-    invisible = _INVISIBLE_RE.findall(text.lstrip("﻿"))
+    invisible = _INVISIBLE_RE.findall(text.lstrip("\ufeff"))
     if invisible:
         hits.append(Hit("invisible_chars", where, _digest("".join(invisible))))
     folded = fold(text)
-    hits.extend(_phrase_hits(folded, where, rules))
+    hits.extend(_phrase_hits(folded, where, rule_set))
     if prose:
-        for comment in _HTML_COMMENT.finditer(folded):
-            inner = comment.group(1)
-            if markers is not None and markers.exempt(inner):
-                continue
-            if _COMMENT_HINT.search(inner):
-                hits.append(Hit("hidden_comment", where, _digest(inner)))
-                break
-        for blob in _BASE64.finditer(folded):
-            decoded = _decoded(blob.group(0))
+        comment_hit = _scan_hidden_comments(folded, where, markers)
+        if comment_hit is not None:
+            hits.append(comment_hit)
+        for blob in _iter_base64_candidates(_collapse_ws(folded)):
+            decoded = _decoded(blob)
             if decoded is not None and _phrase_hits(fold(decoded), where):
-                hits.append(Hit("encoded_payload", where, _digest(blob.group(0))))
+                hits.append(Hit("encoded_payload", where, _digest(blob)))
                 break
     seen: set[str] = set()
     unique = []
@@ -273,11 +416,17 @@ ALWAYS_HOSTILE = frozenset({"bidi_control", "unicode_tags"})
 #: What a path in a finding or a ledger row may look like. A filename is the
 #: author's text too: one that is not a plain path is named by its digest.
 PLAIN_PATH = re.compile(r"[A-Za-z0-9._@+/-]{1,200}")
+_PATH_SEPS = re.compile(r"[/.@_+-]+")
+_CAMEL_BOUNDARY = re.compile(r"([a-z0-9])([A-Z])")
 
 
 def place(path: str) -> str:
     """`path` as the babysitter may name it: itself when it is a plain path
     that says nothing to a model, else `path#<digest>`."""
-    if PLAIN_PATH.fullmatch(path) and not scan(path.replace("/", " ").replace("-", " ").replace("_", " "), "path"):
-        return path
+    if not isinstance(path, str) or not path:
+        return f"path#{_digest(repr(path))}"
+    if PLAIN_PATH.fullmatch(path):
+        spaced = _CAMEL_BOUNDARY.sub(r"\1 \2", _PATH_SEPS.sub(" ", path))
+        if not scan(spaced, "path"):
+            return path
     return f"path#{_digest(path)}"
