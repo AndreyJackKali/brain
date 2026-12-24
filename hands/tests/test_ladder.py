@@ -256,8 +256,7 @@ class LadderTest(unittest.TestCase):
     def test_a_pre_create_read_failure_gives_the_week_back(self):
         from teeny_hands.gh import client
 
-        (self.root / "secrets" / "teeny.env").write_text("DRY_RUN=0\nLADDER_ISSUE_REPO=other/repo\nGITHUB_USER=teeny\nGH_MAX_EXTERNAL_ISSUES_PER_DAY=3\n")
-        hand._ENV_CACHE = None
+        self.secrets("SAFETY_JUDGE=0\nDRY_RUN=0\nGITHUB_TOKEN=t\nLADDER_ISSUE_REPO=other/repo\nGITHUB_USER=teeny\nGH_MAX_EXTERNAL_ISSUES_PER_DAY=3\n")
 
         class ReadFailGh:
             def __init__(self) -> None:
