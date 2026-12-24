@@ -4,6 +4,12 @@ GitHub (hands/x's fake server). Nothing is written; nothing is made up."""
 
 from __future__ import annotations
 
+import os
+import sqlite3
+import tempfile
+import unittest
+from unittest import mock
+
 import json
 import os
 import sqlite3
@@ -11,6 +17,7 @@ import subprocess
 from pathlib import Path
 
 from gh.support import T0, Scratch
+from teeny_hands import hand
 from teeny_hands.lore import events
 
 HANDS = Path(__file__).resolve().parents[1]
@@ -104,3 +111,57 @@ class EventsTest(LoreScratch):
         self.assertEqual(json.loads(done.stdout)["events"], [])
         done = subprocess.run([str(HANDS / "lore"), "events", "--days", "30"], capture_output=True, text=True, env=env)
         self.assertNotEqual(done.returncode, 0)
+
+class EventsEdgeCaseTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self._env = dict(os.environ)
+        os.environ["TEENY_ROOT"] = str(self.root)
+        os.environ["TEENY_NOW"] = "1790000000"
+        hand._ENV_CACHE = None
+
+    def tearDown(self):
+        os.environ.clear()
+        os.environ.update(self._env)
+        hand._ENV_CACHE = None
+        self.tmp.cleanup()
+
+    def test_archive_preserves_records_with_unicode_line_separators(self):
+        path = hand.state_dir() / "evolve" / "archive.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('{"id": "e7", "gen": 7, "title": "line\u2028break"}\n', encoding="utf-8")
+        got = events.archive()
+        self.assertEqual(got["e7"]["title"], "line\u2028break")
+
+    def test_generations_tolerates_invalid_utf8_in_chronicle(self):
+        ev = hand.state_dir() / "evolve"
+        ev.mkdir(parents=True, exist_ok=True)
+        (ev / "archive.jsonl").write_text('{"id": "e3", "gen": 3, "merged_at": "2026-09-20T00:00:00Z", "title": "t"}\n', encoding="utf-8")
+        chron = self.root / "brain" / "narrative" / "chronicle"
+        chron.mkdir(parents=True, exist_ok=True)
+        (chron / "gen-3.md").write_bytes(b"ok \xff byte")
+        with mock.patch.object(events, "_brain", return_value=self.root / "brain"):
+            got = events.generations(0.0)
+        self.assertEqual(len(got), 1)
+        self.assertIn("ok", got[0]["chronicle"])
+
+    def test_bounties_paid_surfaces_non_missing_table_sqlite_errors(self):
+        conn = hand.db()
+        conn.execute("CREATE TABLE bounties (id INTEGER PRIMARY KEY)")  # missing paid_at -> OperationalError
+        conn.commit()
+        conn.close()
+        with self.assertRaises(sqlite3.OperationalError):
+            events.bounties_paid(0.0)
+
+    def test_merged_prs_drops_entries_older_than_window_or_without_timestamp(self):
+        fake = {
+            "merged": [
+                {"repo": "ext/a", "number": 1, "title": "recent", "merged_at": "2026-09-21T10:00:00Z"},
+                {"repo": "ext/b", "number": 2, "title": "stale", "merged_at": "2026-09-19T00:00:00Z"},
+                {"repo": "ext/c", "number": 3, "title": "none", "merged_at": None},
+            ]
+        }
+        with mock.patch("teeny_hands.gh.reads.activity", return_value=fake),              mock.patch("teeny_hands.gh.client.is_own", return_value=False):
+            got = events.merged_prs(1)
+        self.assertEqual([x["number"] for x in got], [1])

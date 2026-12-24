@@ -62,7 +62,9 @@ def archive() -> dict[str, Json]:
     path = hand.state_dir() / "evolve" / "archive.jsonl"
     entries: dict[str, Json] = {}
     if path.is_file():
-        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        # Only "\n" ends a record: splitlines() would also cut one at a raw
+        # U+2028 or U+0085 inside a string (evolve writes ensure_ascii=False).
+        for line in path.read_text(encoding="utf-8", errors="replace").split("\n"):
             try:
                 record = json.loads(line)
             except ValueError:
@@ -82,7 +84,7 @@ def generations(since: float) -> list[Json]:
             continue
         page = _brain() / "narrative" / "chronicle" / f"gen-{gen}.md"
         try:
-            chronicle = page.read_text(encoding="utf-8")[:CHRONICLE_CHARS]
+            chronicle = page.read_text(encoding="utf-8", errors="replace")[:CHRONICLE_CHARS]
         except OSError:
             chronicle = None
         out.append({
@@ -108,23 +110,31 @@ def bounties_paid(since: float) -> list[Json]:
     try:
         rows = conn.execute("SELECT id, title, paid_at FROM bounties WHERE status = 'paid' AND paid_at >= ?"
                             " ORDER BY paid_at", (since,)).fetchall()
-    except sqlite3.OperationalError:  # no bounty was ever opened
-        return []
+    except sqlite3.OperationalError as exc:
+        if "no such table" not in str(exc):  # locked or unreadable is not "none paid"
+            raise
+        return []  # no bounty was ever opened
     finally:
         conn.close()
     return [{"kind": "bounty_paid", "at": _iso(r["paid_at"]), "bounty_id": r["id"], "title": r["title"]} for r in rows]
 
 
 def merged_prs(days: int) -> list[Json]:
-    """Teeny's pull requests merged into projects it doesn't own."""
+    """Teeny's pull requests merged into projects it doesn't own, in the last
+    DAYS. GitHub is asked by calendar day, so its answer reaches back to
+    midnight: one merged before the window, or at no known time, is left out."""
     from ..gh import reads
     from ..gh.client import is_own
 
+    since = hand.now() - days * 86400
     got = reads.activity(days)
     out = []
     for item in got.get("merged") or []:
         repo = item.get("repo") or ""
         if not repo or is_own(repo.split("/", 1)[0]):
+            continue
+        merged = _when(item.get("merged_at"))
+        if merged is None or merged < since:
             continue
         out.append({"kind": "merged_pr", "at": item.get("merged_at"), "repo": repo, "number": item.get("number"),
                     "title": item.get("title"), "html_url": item.get("html_url")})
