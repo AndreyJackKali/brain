@@ -189,6 +189,42 @@ class NotAPlainFileTest(Scratch):
         self.assertFalse(os.path.lexists(self.rejected))
         self.assertTrue((kept / "file").exists())
 
+    def test_read_only_stale_tmp_and_nested_directories_are_removed_without_following_links(self):
+        outside_dir = self.root.parent / "outside_ro"
+        outside_dir.mkdir()
+        outside_file = outside_dir / "keep.txt"
+        outside_file.write_text("precious")
+        outside_dir.chmod(0o555)
+        self.addCleanup(lambda: outside_dir.chmod(0o755))
+
+        stale = self.desk / "task.tmp"
+        nested = stale / "nested"
+        nested.mkdir(parents=True)
+        (nested / "child").write_text("junk")
+        (stale / "link_out").symlink_to(outside_dir)
+        nested.chmod(0o000)
+        stale.chmod(0o555)
+        self.addCleanup(lambda: (stale.exists() and desk._unprotect_tree(stale)))
+
+        # Simulate non-root PermissionError even when tests run as root.
+        real_rmtree = desk.shutil.rmtree
+        calls = {"n": 0}
+
+        def rmtree_enforcing_perms(target, *args, **kwargs):
+            calls["n"] += 1
+            if calls["n"] == 1 and (os.lstat(target).st_mode & 0o700) != 0o700:
+                raise PermissionError(errno.EACCES, "Permission denied", str(target))
+            return real_rmtree(target, *args, **kwargs)
+
+        with mock.patch.object(desk.shutil, "rmtree", side_effect=rmtree_enforcing_perms):
+            self.run_desk()
+
+        self.assertFalse(os.path.lexists(stale))
+        self.assertEqual(json.loads(self.offer.read_text())["task"], {"task_id": 2})
+        # Symlink target permissions and contents were untouched.
+        self.assertEqual(outside_dir.stat().st_mode & 0o777, 0o555)
+        self.assertEqual(outside_file.read_text(), "precious")
+
 
 class PoisonReportTest(Scratch):
     def test_nested_past_the_parser(self):

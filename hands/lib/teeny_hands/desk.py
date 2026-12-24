@@ -67,11 +67,44 @@ def _relative(path: Path) -> str:
     return str(path.resolve().relative_to(hand.root().resolve()))
 
 
+def _unprotect_tree(root: Path) -> None:
+    """Restore owner rwx on directories under `root` so rmtree can clear
+    read-only or unsearchable subtrees, never following symlinks."""
+    stack = [root]
+    while stack:
+        cur = stack.pop()
+        try:
+            st = os.lstat(cur)
+        except OSError:
+            continue
+        if not stat.S_ISDIR(st.st_mode):
+            continue
+        if (st.st_mode & stat.S_IRWXU) != stat.S_IRWXU:
+            try:
+                os.chmod(cur, stat.S_IMODE(st.st_mode) | stat.S_IRWXU)
+            except OSError:
+                continue
+        try:
+            with os.scandir(cur) as entries:
+                for entry in entries:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append(Path(entry.path))
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+
+
 def _remove(path: Path) -> None:
     """Takes whatever is at `path` away, if anything: a folder whole, a link
     itself and never what it points to."""
     if path.is_dir() and not path.is_symlink():
-        shutil.rmtree(path)
+        try:
+            shutil.rmtree(path)
+        except PermissionError:
+            _unprotect_tree(path)
+            shutil.rmtree(path)
     else:
         path.unlink(missing_ok=True)
 
