@@ -75,6 +75,7 @@ class FollowsSafetyTest(Scratch):
             {"kind": follows.FOLLOW, "userId": True, "at": T0},
             {"kind": follows.FOLLOW, "userId": "7", "at": float("nan")},
             {"kind": follows.FOLLOW, "userId": "7", "at": float("inf")},
+            {"kind": follows.FOLLOW, "userId": "7", "at": 10**400},
             {"kind": follows.FOLLOW, "userId": "7", "at": True},
             {
                 "kind": follows.FOLLOW,
@@ -84,6 +85,8 @@ class FollowsSafetyTest(Scratch):
                 "followers": 2**63,
                 "verified": "not-a-bool",
             },
+            # Ensure a subsequent huge integer timestamp does not roll back earlier valid writes in the batch.
+            {"kind": follows.FOLLOW, "userId": "8", "at": 10**400},
         ])
         self.assertEqual(out, {"followed": 1})
         self.assertEqual(follows.follow_state(["7", True, "7", ""]), {"7": True})  # type: ignore[list-item]
@@ -95,20 +98,23 @@ class FollowsSafetyTest(Scratch):
         finally:
             conn.close()
 
-    def test_record_recovers_from_corrupt_text_event_at_row(self) -> None:
+    def test_record_recovers_from_corrupt_text_and_infinite_event_at_rows(self) -> None:
         conn = follows._db()
         try:
             conn.execute(
                 "INSERT INTO x_follows (user_id, followed_at, unfollowed_at, event_at, updated_at)"
-                " VALUES ('7', ?, NULL, 'corrupt', ?)",
-                (T0, T0),
+                " VALUES ('7', ?, NULL, 'corrupt', ?), ('8', ?, NULL, 9e999, ?)",
+                (T0, T0, T0, T0),
             )
         finally:
             conn.close()
 
-        out = follows.record([{"kind": follows.UNFOLLOW, "userId": "7", "at": T0 + 10}])
-        self.assertEqual(out, {"unfollowed": 1})
-        self.assertEqual(follows.follow_state(["7"]), {"7": False})
+        out = follows.record([
+            {"kind": follows.UNFOLLOW, "userId": "7", "at": T0 + 10},
+            {"kind": follows.UNFOLLOW, "userId": "8", "at": T0 + 10},
+        ])
+        self.assertEqual(out, {"unfollowed": 2})
+        self.assertEqual(follows.follow_state(["7", "8"]), {"7": False, "8": False})
 
     def test_concurrent_record_never_lets_older_follow_overwrite_newer_unfollow(self) -> None:
         follows.record([{"kind": follows.FOLLOW, "userId": "7", "at": T0}])

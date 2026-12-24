@@ -84,7 +84,10 @@ def _text(value: Any) -> str | None:
 def _finite_float(value: Any) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    out = float(value)
+    try:
+        out = float(value)
+    except OverflowError:
+        return None
     return out if math.isfinite(out) else None
 
 
@@ -167,7 +170,7 @@ def record(events: Iterable[Mapping[str, Any]]) -> dict[str, int]:
                     counts["stale"] += 1
                     continue
                 verified = event.get("verified")
-                conn.execute(
+                cur = conn.execute(
                     "INSERT INTO x_follows (user_id, username, followed_at, unfollowed_at, event_at, user_created_at,"
                     " followers, verified, updated_at) VALUES (?,?,?,?,?,?,?,?,?)"
                     " ON CONFLICT(user_id) DO UPDATE SET"
@@ -180,6 +183,7 @@ def record(events: Iterable[Mapping[str, Any]]) -> dict[str, int]:
                     "  verified = COALESCE(excluded.verified, verified),"
                     "  updated_at = excluded.updated_at"
                     " WHERE NOT (typeof(x_follows.event_at) IN ('integer', 'real')"
+                    "  AND x_follows.event_at > -9e999 AND x_follows.event_at < 9e999"
                     "  AND x_follows.event_at >= excluded.event_at)",
                     (
                         uid,
@@ -193,7 +197,10 @@ def record(events: Iterable[Mapping[str, Any]]) -> dict[str, int]:
                         now,
                     ),
                 )
-                counts["followed" if following else "unfollowed"] += 1
+                if cur.rowcount == 0:
+                    counts["stale"] += 1
+                else:
+                    counts["followed" if following else "unfollowed"] += 1
     finally:
         conn.close()
     return {k: v for k, v in counts.items() if v}
