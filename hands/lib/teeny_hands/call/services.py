@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import ipaddress
 import re
+import socket
 import tomllib
 import urllib.parse
 from dataclasses import dataclass
@@ -43,6 +44,10 @@ KEY = re.compile(r"[A-Z][A-Z0-9_]*(KEY|TOKEN)")
 AGENT = re.compile(r"[A-Za-z0-9._-]{1,60}")
 #: What a base's path may hold: plain segments, never `..` or an escape.
 BASE_PATH = re.compile(r"(/[A-Za-z0-9_.~-]+)*/?")
+#: A valid DNS hostname label (RFC 1123): 1-63 ASCII alphanumerics/hyphens, no edge hyphens.
+_DNS_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+#: An all-numeric or hex-literal final label (cannot be a public TLD; catches legacy IPv4 forms).
+_NUMERIC_TLD = re.compile(r"(?:[0-9]+|0x[0-9a-f]+)")
 #: The most of either cap a setting may ask for.
 MAX_READS_PER_DAY, MAX_WRITES_PER_DAY = 5000, 500
 
@@ -76,6 +81,22 @@ def _bad(name: str, why: str) -> hand.HandError:
     return hand.HandError(f"evals/services.toml: {name}: {why}")
 
 
+def _is_ip_literal(host: str) -> bool:
+    """True when HOST is an IPv4/IPv6 literal, including legacy inet_aton forms
+    like 127.1, 0177.0.0.1, or 0x7f.0.0.1."""
+    stripped = host.strip("[]")
+    try:
+        ipaddress.ip_address(stripped)
+        return True
+    except ValueError:
+        pass
+    try:
+        socket.inet_aton(stripped)
+        return True
+    except OSError:
+        return False
+
+
 def _base(name: str, value: object, loopback: bool) -> str:
     if not isinstance(value, str) or any(c.isspace() or not c.isprintable() for c in value) or "\\" in value:
         raise _bad(name, "base is an https URL with no spaces, control characters or backslashes (a bad path)")
@@ -92,18 +113,32 @@ def _base(name: str, value: object, loopback: bool) -> str:
         raise _bad(name, "base may not carry a fragment")
     if not BASE_PATH.fullmatch(parts.path) or any(seg in (".", "..") for seg in parts.path.split("/")):
         raise _bad(name, f"base's path {parts.path!r} is not a plain path")
+    hostport = parts.netloc
+    port_text: str | None = None
+    if hostport.startswith("["):
+        if "]:" in hostport:
+            port_text = hostport.rsplit("]:", 1)[1]
+    elif ":" in hostport:
+        port_text = hostport.rsplit(":", 1)[1]
+    if port_text is not None:
+        if not re.fullmatch(r"[1-9][0-9]{0,4}", port_text):
+            raise _bad(name, "base's port is not a number")
+        if int(port_text) > 65535:
+            raise _bad(name, "base's port must be between 1 and 65535")
     try:
-        parts.port
+        port = parts.port
     except ValueError:
         raise _bad(name, "base's port is not a number") from None
+    if port is not None and port == 0:
+        raise _bad(name, "base's port must be between 1 and 65535")
     if not local:
-        try:
-            ipaddress.ip_address(host.strip("[]"))
-            is_ip = True
-        except ValueError:
-            is_ip = False
-        if (is_ip or not host or host == "localhost" or host.endswith(".localhost") or "." not in host
-                or not re.fullmatch(r"[a-z0-9.-]+", host)):
+        bare = host[:-1] if host.endswith(".") else host
+        labels = bare.split(".") if bare else []
+        bad_labels = (not labels or len(bare) > 253 or "." not in bare
+                      or any(not _DNS_LABEL.fullmatch(label) for label in labels)
+                      or bool(_NUMERIC_TLD.fullmatch(labels[-1])))
+        if (_is_ip_literal(host) or _is_ip_literal(bare) or bare == "localhost"
+                or bare.endswith(".localhost") or bad_labels):
             raise _bad(name, f"base's host must be a public name, not {host or 'nothing'!r}")
     return value.rstrip("/")
 
@@ -119,7 +154,7 @@ def _allow(name: str, value: object) -> tuple[tuple[str, re.Pattern[str]], ...]:
         if unknown:
             raise _bad(name, f"an allow entry has {', '.join(unknown)}; it is only method and path")
         method, path = entry.get("method"), entry.get("path")
-        if method not in METHODS:
+        if not isinstance(method, str) or method not in METHODS:
             raise _bad(name, f"method {method!r} is not one of {', '.join(METHODS)}")
         if not isinstance(path, str) or not path:
             raise _bad(name, "each allow entry's path is a regex")

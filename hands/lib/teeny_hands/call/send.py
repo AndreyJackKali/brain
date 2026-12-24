@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import urllib.parse
 from typing import Any
 
 from .. import hand
@@ -27,9 +28,30 @@ def _service(name: str) -> services.Service:
     return listed[name]
 
 
+def _key_variants(key: str) -> tuple[str, ...]:
+    """Raw, JSON-escaped, and URL-encoded forms of KEY, longest first."""
+    if not key:
+        return ()
+    candidates = (
+        key,
+        json.dumps(key, ensure_ascii=False)[1:-1],
+        json.dumps(key, ensure_ascii=True)[1:-1],
+        urllib.parse.quote(key, safe=""),
+    )
+    seen: list[str] = []
+    for item in candidates:
+        if item and item not in seen:
+            seen.append(item)
+    return tuple(sorted(seen, key=len, reverse=True))
+
+
 def _scrub(text: str, key: str) -> str:
     """TEXT with the key cut out, should a service have echoed it."""
-    return text.replace(key, "[the key]") if key else text
+    if not key:
+        return text
+    for variant in _key_variants(key):
+        text = text.replace(variant, "[the key]")
+    return text
 
 
 def _send(svc: services.Service, call: request.Call, key: str) -> Json:
@@ -46,7 +68,7 @@ def _send(svc: services.Service, call: request.Call, key: str) -> Json:
             raise hand.Refused(message, rule="rate_limited", status=429, retry_after=exc.retry_after) from None
         raise hand.HandError(message, status=exc.status) from None
     text = json.dumps(parsed, ensure_ascii=False)
-    if key in text:
+    if any(variant in text for variant in _key_variants(key)):
         raise hand.Refused(f"{svc.name}'s answer carries the key; it is not passed on", rule="key")
     size = len(text.encode())
     if size > MAX_ANSWER:

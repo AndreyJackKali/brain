@@ -42,6 +42,8 @@ CREATE INDEX IF NOT EXISTS call_log_day ON call_log (service, kind, sent, at);
 
 DETAIL_CHARS = 200
 SERVICE_CHARS = 40
+_SQLITE_INT64_MIN = -(1 << 63)
+_SQLITE_INT64_MAX = (1 << 63) - 1
 
 
 def db() -> sqlite3.Connection:
@@ -52,10 +54,18 @@ def db() -> sqlite3.Connection:
 #: listed service works without a setting, and 0 there turns it off.
 DEFAULT_READS_PER_DAY = 500
 DEFAULT_WRITES_PER_DAY = 50
+KINDS = ("read", "write")
+
+
+def _check_kind(kind: Any) -> str:
+    if not isinstance(kind, str) or kind not in KINDS:
+        raise hand.HandError(f"call kind must be 'read' or 'write', not {kind!r}")
+    return kind
 
 
 def limit(svc: Service, kind: str) -> tuple[str, int]:
     """The setting that caps KIND ("read" or "write") on SVC, and its value."""
+    kind = _check_kind(kind)
     if kind == "read":
         return svc.reads_setting, hand.number(svc.reads_setting, DEFAULT_READS_PER_DAY, 0, MAX_READS_PER_DAY)
     return svc.writes_setting, hand.number(svc.writes_setting, DEFAULT_WRITES_PER_DAY, 0, MAX_WRITES_PER_DAY)
@@ -68,6 +78,7 @@ def _sent_today(conn: sqlite3.Connection, svc: Service, kind: str) -> int:
 
 
 def _check(conn: sqlite3.Connection, svc: Service, kind: str) -> None:
+    kind = _check_kind(kind)
     setting, most = limit(svc, kind)
     plural = "reads" if kind == "read" else "writes"
     if most == 0:
@@ -80,6 +91,7 @@ def _check(conn: sqlite3.Connection, svc: Service, kind: str) -> None:
 
 def check(svc: Service, kind: str) -> None:
     """Refused when KIND is off on SVC or today's are spent; counts nothing."""
+    _check_kind(kind)
     conn = db()
     try:
         _check(conn, svc, kind)
@@ -89,6 +101,7 @@ def check(svc: Service, kind: str) -> None:
 
 def reserve(svc: Service, kind: str, method: str, path: str) -> int:
     """Counts one call as sent, under the cap, and answers its row."""
+    _check_kind(kind)
     conn = db()
     try:
         with hand.transaction(conn):
@@ -103,17 +116,24 @@ def reserve(svc: Service, kind: str, method: str, path: str) -> int:
 def record(row: dict[str, Any], outcome: str, detail: str | None = None, status: int | None = None) -> None:
     """ROW's outcome: the row reserve wrote when it has an `id`, else a new
     row for a call that was never sent."""
-    detail = detail[:DETAIL_CHARS] if detail else None
-    status = status if isinstance(status, int) and not isinstance(status, bool) else None
+    detail_text = str(detail) if detail is not None else ""
+    detail = detail_text[:DETAIL_CHARS] if detail_text else None
+    status = (status if isinstance(status, int) and not isinstance(status, bool)
+              and _SQLITE_INT64_MIN <= status <= _SQLITE_INT64_MAX else None)
+    outcome = str(outcome) if outcome else "error"
+    row_id = row.get("id")
+    valid_id = (isinstance(row_id, int) and not isinstance(row_id, bool)
+                and 0 < row_id <= _SQLITE_INT64_MAX)
     conn = db()
     try:
-        if row.get("id") is not None:
-            conn.execute("UPDATE call_log SET outcome = ?, status = ?, detail = ? WHERE id = ?",
-                         (outcome, status, detail, row["id"]))
-        else:
-            conn.execute("INSERT INTO call_log (at, service, method, path, kind, sent, outcome, status, detail) "
-                         "VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)",
-                         (hand.now(), str(row.get("service") or "?")[:SERVICE_CHARS], row.get("method"),
-                          row.get("path"), row.get("kind"), outcome, status, detail))
+        with hand.transaction(conn):
+            if valid_id:
+                conn.execute("UPDATE call_log SET outcome = ?, status = ?, detail = ? WHERE id = ?",
+                             (outcome, status, detail, row_id))
+            else:
+                conn.execute("INSERT INTO call_log (at, service, method, path, kind, sent, outcome, status, detail) "
+                             "VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)",
+                             (hand.now(), str(row.get("service") or "?")[:SERVICE_CHARS], row.get("method"),
+                              row.get("path"), row.get("kind"), outcome, status, detail))
     finally:
         conn.close()

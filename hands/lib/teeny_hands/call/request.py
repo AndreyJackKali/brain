@@ -33,6 +33,7 @@ MAX_PAIRS = 30
 MAX_VALUE = 500
 MAX_BODY = 32 * 1024
 MAX_STRING = 20_000
+MAX_DEPTH = 64
 NAME = re.compile(r"[A-Za-z0-9_.\[\]-]{1,64}")
 _PATH_FORBIDDEN = ("..", "//", "\\", "@", "?", "#", "%")
 
@@ -76,7 +77,13 @@ def _scalar(value: Any) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, int):
-        return str(value)
+        try:
+            text = str(value)
+        except ValueError:
+            raise _shape(f"a query value is over {MAX_VALUE} characters") from None
+        if len(text) > MAX_VALUE:
+            raise _shape(f"a query value is over {MAX_VALUE} characters")
+        return text
     if isinstance(value, float):
         if not math.isfinite(value):
             raise _shape("a query value is not a finite number")
@@ -97,7 +104,7 @@ def _query(value: Any) -> tuple[tuple[tuple[str, str], ...], list[str]]:
         raise _shape(f"query has {len(value)} pairs; at most {MAX_PAIRS}")
     pairs, said = [], []
     for name, item in value.items():
-        if not NAME.fullmatch(name):
+        if not isinstance(name, str) or not NAME.fullmatch(name):
             raise _shape(f"a query name is {NAME.pattern}")
         pairs.append((name, _scalar(item)))
         if isinstance(item, str):
@@ -105,21 +112,33 @@ def _query(value: Any) -> tuple[tuple[tuple[str, str], ...], list[str]]:
     return tuple(pairs), said
 
 
-def _leaves(value: Any) -> Iterator[str]:
+def _leaves(value: Any, depth: int = 0) -> Iterator[str]:
     """Every string value in VALUE, depth-first in order; names are checked
-    to be plain, never read as speech."""
+    to be plain, never read as speech, and only strict JSON types are allowed."""
+    if depth > MAX_DEPTH:
+        raise _shape(f"the body is nested deeper than {MAX_DEPTH} levels")
     if isinstance(value, str):
         yield value
+    elif isinstance(value, bool) or value is None:
+        return
+    elif isinstance(value, int):
+        try:
+            str(value)
+        except ValueError:
+            raise _shape("the body holds an integer that is too large") from None
+    elif isinstance(value, float):
+        if not math.isfinite(value):
+            raise _shape("the body holds a number that is not finite")
     elif isinstance(value, dict):
         for name, item in value.items():
-            if not NAME.fullmatch(name):
+            if not isinstance(name, str) or not NAME.fullmatch(name):
                 raise _shape(f"a body key is {NAME.pattern}: a field name, not words")
-            yield from _leaves(item)
+            yield from _leaves(item, depth + 1)
     elif isinstance(value, list):
         for item in value:
-            yield from _leaves(item)
-    elif isinstance(value, float) and not math.isfinite(value):
-        raise _shape("the body holds a number that is not finite")
+            yield from _leaves(item, depth + 1)
+    else:
+        raise _shape(f"the body holds a {type(value).__name__}, which is not a JSON value")
 
 
 def _body(value: Any, method: str, present: bool) -> tuple[Json | None, list[str]]:
@@ -132,7 +151,10 @@ def _body(value: Any, method: str, present: bool) -> tuple[Json | None, list[str
     said = list(_leaves(value))
     if any(len(s) > MAX_STRING for s in said):
         raise hand.Refused(f"a string in the body is over {MAX_STRING} characters", rule="size")
-    size = len(json.dumps(value).encode())
+    try:
+        size = len(json.dumps(value, allow_nan=False).encode())
+    except (TypeError, ValueError, RecursionError):
+        raise _shape("body is not valid JSON") from None
     if size > MAX_BODY:
         raise hand.Refused(f"the body is {size} bytes as sent; at most {MAX_BODY} (32 KiB)", rule="size")
     return value, said
@@ -155,13 +177,15 @@ def parse(raw: Any) -> Call:
     """RAW as a call, or Refused saying what is wrong with it."""
     service = service_of(raw)
     method = raw.get("method")
-    if method not in METHODS:
+    if not isinstance(method, str) or method not in METHODS:
         raise _shape(f"method is one of {', '.join(METHODS)}")
     path = _path(raw.get("path"))
     query, query_said = _query(raw.get("query"))
     body, body_said = _body(raw.get("body"), method, "body" in raw)
     try:
-        json.dumps(raw, ensure_ascii=False).encode("utf-8")
+        json.dumps(raw, ensure_ascii=False, allow_nan=False).encode("utf-8")
     except UnicodeEncodeError:
         raise _shape("the call holds text that is not valid Unicode (a lone surrogate)") from None
+    except (TypeError, ValueError, RecursionError):
+        raise _shape("the call is not valid JSON") from None
     return Call(service, method, path, query, body, tuple(body_said + query_said))
