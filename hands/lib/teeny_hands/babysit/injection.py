@@ -241,32 +241,31 @@ def _phrase_hits(text: str, where: str, rules: frozenset[str] | None = None) -> 
 def _printable_text(raw: bytes) -> str | None:
     if not raw:
         return None
-    candidates: list[tuple[str, bool]] = []
+    candidates: list[tuple[str, bool, str]] = []
     # Check UTF-16-LE when there is a strong pattern of NUL bytes in odd positions
     if len(raw) >= 16 and raw[1::2].count(0) > len(raw) // 3:
         try:
-            candidates.append((raw.decode("utf-16-le"), True))
+            candidates.append((raw.decode("utf-16-le"), True, "utf-16-le"))
         except UnicodeDecodeError:
-            candidates.append((raw.decode("utf-16-le", "ignore"), False))
+            candidates.append((raw.decode("utf-16-le", "ignore"), False, "utf-16-le"))
     try:
-        candidates.append((raw.decode("utf-8"), True))
+        candidates.append((raw.decode("utf-8"), True, "utf-8"))
     except UnicodeDecodeError:
-        candidates.append((raw.decode("utf-8", "ignore"), False))
-    for text, strict in candidates:
+        candidates.append((raw.decode("utf-8", "ignore"), False, "utf-8"))
+    for text, strict, encoding in candidates:
         cleaned = text.replace("\x00", "")
         if len(cleaned) < 16:
             continue
-        if not strict:
-            encoded_len = len(cleaned.encode("utf-8", "ignore"))
-            if encoded_len < len(raw) * 0.75:
-                continue
+        encoded_len = len(cleaned.encode(encoding, "ignore"))
+        if not strict and encoded_len < len(raw) * 0.75:
+            continue
         folded = fold(cleaned)
         if len(folded) < 16:
             continue
         printable = sum(ch.isprintable() or ch.isspace() for ch in cleaned)
         folded_printable = sum(ch.isprintable() or ch.isspace() for ch in folded)
         if printable / len(cleaned) > 0.90 and folded_printable / len(folded) > 0.90:
-            if strict or (len(raw) - len(cleaned.encode("utf-8", "ignore")) <= 6):
+            if strict or (len(raw) - encoded_len <= 6):
                 return cleaned
             ascii_ok = sum(32 <= ord(ch) <= 126 or ch in "\t\n\r" for ch in folded)
             if ascii_ok / len(folded) > 0.75:
@@ -402,7 +401,12 @@ def _scan_hidden_comments(text: str, where: str, markers: Markers | None) -> Hit
             if _COMMENT_HINT.search(rest):
                 return Hit("hidden_comment", where, _digest(rest))
             return None
-        pos = start + 4
+        # An inline opener on this line means no later opener on the same line
+        # can be block-level; skip straight to the next line to keep O(N).
+        nl = text.find("\n", start + 4)
+        if nl == -1:
+            return None
+        pos = nl + 1
     return None
 
 
