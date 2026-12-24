@@ -26,7 +26,9 @@ built) binds nothing.
 
 from __future__ import annotations
 
+import contextlib
 import json
+import math
 import re
 import sqlite3
 from typing import Any, Mapping
@@ -34,6 +36,7 @@ from typing import Any, Mapping
 from . import hand, xpost
 
 Json = dict[str, Any]
+_SQLITE_INT_MAX = 2**63 - 1
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS votes (
@@ -56,7 +59,7 @@ MIN_GAP_DAYS = 6
 MIN_OPTIONS, MAX_OPTIONS = 2, 4
 TEXT_MAX = 280
 #: A reply's vote: after any leading @handles, a number first.
-_VOTE = re.compile(r"^(?:@\w+[\s,:]*)*(?:vote\s*[:#]?\s*)?#?([1-9])(?!\d)", re.IGNORECASE)
+_VOTE = re.compile(r"^(?:@[A-Za-z0-9_]+[\s,:]*)*(?:vote\s*[:#]?\s*)?#?([1-9])(?![0-9])", re.IGNORECASE)
 
 
 def db() -> sqlite3.Connection:
@@ -67,8 +70,32 @@ def _has(conn: sqlite3.Connection, table: str) -> bool:
     return conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)).fetchone() is not None
 
 
+def _parse_options(raw: Any) -> list[int]:
+    if not isinstance(raw, str):
+        return []
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        return []
+    if not isinstance(parsed, list):
+        return []
+    return [o for o in parsed if isinstance(o, int) and not isinstance(o, bool) and 1 <= o <= _SQLITE_INT_MAX]
+
+
+def _parse_tally(raw: Any) -> Json:
+    if not isinstance(raw, str) or not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
 def choice(text: str, options: int) -> int | None:
     """The option a reply votes for (1-based), or None."""
+    if not isinstance(text, str) or isinstance(options, bool) or not isinstance(options, int) or options < 1:
+        return None
     found = _VOTE.match(text.strip())
     if not found:
         return None
@@ -78,13 +105,13 @@ def choice(text: str, options: int) -> int | None:
 
 def count(conn: sqlite3.Connection, vote: Mapping[str, Any]) -> Json:
     """The tally of one vote, from the replies stored so far."""
-    options = json.loads(vote["options"])
-    me = hand.x_handle().lower()
+    options = _parse_options(vote["options"])
+    me = hand.x_handle().lstrip("@").strip().lower()
     ballots: dict[str, tuple[float, int]] = {}
-    if _has(conn, "x_mentions"):
+    if _has(conn, "x_mentions") and options:
         rows = conn.execute(
-            "SELECT author_id, author_username, text, seen_at, status FROM x_mentions"
-            " WHERE conversation_id = ? AND id != ? AND seen_at >= ? AND seen_at <= ? ORDER BY seen_at",
+            "SELECT id, author_id, author_username, text, seen_at, status FROM x_mentions"
+            " WHERE conversation_id = ? AND id != ? AND seen_at >= ? AND seen_at <= ? ORDER BY seen_at, id",
             (vote["post_id"], vote["post_id"], vote["opened_at"], vote["closes_at"]),
         ).fetchall()
         live = [r for r in rows if r["status"] not in ("unscreened", "held", "skipped")]
@@ -95,22 +122,23 @@ def count(conn: sqlite3.Connection, vote: Mapping[str, Any]) -> Json:
         owners: dict[str, set[str]] = {}
         for r in live:
             aid = str(r["author_id"] or "").strip()
-            name = str(r["author_username"] or "").strip().lower()
+            name = str(r["author_username"] or "").lstrip("@").strip().lower()
             if aid and name:
                 owners.setdefault(name, set()).add(aid)
+        my_ids = owners.get(me, set()) if me else set()
         for r in live:
             aid = str(r["author_id"] or "").strip()
-            name = str(r["author_username"] or "").strip().lower()
-            if name == me:
+            name = str(r["author_username"] or "").lstrip("@").strip().lower()
+            if (me and name == me) or (aid and aid in my_ids):
                 continue
             if aid:
-                who = aid
+                who = f"id:{aid}"
             elif name:
                 ids = owners.get(name, set())
-                who = next(iter(ids)) if len(ids) == 1 else name
+                who = f"id:{next(iter(ids))}" if len(ids) == 1 else f"name:{name}"
             else:
                 continue
-            picked = choice(str(r["text"]), len(options))
+            picked = choice(r["text"] if isinstance(r["text"], str) else "", len(options))
             if picked is not None:
                 ballots[who] = (r["seen_at"], picked)  # the last one counts
     votes = [0] * len(options)
@@ -126,11 +154,16 @@ def count(conn: sqlite3.Connection, vote: Mapping[str, Any]) -> Json:
 
 def settle(conn: sqlite3.Connection) -> None:
     """Closes every open vote past its close, with its final count."""
-    for vote in conn.execute("SELECT * FROM votes WHERE status = 'open' AND closes_at <= ?", (hand.now(),)).fetchall():
-        got = count(conn, vote)
-        with hand.transaction(conn):
-            conn.execute("UPDATE votes SET status = 'closed', tally = ?, winner_id = ?, note = ? WHERE id = ?",
-                         (json.dumps(got), got["winner"], got["why"], vote["id"]))
+    now = hand.now()
+    if conn.execute("SELECT 1 FROM votes WHERE status = 'open' AND closes_at <= ? LIMIT 1", (now,)).fetchone() is None:
+        return
+    with contextlib.nullcontext() if conn.in_transaction else hand.transaction(conn):
+        for vote in conn.execute("SELECT * FROM votes WHERE status = 'open' AND closes_at <= ?", (now,)).fetchall():
+            got = count(conn, vote)
+            conn.execute(
+                "UPDATE votes SET status = 'closed', tally = ?, winner_id = ?, note = ? WHERE id = ? AND status = 'open'",
+                (json.dumps(got), got["winner"], got["why"], vote["id"]),
+            )
 
 
 def waiting_winner(conn: sqlite3.Connection) -> Json | None:
@@ -153,12 +186,12 @@ def honour(conn: sqlite3.Connection, request_id: int) -> None:
 
 
 def _view(conn: sqlite3.Connection, row: Mapping[str, Any]) -> Json:
-    out: Json = {"vote": row["id"], "post_id": row["post_id"], "status": row["status"], "options": json.loads(row["options"]),
+    out: Json = {"vote": row["id"], "post_id": row["post_id"], "status": row["status"], "options": _parse_options(row["options"]),
                  "opened_at": row["opened_at"], "closes_at": row["closes_at"]}
     if row["status"] == "open":
         out["so_far"] = count(conn, row)
     else:
-        out["result"] = json.loads(row["tally"] or "{}")
+        out["result"] = _parse_tally(row["tally"])
     return out
 
 
@@ -189,37 +222,45 @@ def open_vote(body: Any) -> Json:
     if not isinstance(text, str) or not text.strip() or len(text) > TEXT_MAX:
         raise hand.HandError(f"the vote needs a text of 1 to {TEXT_MAX} characters")
     if (not isinstance(options, list) or not MIN_OPTIONS <= len(options) <= MAX_OPTIONS
-            or not all(isinstance(o, int) and not isinstance(o, bool) for o in options) or len(set(options)) != len(options)):
+            or not all(isinstance(o, int) and not isinstance(o, bool) and 1 <= o <= _SQLITE_INT_MAX for o in options)
+            or len(set(options)) != len(options)):
         raise hand.HandError(f"options are {MIN_OPTIONS} to {MAX_OPTIONS} distinct request ids")
     if "@" in text:
         raise hand.Refused("a vote post mentions no one", rule="mention")
-    missing = [str(i) for i in range(1, len(options) + 1) if not re.search(rf"(?<!\d){i}(?!\d)", text)]
+    missing = [str(i) for i in range(1, len(options) + 1) if not re.search(rf"(?<![0-9]){i}(?![0-9])", text)]
     if missing:
         raise hand.Refused(f"the text must number every option; it misses {', '.join(missing)}", rule="numbers")
-    conn = db()
-    try:
-        settle(conn)
-        busy = conn.execute("SELECT id FROM votes WHERE status = 'open'").fetchone()
-        if busy:
-            raise hand.Refused(f"vote {busy['id']} is still open", rule="open")
-        last = conn.execute("SELECT max(opened_at) AS at FROM votes").fetchone()["at"]
-        if last is not None and hand.now() - last < MIN_GAP_DAYS * DAY:
-            raise hand.Refused("one vote a week", rule="weekly")
-        for rid in options:
-            row = conn.execute("SELECT status FROM build_requests WHERE id = ?", (rid,)).fetchone() if _has(conn, "build_requests") else None
-            if row is None or row["status"] != "pending":
-                raise hand.Refused(f"request {rid} is not a pending request", rule="option")
-    finally:
-        conn.close()
-    posted = xpost.post(text, anchor="requests:" + ",".join(str(rid) for rid in options))
-    if posted.get("dry_run") or not posted.get("id"):
-        return {"opened": False, "post": posted}
-    now = hand.now()
-    conn = db()
-    try:
-        with hand.transaction(conn):
-            cur = conn.execute("INSERT INTO votes (post_id, options, opened_at, closes_at, status) VALUES (?, ?, ?, ?, 'open')",
-                               (str(posted["id"]), json.dumps(options), now, now + OPEN_DAYS * DAY))
-    finally:
-        conn.close()
-    return {"opened": True, "vote": cur.lastrowid, "post_id": str(posted["id"]), "closes_at": now + OPEN_DAYS * DAY}
+    with hand.lock("votes"):
+        conn = db()
+        try:
+            settle(conn)
+            busy = conn.execute("SELECT id FROM votes WHERE status = 'open'").fetchone()
+            if busy:
+                raise hand.Refused(f"vote {busy['id']} is still open", rule="open")
+            last = conn.execute("SELECT max(opened_at) AS at FROM votes").fetchone()["at"]
+            if isinstance(last, (int, float)) and not isinstance(last, bool) and math.isfinite(last) and hand.now() - last < MIN_GAP_DAYS * DAY:
+                raise hand.Refused("one vote a week", rule="weekly")
+            for rid in options:
+                row = conn.execute("SELECT status FROM build_requests WHERE id = ?", (rid,)).fetchone() if _has(conn, "build_requests") else None
+                if row is None or row["status"] != "pending":
+                    raise hand.Refused(f"request {rid} is not a pending request", rule="option")
+        finally:
+            conn.close()
+        posted = xpost.post(text, anchor="requests:" + ",".join(str(rid) for rid in options))
+        raw_id = posted.get("id") if isinstance(posted, Mapping) else None
+        post_id = (
+            raw_id.strip() if isinstance(raw_id, str)
+            else str(raw_id) if isinstance(raw_id, int) and not isinstance(raw_id, bool)
+            else ""
+        )
+        if not isinstance(posted, Mapping) or posted.get("dry_run") or not post_id:
+            return {"opened": False, "post": posted}
+        now = hand.now()
+        conn = db()
+        try:
+            with hand.transaction(conn):
+                cur = conn.execute("INSERT INTO votes (post_id, options, opened_at, closes_at, status) VALUES (?, ?, ?, ?, 'open')",
+                                   (post_id, json.dumps(options), now, now + OPEN_DAYS * DAY))
+        finally:
+            conn.close()
+        return {"opened": True, "vote": cur.lastrowid, "post_id": post_id, "closes_at": now + OPEN_DAYS * DAY}
