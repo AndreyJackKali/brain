@@ -37,11 +37,11 @@ class SafetyCase(base.ChainCase):
         self.impl.rpc = lambda m, params: answer if m == method else real(m, params)
 
     def landing_at_the_height_read(self, account: bytes) -> None:
-        """The transaction lands after the account read, before the height read."""
+        """The transaction lands after the account read, before the epoch/height read."""
         real = self.rpc
 
         def rpc(method: str, params: list) -> Any:
-            if method == "getBlockHeight":
+            if method == "getEpochInfo":
                 real.accounts[ADDRESS] = account
             return real(method, params)
 
@@ -96,7 +96,6 @@ class SettleTest(SafetyCase):
                 with self.assertRaisesRegex(hand.HandError, "unreadably"):
                     self.impl.create_distribution(self.plan())
                 self.assertEqual(self.fake_core.calls, [])
-                self.assertEqual(self.fake_core.calls, [])
         self.assertEqual([a["state"] for a in self.attempts()], ["in_doubt"])
 
     def test_account_data_that_is_not_base64_is_a_hand_error(self):
@@ -106,28 +105,30 @@ class SettleTest(SafetyCase):
                 with self.assertRaisesRegex(hand.HandError, "unreadably"):
                     self.impl.close_distribution(self.close_plan())
 
-
-    def test_post_expiry_reread_pins_min_context_slot_and_rejects_stale_node(self):
-        # First call returns no account; getBlockHeight reports 251 (> last_valid 250);
-        # second getAccountInfo MUST pass minContextSlot=251 and reject a lagging node
-        # reporting context.slot < 251 instead of marking the attempt dead.
+    def test_post_expiry_reread_pins_absolute_slot_and_rejects_stale_or_missing_context(self):
+        # On Solana absoluteSlot leads blockHeight due to skipped slots (e.g. slot=500 at height=251 > last_valid=250).
+        # The second getAccountInfo MUST pass minContextSlot=500 (not 251) and reject both a lagging node at slot=300
+        # (above blockHeight 251, but still before expiry slot 500) and any answer omitting context.slot.
         self.lose(self.impl.create_distribution, self.plan())
         self.rpc.height = 251
-        seen_params = []
-        orig = self.impl.rpc
+        self.rpc.slot = 500
+        for stale_answer in ({"context": {"slot": 300}, "value": None}, {"value": None}):
+            with self.subTest(stale_answer=stale_answer):
+                seen_params = []
+                orig = self.rpc
 
-        def lagging(method, params):
-            if method == "getAccountInfo":
-                seen_params.append(params)
-                if len(seen_params) >= 2:
-                    return {"context": {"slot": 200}, "value": None}
-            return orig(method, params)
+                def lagging(method, params):
+                    if method == "getAccountInfo":
+                        seen_params.append(params)
+                        if len(seen_params) >= 2:
+                            return stale_answer
+                    return orig(method, params)
 
-        self.impl.rpc = lagging
-        with self.assertRaisesRegex(hand.HandError, "stale context slot"):
-            self.impl.create_distribution(self.plan())
-        self.assertEqual(seen_params[-1][1].get("minContextSlot"), 251)
-        self.assertEqual(self.fake_core.calls, [])
+                self.impl.rpc = lagging
+                with self.assertRaisesRegex(hand.HandError, "stale context slot"):
+                    self.impl.create_distribution(self.plan())
+                self.assertEqual(seen_params[-1][1].get("minContextSlot"), 500)
+                self.assertEqual(self.fake_core.calls, [])
         self.assertEqual([a["state"] for a in self.attempts()], ["in_doubt"])
 
 
