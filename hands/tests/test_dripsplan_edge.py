@@ -63,6 +63,13 @@ class DripsplanConfigEdgeTest(unittest.TestCase):
     def test_a_tab_indented_key_is_not_read_as_top_level(self) -> None:
         with self.assertRaisesRegex(config.ConfigError, "line 2: indent with spaces"):
             config.read_text("entries: [a/b]\n\tweights: [100]\n")
+        for mixed in (
+            "entries: [a/b]\nweights:\n \t- 100\n",
+            "entries: [a/b]\n  \tweights: [100]\n",
+        ):
+            with self.subTest(mixed=mixed):
+                with self.assertRaisesRegex(config.ConfigError, "indent with spaces"):
+                    config.read_text(mixed)
         # A line that is only a tab, or a tab and a comment, is still blank.
         doc = config.read_text("entries: [a/b]\n\t\n\t# why\nweights: [100]\n")
         self.assertEqual(config.validate(doc)["weights"], [100])

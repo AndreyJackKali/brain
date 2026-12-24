@@ -185,9 +185,10 @@ def _read_yaml(text):
         line = _strip_comment(raw)
         if not line.strip():
             continue
-        if line.startswith("\t"):  # else a nested key would read as top level
+        leading = line[:len(line) - len(line.lstrip())]
+        if "\t" in leading:  # else a nested key or list item would misread indentation
             raise ConfigError([f"line {lineno}: indent with spaces, not a tab"])
-        indent = len(line) - len(line.lstrip(" "))
+        indent = len(leading)
         body = line.strip()
         if body.startswith("- "):
             if current is None:
