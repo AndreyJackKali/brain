@@ -23,6 +23,7 @@ pointless calls, and X still says no by itself.
 
 from __future__ import annotations
 
+import math
 import secrets
 import sqlite3
 import sys
@@ -54,8 +55,21 @@ CREATE TABLE IF NOT EXISTS x_credit_pause (
 _BROKEN = (sqlite3.Error, OSError)
 
 
+def _finite_float(value: Any, default: float = 0.0) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return default
+    out = float(value)
+    return out if math.isfinite(out) else default
+
+
+def _safe_strikes(value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return 1
+    return max(value, 1)
+
+
 def _wait(strikes: int) -> float:
-    return min(MAX_WAIT, FIRST_WAIT * 2 ** min(max(strikes, 1) - 1, 10))
+    return min(MAX_WAIT, FIRST_WAIT * 2 ** min(_safe_strikes(strikes) - 1, 10))
 
 
 def _row(conn: sqlite3.Connection) -> Any:
@@ -64,7 +78,9 @@ def _row(conn: sqlite3.Connection) -> Any:
 
 def _next_at(row: Any, now: float) -> float:
     """When the next try is: the wait's end, or the end of the probe under way."""
-    return row["until"] if row["until"] > now else max(now, row["probe_until"])
+    until = _finite_float(row["until"], 0.0)
+    probe_until = _finite_float(row["probe_until"], 0.0)
+    return until if until > now else max(now, probe_until)
 
 
 def paused() -> float | None:
@@ -121,11 +137,20 @@ def enter() -> tuple[float | None, str | None]:
         return None, None
 
 
+def _is_2xx(status: Any) -> bool:
+    return type(status) is int and 200 <= status < 300
+
+
+def _is_402(status: Any) -> bool:
+    return type(status) is int and status == 402
+
+
 def probed(token: str, status: int | None) -> float | None:
-    """What the probe heard (200 for any success). None when the pause is
+    """What the probe heard (2xx for any success). None when the pause is
     over, else when the next try is. A prober whose lease ran out changes
     nothing: somebody else holds the probe."""
     now = hand.now()
+    valid_token = isinstance(token, str) and bool(token)
     try:
         conn = open_db(SCHEMA)
         try:
@@ -133,13 +158,15 @@ def probed(token: str, status: int | None) -> float | None:
                 row = _row(conn)
                 if row is None:
                     return None
-                if row["probe"] != token:
+                lease_until = _finite_float(row["probe_until"], 0.0)
+                if not valid_token or row["probe"] != token or lease_until <= now:
                     return max(now + 1, _next_at(row, now))
-                if status == 200:
+                if _is_2xx(status):
                     conn.execute("DELETE FROM x_credit_pause WHERE id = 1")
                     return None
-                strikes = row["strikes"] + (status == 402)
-                until = now + (_wait(strikes) if status == 402 else FIRST_WAIT)
+                is_402 = _is_402(status)
+                strikes = _safe_strikes(row["strikes"]) + (1 if is_402 else 0)
+                until = now + (_wait(strikes) if is_402 else FIRST_WAIT)
                 conn.execute("UPDATE x_credit_pause SET strikes = ?, until = ?, probe = NULL, probe_until = 0 WHERE id = 1",
                              (strikes, until))
                 return until
@@ -147,7 +174,7 @@ def probed(token: str, status: int | None) -> float | None:
             conn.close()
     except _BROKEN as exc:
         _warn(exc)
-        return None if status == 200 else now + FIRST_WAIT
+        return None if _is_2xx(status) else now + FIRST_WAIT
 
 
 def ran_out() -> float:
@@ -159,9 +186,21 @@ def ran_out() -> float:
         conn = open_db(SCHEMA)
         try:
             with hand.transaction(conn):
-                conn.execute("INSERT OR IGNORE INTO x_credit_pause (id, since, strikes, until) VALUES (1, ?, 1, ?)",
-                             (now, now + _wait(1)))
-                return _next_at(_row(conn), now)
+                row = _row(conn)
+                if row is None:
+                    until = now + _wait(1)
+                    conn.execute("INSERT INTO x_credit_pause (id, since, strikes, until) VALUES (1, ?, 1, ?)",
+                                 (now, until))
+                    return until
+                at = _next_at(row, now)
+                if at > now:
+                    return at
+                until = now + _wait(1)
+                conn.execute(
+                    "UPDATE x_credit_pause SET since = ?, strikes = 1, until = ?, probe = NULL, probe_until = 0 WHERE id = 1",
+                    (now, until),
+                )
+                return until
         finally:
             conn.close()
     except _BROKEN as exc:
@@ -170,7 +209,12 @@ def ran_out() -> float:
 
 
 def iso(at: float) -> str:
-    return datetime.fromtimestamp(at, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if isinstance(at, bool) or not isinstance(at, (int, float)) or not math.isfinite(at):
+        raise ValueError("timestamp must be a finite number")
+    try:
+        return datetime.fromtimestamp(at, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except (OverflowError, OSError, ValueError) as exc:
+        raise ValueError(f"timestamp out of range: {at!r}") from exc
 
 
 def _warn(exc: BaseException) -> None:
