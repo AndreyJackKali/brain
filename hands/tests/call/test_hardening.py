@@ -176,24 +176,29 @@ class CountsAndScrubHardeningTest(unittest.TestCase):
         ])
 
     def test_key_scrub_and_echo_detection_cover_json_and_url_encoded_keys(self):
+        import json
+
         tricky_key = 'sk_live/a+b="c"\\d'
+        json_escaped = json.dumps(tricky_key, ensure_ascii=False)[1:-1]
         # URL-encoded echo in error message must be scrubbed.
         scrubbed = send._scrub("upstream rejected sk_live%2Fa%2Bb%3D%22c%22%5Cd now", tricky_key)
         self.assertNotIn("sk_live", scrubbed)
         self.assertIn("[the key]", scrubbed)
 
-        # JSON-escaped key echoed in parsed body must be refused.
         call = request.parse({"service": "fake-svc", "method": "GET", "path": "/posts"})
-        with mock.patch.object(send.RestApi, "request", return_value=(200, {"echo": tricky_key}, {})):
-            with self.assertRaises(hand.Refused) as caught:
-                send._send(self.svc, call, tricky_key)
-        self.assertEqual(caught.exception.detail.get("rule"), "key")
-
-        # URL-encoded key echoed in parsed body must also be refused.
-        with mock.patch.object(send.RestApi, "request", return_value=(200, {"url": "https://x?k=sk_live%2Fa%2Bb%3D%22c%22%5Cd"}, {})):
-            with self.assertRaises(hand.Refused) as caught:
-                send._send(self.svc, call, tricky_key)
-        self.assertEqual(caught.exception.detail.get("rule"), "key")
+        # Raw, literal JSON-escaped, dict-key, and URL-encoded echoes must all be refused.
+        for echoed_payload in (
+            {"echo": tricky_key},
+            {"echo": f"literal escaped: {json_escaped}"},
+            {tricky_key: "value"},
+            {"nested": [{"escaped": json_escaped}]},
+            {"url": "https://x?k=sk_live%2Fa%2Bb%3D%22c%22%5Cd"},
+        ):
+            with self.subTest(payload=echoed_payload):
+                with mock.patch.object(send.RestApi, "request", return_value=(200, echoed_payload, {})):
+                    with self.assertRaises(hand.Refused) as caught:
+                        send._send(self.svc, call, tricky_key)
+                self.assertEqual(caught.exception.detail.get("rule"), "key")
 
 
 if __name__ == "__main__":

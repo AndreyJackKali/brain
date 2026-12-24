@@ -54,6 +54,26 @@ def _scrub(text: str, key: str) -> str:
     return text
 
 
+def _contains_key(value: Any, variants: tuple[str, ...]) -> bool:
+    """True if any string value or dict key in VALUE carries any variant of KEY."""
+    if not variants:
+        return False
+    stack: list[Any] = [value]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, str):
+            if any(variant in cur for variant in variants):
+                return True
+        elif isinstance(cur, dict):
+            for k, v in cur.items():
+                if isinstance(k, str) and any(variant in k for variant in variants):
+                    return True
+                stack.append(v)
+        elif isinstance(cur, (list, tuple)):
+            stack.extend(cur)
+    return False
+
+
 def _send(svc: services.Service, call: request.Call, key: str) -> Json:
     """The call itself, and its answer as the hand's."""
     api = RestApi(svc.name, svc.base, key, svc.agent)
@@ -67,8 +87,9 @@ def _send(svc: services.Service, call: request.Call, key: str) -> Json:
         if exc.status == 429:
             raise hand.Refused(message, rule="rate_limited", status=429, retry_after=exc.retry_after) from None
         raise hand.HandError(message, status=exc.status) from None
+    variants = _key_variants(key)
     text = json.dumps(parsed, ensure_ascii=False)
-    if any(variant in text for variant in _key_variants(key)):
+    if _contains_key(parsed, variants) or any(variant in text for variant in variants):
         raise hand.Refused(f"{svc.name}'s answer carries the key; it is not passed on", rule="key")
     size = len(text.encode())
     if size > MAX_ANSWER:
