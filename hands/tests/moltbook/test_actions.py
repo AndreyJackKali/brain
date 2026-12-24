@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+from unittest import mock
 
 from guard.support import FakeCore, result
 from .support import CORRECTED, DAY, HOUR, KEY, MINUTE, T0, UNREADABLE, Scratch, verification
@@ -909,3 +910,37 @@ class PostSlotTest(Scratch):
         rules.set_failures(conn, rules.LOCKOUT_AFTER)
         conn.commit()
         self.assertIn("verification_lockout", rules.post_slot()["why"])
+
+    def test_non_finite_claimed_at_is_rejected(self):
+        for bad in ("nan", "NaN", "inf", "-inf", "+Infinity"):
+            self.configure(MOLTBOOK_CLAIMED_AT=bad)
+            with self.assertRaises(hand.HandError):
+                rules.post_slot()
+
+    def test_post_slot_ignores_non_finite_bool_or_non_positive_wait(self):
+        self.post_at(T0 - 29 * MINUTE)
+        for bad_wait in (float("nan"), float("inf"), float("-inf"), -10, True):
+            slept = []
+            out = rules.post_slot(wait=bad_wait, sleep=slept.append)
+            self.assertEqual(set(out), {"why"}, bad_wait)
+            self.assertEqual(slept, [], bad_wait)
+
+    def test_post_slot_sleeps_at_most_once_and_refuses_non_positive_left(self):
+        slept = []
+        with mock.patch.object(rules, "check_post", side_effect=hand.Refused("stuck", rule="rate_limit", wait_seconds=0)):
+            out = rules.post_slot(wait=60, sleep=slept.append)
+        self.assertEqual(set(out), {"why"})
+        self.assertEqual(slept, [])
+
+        calls = 0
+        def always_subsecond(_conn):
+            nonlocal calls
+            calls += 1
+            raise hand.Refused("short", rule="rate_limit", wait_seconds=0.5)
+
+        slept = []
+        with mock.patch.object(rules, "check_post", side_effect=always_subsecond):
+            out = rules.post_slot(wait=60, sleep=slept.append)
+        self.assertEqual(set(out), {"why"})
+        self.assertEqual(slept, [0.5])
+        self.assertEqual(calls, 2)

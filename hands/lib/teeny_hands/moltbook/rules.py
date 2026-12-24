@@ -46,6 +46,7 @@ submolt whose info does not say allow_crypto=true.
 
 from __future__ import annotations
 
+import math
 import re
 import sqlite3
 import time
@@ -215,9 +216,13 @@ def _claimed_at_setting() -> float | None:
     if not raw:
         return None
     try:
-        return float(raw)
+        value = float(raw)
     except ValueError:
         pass
+    else:
+        if not math.isfinite(value):
+            raise hand.HandError("MOLTBOOK_CLAIMED_AT must be a finite epoch timestamp or an ISO date")
+        return value
     try:
         moment = datetime.fromisoformat(raw.replace("Z", "+00:00"))
     except ValueError:
@@ -319,19 +324,27 @@ def post_slot(wait: float = 0.0, sleep: Any = time.sleep) -> dict[str, Any]:
     skips before the model turn. A wait for the gap (or the write rate) of at
     most `wait` seconds is sat out once, then asked again. It reads the same
     rules a post meets (check_post) and moves none of them."""
+    max_wait = (
+        0.0
+        if isinstance(wait, bool) or not isinstance(wait, (int, float)) or not math.isfinite(wait) or wait <= 0
+        else min(float(wait), float(POST_SLOT_MAX_WAIT))
+    )
     conn = db()
     try:
+        slept = False
         waited = 0
         while True:
             try:
                 mode = check_post(conn)
-                return {"open": True, **mode, **({"waited": waited} if waited else {})}
+                return {"open": True, **mode, **({"waited": waited} if slept else {})}
             except hand.Refused as refused:
                 rule, left = refused.detail.get("rule"), refused.detail.get("wait_seconds")
-                if (waited or rule != "rate_limit" or not isinstance(left, (int, float))
-                        or left > min(wait, POST_SLOT_MAX_WAIT)):
+                if (slept or rule != "rate_limit" or isinstance(left, bool)
+                        or not isinstance(left, (int, float)) or not math.isfinite(left)
+                        or left <= 0 or left > max_wait):
                     return {"why": f"{rule}: {refused.reason}"}
             sleep(left)
+            slept = True
             waited = int(left)
     finally:
         conn.close()

@@ -898,7 +898,7 @@ hears of the write, and refuses each with its `rule`:
 
 - Moltbook's limits, kept locally (`rate_limit`, with `wait_seconds`):
   30 writes a minute, one post per 30 minutes, one comment per 20 seconds.
-  New-agent mode covers the 24 hours after `MOLTBOOK_CLAIMED_AT` (or after the
+  New-agent mode covers the 24 hours after `MOLTBOOK_CLAIMED_AT` (a finite epoch timestamp or ISO date, or after the
   first accepted post when that is unset, and always when there is neither):
   one post per 2 hours, one comment per 60 seconds and 20 a day. A 429 is
   refused with Moltbook's `Retry-After`, never retried. A post meets these
