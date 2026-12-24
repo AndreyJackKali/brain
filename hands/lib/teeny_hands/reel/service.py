@@ -22,6 +22,7 @@ followed, and an error says the status and the service's short message.
 
 from __future__ import annotations
 
+import http.client
 import json
 import re
 import urllib.error
@@ -60,6 +61,17 @@ def _task(task_id: str) -> str:
     return task_id
 
 
+def _whole(response: Any, limit: int) -> bytes:
+    """Up to limit + 1 bytes of the answer, refusing one the connection cut
+    short of its Content-Length: a bounded read returns what came rather than
+    raising, and an mp4 whose header came first would pass as whole."""
+    data = response.read(limit + 1)
+    expected = response.headers.get("content-length")
+    if expected and expected.isdigit() and len(data) <= limit and len(data) < int(expected):
+        raise http.client.IncompleteRead(data, int(expected) - len(data))
+    return data
+
+
 class Reel:
     def __init__(self, base: str | None = None) -> None:
         self._base = (base or hand.setting("REEL_URL") or DEFAULT_URL).rstrip("/")
@@ -72,16 +84,16 @@ class Reel:
         request = urllib.request.Request(self._base + path, data=data, headers=headers, method=method)
         try:
             with _OPENER.open(request, timeout=timeout) as response:
-                raw = response.read(limit + 1)
+                raw = _whole(response, limit)
         except urllib.error.HTTPError as exc:
             try:
                 parsed = json.loads(exc.read() or b"{}")
                 message = parsed.get("message") if isinstance(parsed, dict) else None
-            except (ValueError, OSError):
+            except (ValueError, OSError, http.client.HTTPException):
                 message = None
             text = f"the reel service answered {exc.code}"
             raise ReelError(f"{text}: {str(message)[:_MESSAGE_CHARS]}" if message else text, exc.code) from None
-        except (urllib.error.URLError, OSError, ValueError) as exc:
+        except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as exc:
             raise ReelError(f"could not reach the reel service ({type(getattr(exc, 'reason', exc)).__name__})") from None
         if len(raw) > limit:
             raise ReelError(f"the reel service sent more than {limit // (1024 * 1024)} MB")
@@ -98,8 +110,8 @@ class Reel:
         return parsed
 
     def submit(self, job: dict) -> str:
-        answer = self._json("POST", "/teeny/v1/reels", job)
-        return _task((answer.get("data") or {}).get("task_id"))
+        data = self._json("POST", "/teeny/v1/reels", job).get("data")
+        return _task(data.get("task_id") if isinstance(data, dict) else None)
 
     def status(self, task_id: str) -> dict:
         data = self._json("GET", f"/api/v1/tasks/{_task(task_id)}").get("data")

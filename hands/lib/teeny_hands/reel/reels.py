@@ -74,6 +74,8 @@ MAX_SECONDS = 140
 MAX_BYTES = 200 * 1024 * 1024
 AUDIO_MAX_BYTES = 30 * 1024 * 1024
 POLL_SECONDS = 5.0
+#: Polls in a row the service may miss before a render is given up.
+POLL_MISSES = 6
 #: One of Edge's neural voices: they need no key, and their word timing is
 #: exact, so the captions land on the words.
 EDGE_VOICE = re.compile(r"[a-z]{2,3}-[A-Z]{2}-[A-Za-z]+Neural(-Female|-Male)?")
@@ -433,9 +435,22 @@ def verify(data: bytes, limit: int = MAX_BYTES) -> Json:
 
 
 def _await(api: Reel, task_id: str, wait: int, sleep) -> Json:
+    """The task's last state. A poll that got no answer, or a 5xx, says
+    nothing about the render, so it is asked again, up to POLL_MISSES in a
+    row and the deadline; any other refusal (a 404: the task is gone) ends it."""
     deadline = time.monotonic() + wait
+    misses = 0
     while True:
-        task = api.status(task_id)
+        try:
+            task = api.status(task_id)
+        except ReelError as exc:
+            misses += 1
+            transient = exc.status is None or exc.status >= 500
+            if not transient or misses >= POLL_MISSES or time.monotonic() >= deadline:
+                raise
+            sleep(POLL_SECONDS)
+            continue
+        misses = 0
         if task.get("state") in (STATE_COMPLETE, STATE_FAILED):
             return task
         if time.monotonic() >= deadline:
@@ -612,6 +627,9 @@ def _unknown(asset_id: int, state: Json, why: str) -> None:
 def _buy(api, asset_id: int, models: list[str], prompt: str, seconds: int, per_job: int, wait: int, sleep, state: Json) -> Json:
     tried: list[str] = []
     for model in models:
+        # From the moment the order is sent, a job may exist: a signal or an
+        # error mid-call is booked, and only a clear refusal takes it back.
+        state["accepted"] = True
         try:
             job = api.call(
                 "POST",
@@ -624,14 +642,17 @@ def _buy(api, asset_id: int, models: list[str], prompt: str, seconds: int, per_j
             tried.append(f"{model}: {exc}")
             if exc.status is None or exc.status >= 500 and exc.status != 503:
                 # No answer, or a server error: the job may exist. Booked.
-                state["accepted"] = True
                 _set(asset_id, model=model)
                 _unknown(asset_id, state, f"{model}: {exc}")
+            state["accepted"] = False
             if exc.status in MUSIC_NEXT_MODEL:
                 continue
             break
+        except hand.HandError:
+            # Not Surplus's answer but the hand's own refusal (no key): nothing was sent.
+            state["accepted"] = False
+            raise
         # Accepted: from here on no other model is tried.
-        state["accepted"] = True
         job_id = job.get("id") if isinstance(job, dict) else None
         estimate = _micros(job.get("estimated_cost_usdc")) if isinstance(job, dict) else None
         state["booked"] = estimate if estimate else per_job

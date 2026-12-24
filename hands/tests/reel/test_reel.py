@@ -8,6 +8,7 @@ import importlib.util
 import json
 import os
 import re
+import socket
 import sqlite3
 import struct
 import sys
@@ -25,7 +26,7 @@ from teeny_hands import hand  # noqa: E402
 from teeny_hands.media import assets  # noqa: E402
 from teeny_hands.media.surplus import SurplusError  # noqa: E402
 from teeny_hands.reel import reels  # noqa: E402
-from teeny_hands.reel.service import STATE_COMPLETE, STATE_FAILED, STATE_PROCESSING, Reel  # noqa: E402
+from teeny_hands.reel.service import STATE_COMPLETE, STATE_FAILED, STATE_PROCESSING, Reel, ReelError  # noqa: E402
 
 REPO = HERE.parents[2]
 SCHEMA_PY = REPO / "vendor" / "moneyprinter" / "app" / "models" / "schema.py"
@@ -69,6 +70,9 @@ class FakeReel:
         self.render = mp4()
         self.submit_status = 200
         self.error = None
+        self.submit_answer = {"status": 200, "data": {"task_id": TASK}}
+        self.poll_errors = []
+        self.cut_short = 0
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -79,7 +83,7 @@ class FakeReel:
                 data = body if isinstance(body, bytes) else json.dumps(body).encode()
                 self.send_response(status)
                 self.send_header("content-type", content_type)
-                self.send_header("content-length", str(len(data)))
+                self.send_header("content-length", str(len(data) + (fake.cut_short if content_type == "video/mp4" else 0)))
                 self.end_headers()
                 self.wfile.write(data)
 
@@ -92,11 +96,14 @@ class FakeReel:
                 fake.jobs.append(body)
                 if fake.submit_status != 200:
                     return self._send(fake.submit_status, {"status": fake.submit_status, "message": "queue is full"})
-                self._send(200, {"status": 200, "data": {"task_id": TASK}})
+                self._send(200, fake.submit_answer)
 
             def do_GET(self):
                 fake.requests.append(("GET", self.path))
                 if self.path == f"/api/v1/tasks/{TASK}":
+                    if fake.poll_errors:
+                        status = fake.poll_errors.pop(0)
+                        return self._send(status, {"status": status, "message": "try later"})
                     state = fake.states.pop(0) if len(fake.states) > 1 else fake.states[0]
                     data = {"task_id": TASK, "state": state, "progress": 100 if state == 1 else 40}
                     if state == -1:
@@ -354,6 +361,61 @@ class ReelTest(unittest.TestCase):
         self.assertIn("429", str(err.exception))
         self.assertEqual(self.rows()[0]["status"], "failed")
 
+    def test_a_render_cut_short_on_the_way_is_not_kept(self):
+        # The header came whole, so only the length says the rest is missing.
+        self.fake.cut_short = 4096
+        with self.assertRaises(hand.HandError) as err:
+            self.make()
+        self.assertIn("IncompleteRead", str(err.exception))
+        self.assertEqual(self.rows()[0]["status"], "failed")
+        self.assertEqual(list((self.root / "state" / "media").glob("reel-*")), [])
+
+    def test_an_answer_that_is_not_http_is_a_reel_error(self):
+        server = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(server.close)
+
+        def answer():
+            for raw in (b"garbage\r\n\r\n", b"HTTP/1.1 503 Busy\r\ncontent-length: 99\r\n\r\n{"):
+                conn, _ = server.accept()
+                with conn:
+                    conn.recv(65536)
+                    conn.sendall(raw)
+
+        thread = threading.Thread(target=answer, daemon=True)
+        thread.start()
+        api = Reel(f"http://127.0.0.1:{server.getsockname()[1]}")
+        with self.assertRaises(ReelError) as err:
+            api.ping()
+        self.assertIn("BadStatusLine", str(err.exception))
+        with self.assertRaises(ReelError) as err:
+            api.ping()
+        self.assertEqual(err.exception.status, 503)
+        thread.join(5)
+
+    def test_a_submit_answer_of_an_odd_shape_is_a_hand_error(self):
+        for data in (["x"], "x", 5, None, {"task_id": 5}):
+            with self.subTest(data=data):
+                self.fake.submit_answer = {"status": 200, "data": data}
+                with self.assertRaises(hand.HandError) as err:
+                    self.make()
+                self.assertIn("task id", str(err.exception))
+                self.assertEqual(self.rows()[-1]["status"], "failed")
+
+    def test_a_missed_poll_does_not_lose_the_render(self):
+        self.fake.poll_errors = [503] * (reels.POLL_MISSES - 1)
+        self.assertEqual(self.make()["asset"]["status"], "done")
+
+    def test_polls_that_keep_failing_or_a_task_that_is_gone_end_the_render(self):
+        for errors, polls in (([503] * 50, reels.POLL_MISSES), ([404], 1)):
+            with self.subTest(errors=errors[:1]):
+                self.fake.poll_errors = list(errors)
+                self.fake.requests.clear()
+                with self.assertRaises(hand.HandError) as err:
+                    self.make()
+                self.assertIn(str(errors[0]), str(err.exception))
+                self.assertEqual(self.fake.requests.count(("GET", f"/api/v1/tasks/{TASK}")), polls)
+                self.assertEqual(self.rows()[-1]["status"], "failed")
+
     def test_mp4_header_gives_seconds_and_tracks(self):
         self.assertEqual(reels.mp4_info(mp4(11.766)), {"seconds": 11.766, "tracks": ["vide", "soun"]})
 
@@ -571,6 +633,26 @@ class ReelTest(unittest.TestCase):
                 setup(api)
                 row, _ = self.music_unknown(api)
                 self.assertIn(row["cost_micro"], (414000, 700000))
+
+    def test_an_order_interrupted_mid_call_is_booked_as_spent(self):
+        self.env(REEL_MUSIC="1")
+        api = FakeSurplus()
+        api.post_error = KeyboardInterrupt()
+        with self.assertRaises(KeyboardInterrupt):
+            reels.music({"style": "lo-fi"}, api=api, sleep=lambda _: None)
+        row = self.rows()[-1]
+        self.assertEqual((row["status"], row["cost_micro"]), ("unknown", 700000))
+
+    def test_an_order_never_sent_or_clearly_refused_costs_nothing(self):
+        self.env(REEL_MUSIC="1")
+        for error in (hand.HandError("SURPLUS_API_KEY is not set"), SurplusError("no credit", 402)):
+            with self.subTest(error=str(error)):
+                api = FakeSurplus()
+                api.post_error = error
+                with self.assertRaises(hand.HandError):
+                    reels.music({"style": "lo-fi"}, api=api, sleep=lambda _: None)
+                row = self.rows()[-1]
+                self.assertEqual((row["status"], row["cost_micro"]), ("failed", 0))
 
     def test_an_odd_quote_books_the_cap(self):
         api = FakeSurplus()
