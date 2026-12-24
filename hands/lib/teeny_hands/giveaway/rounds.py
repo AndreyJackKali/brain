@@ -703,6 +703,35 @@ def _check_chain(result: Any, keys: tuple[str, ...]) -> Json:
     return {**{k: result[k] for k in keys}, "txs": dict(txs)}
 
 
+def _resolve_pending_creates(conn: sqlite3.Connection, row: sqlite3.Row, mint: str, leaves: int) -> None:
+    """Resolve any sent/in_doubt create attempts before choosing clawback_at, so an
+    expired attempt is marked dead and any replacement distribution gets a full claim window."""
+    if hand.dry_run() or row["merkle_root"] is None or row["clawback_at"] is None:
+        return
+    impl = chain._chain()
+    settle_create = getattr(impl, "_settle_create", None)
+    if not callable(settle_create):
+        return
+    attempts = conn.execute(
+        "SELECT * FROM giveaway_chain WHERE round_id = ? AND op = 'create' AND state IN ('sent', 'in_doubt') ORDER BY id DESC",
+        (row["id"],),
+    ).fetchall()
+    if not attempts:
+        return
+    plan = {
+        "round_id": row["id"], "cluster": row["cluster"], "mint": mint, "decimals": caps.TINY_DECIMALS,
+        "token_program": caps.TOKEN_2022, "program_id": caps.REWARDS_PROGRAM, "authority": row["authority"],
+        "merkle_root": row["merkle_root"], "total_amount": int(row["total_raw"]),
+        "clawback_ts": int(row["clawback_at"]), "leaves": leaves,
+    }
+    check_cluster = getattr(impl, "_check_cluster", None)
+    if callable(check_cluster):
+        check_cluster(plan)
+    for attempt in attempts:
+        if settle_create(conn, attempt, plan) is not None:
+            return
+
+
 def _clawback_at(conn: sqlite3.Connection, row: sqlite3.Row, days: int) -> float:
     """When the round's claims close: the date already stored, or a full
     window from now when there is none, or when the distribution was held up
@@ -731,6 +760,8 @@ def settle_round(round_id: int) -> Json:
             leaves, root, total = _tree(conn, row)
             authority = _authority()
             mint = caps.current_mint(row["cluster"])
+            if row["clawback_at"] is not None and row["clawback_at"] - hand.now() < CLAIM_WINDOW_LEFT * the_caps.clawback_days * store.DAY:
+                _resolve_pending_creates(conn, row, mint, len(leaves))
             clawback_at = _clawback_at(conn, row, the_caps.clawback_days)
             if hand.dry_run():
                 by_entry = {leaf["entry_id"]: leaf for leaf in leaves}

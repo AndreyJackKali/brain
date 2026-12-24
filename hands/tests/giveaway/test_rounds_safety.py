@@ -203,6 +203,30 @@ class ClaimWindowTest(SettleSafetyCase):
         rounds.settle_round(1)
         self.assertEqual(self.chain_fake.created[0]["clawback_ts"], int(stored))
 
+    def test_an_expired_in_doubt_create_is_marked_dead_and_refreshes_clawback(self):
+        landed = self.diary()
+        rounds.settle_round(1)
+        conn = store.db()
+        conn.execute("INSERT INTO giveaway_chain (round_id, op, state, blockhash, created_at, updated_at)"
+                     " VALUES (1, 'create', 'in_doubt', 'expired-bh', 0, 0)")
+        conn.close()
+
+        def settle_expired(db_conn, attempt, _plan):
+            db_conn.execute("UPDATE giveaway_chain SET state = 'dead' WHERE id = ?", (attempt["id"],))
+            return None
+
+        self.chain_fake._settle_create = settle_expired
+        chain.use(self.chain_fake)
+        late = DEADLINE + 20 * DAY
+        self.at(late)
+        rounds.settle_round(1)
+        self.assertEqual(self.chain_fake.created[0]["clawback_ts"], int(late + 30 * DAY))
+        self.assertEqual(landed[-1]["clawback_at"], publish.iso(late + 30 * DAY))
+        conn = store.db()
+        state = conn.execute("SELECT state FROM giveaway_chain WHERE round_id = 1 AND op = 'create'").fetchone()[0]
+        conn.close()
+        self.assertEqual(state, "dead")
+
 
 class SettledFileTest(SettleSafetyCase):
     def test_a_settled_file_whose_push_failed_is_published_by_the_next_run(self):
