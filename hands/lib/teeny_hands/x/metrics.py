@@ -12,8 +12,10 @@ really read.
 All the posts due are read in one lookup (`/2/tweets?ids=`), signed as the
 account, so X bills them as owned reads ($0.001 a post), at most
 MAX_FETCHES a run, newest first. A post X no longer has gets a row with no
-numbers, so it is not asked for again at that checkpoint. Reads only, so it
-records under DRY_RUN too, as `moltbook metrics refresh` does.
+numbers, so it is not asked for again at that checkpoint. A post X returned
+without its counters gets no row: it stays due, and the next run asks again.
+Reads only, so it records under DRY_RUN too, as `moltbook metrics refresh`
+does.
 """
 
 from __future__ import annotations
@@ -71,8 +73,9 @@ def _due(age: float) -> int | None:
 
 def refresh(x: XApi | None = None) -> Json:
     """Measures the posts with a checkpoint due: `recorded` (id, checkpoint),
-    `missing` (X no longer has them), `left` (due but past MAX_FETCHES, for
-    the next run), and `error` or `rate_limited` when the lookup failed."""
+    `missing` (X no longer has them), `left` (due but past MAX_FETCHES, or
+    returned without counters, for the next run), and `error` or
+    `rate_limited` when the lookup failed."""
     conn = db()
     try:
         now = hand.now()
@@ -98,12 +101,17 @@ def refresh(x: XApi | None = None) -> Json:
             else:
                 out["error"] = str(error)
             return out
-        found = {p["id"]: p.get("metrics") or {} for p in got}
+        found = {p["id"]: p.get("metrics") for p in got if isinstance(p, dict) and p.get("id") is not None}
         for post_id, checkpoint in due:
             counters = found.get(post_id)
-            if counters is None:
+            if post_id not in found:
                 out["missing"].append(post_id)
                 values: list[Any] = [None] * len(COUNTERS)
+            elif not isinstance(counters, dict) or not any(counters.get(name) is not None for name in COUNTERS):
+                # A row with no numbers would close the checkpoint and hide
+                # the numbers an earlier one read.
+                out["left"] += 1
+                continue
             else:
                 values = [counters.get(name) for name in COUNTERS]
             conn.execute(
@@ -111,7 +119,7 @@ def refresh(x: XApi | None = None) -> Json:
                 f" VALUES (?, ?, ?, {', '.join('?' * len(COUNTERS))})",
                 (post_id, checkpoint, now, *values),
             )
-            if counters is not None:
+            if post_id in found:
                 out["recorded"].append({"id": post_id, "checkpoint": checkpoint})
     finally:
         conn.close()
