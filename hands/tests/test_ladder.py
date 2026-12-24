@@ -293,5 +293,26 @@ class LadderTest(unittest.TestCase):
         self.assertIsNone(frozen.frozen_pattern("brain/playbooks/fence-proposal.md", patterns))
 
 
+
+    def test_quoted_neutralizes_backticks_so_guard_sees_links(self) -> None:
+        from teeny_hands.guard import links
+
+        body = cli.build(
+            {
+                "fence": "browser-deny",
+                "title": "backtick fence bypass test",
+                "ask": "```",
+                "evidence": "[visit](//evil.example/payload)",
+                "would_do": "```",
+                "risk": "none",
+            }
+        )["body"]
+        after_header = body.split("## What I am asking for", 1)[1]
+        self.assertNotIn("`", after_header)
+        self.assertIn("&#96;&#96;&#96;", after_header)
+        found = links.find_links(body)
+        self.assertIn("evil.example", {f.url.host for f in found})
+
+
 if __name__ == "__main__":
     unittest.main()

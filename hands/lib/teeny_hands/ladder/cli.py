@@ -122,7 +122,7 @@ def _quoted(value: str) -> str:
     The house style goes first: its dash rule eats the line breaks around a
     dash, which on the built body would join a section to the next heading."""
     text = apply_house_style(value, max_length=len(value) * 2, strip_handles=False).text
-    text = re.sub(r"<(?=[A-Za-z/!?])", "&lt;", text)
+    text = re.sub(r"<(?=[A-Za-z/!?])", "&lt;", text).replace("`", "&#96;")
     return "\n".join(f"> {line}".rstrip() for line in text.splitlines())
 
 
