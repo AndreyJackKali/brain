@@ -102,7 +102,10 @@ class SenderTest(Scratch):
                        '"a \\" <ann@example.org>" <mallory@evil.example>',
                        "ann@example.org via List <mallory@evil.example>",
                        "mallory@evil.example (<ann@example.org>)",
-                       "<mallory@evil.example> (ann@example.org)"):
+                       "<mallory@evil.example> (ann@example.org)",
+                       "<mallory@evil.example> (outer <cleo@example.org> (inner))",
+                       r"<mallory@evil.example> (escaped \) <cleo@example.org>)",
+                       '"(not a comment)" <mallory@evil.example>'):
             with self.subTest(sender=sender):
                 self.assertEqual(records.key(sender), "mallory@evil.example")
 
@@ -164,13 +167,48 @@ class PromiseTest(Scratch):
         with self.assertRaises(hand.Refused):
             records.close({"id": made["promise"]}, "dropped")
 
-    def test_a_promise_whose_follow_up_fails_is_not_left_open(self):
+    def test_a_promise_saved_under_the_old_truncated_key_is_reconciled_on_upgrade(self):
+        self.said("mail", "Pat <Pat.O'Brien@example.org>", "m10", "please follow up", T0 - DAY)
+        conn = hand.open_db(records.SCHEMA)
+        try:
+            with hand.transaction(conn):
+                cur = conn.execute(
+                    "INSERT INTO people_promises (surface, who, what, ref, made_at, due_at, status) VALUES (?,?,?,?,?,?, 'open')",
+                    ("mail", "brien@example.org", "send the deck", "m10", T0 - DAY, T0 + DAY),
+                )
+                pid = cur.lastrowid
+        finally:
+            conn.close()
+        rec = records.record("mail", "pat.o'brien@example.org")
+        self.assertIsNotNone(rec)
+        self.assertEqual(rec["messages"], 1)
+        self.assertEqual([p["what"] for p in rec["promises"]], ["send the deck"])
+        self.assertIsNone(records.record("mail", "brien@example.org"))
+        batch = [{"surface": "self", "kind": "follow_up", "ref": "1", "text": "...",
+                  "payload": {"ref": f"promise:{pid}"}}]
+        text = "\n".join(records.prompt_block(batch))
+        self.assertIn("pat.o'brien@example.org on mail", text)
+        self.assertIn("send the deck", text)
+
+    def test_a_promise_whose_follow_up_fails_rolls_back_atomically(self):
         self.regulars()
         body = {"surface": "x", "who": "ann", "what": "ship it", "due_in_hours": 24}
-        with mock.patch.object(stimuli, "follow_up", side_effect=sqlite3.OperationalError("database is locked")):
-            with self.assertRaises(sqlite3.OperationalError):
-                records.promise(body)
+        conn = records.db()
+        try:
+            conn.execute("CREATE TRIGGER fail_follow_up BEFORE INSERT ON follow_ups BEGIN SELECT RAISE(ABORT, 'follow_up boom'); END")
+            conn.commit()
+        finally:
+            conn.close()
+        with self.assertRaises(sqlite3.IntegrityError):
+            records.promise(body)
         self.assertNotIn("promises", records.record("x", "ann"))
+        self.assertEqual(stimuli.follow_ups()["follow_ups"], [])
+        conn = records.db()
+        try:
+            conn.execute("DROP TRIGGER fail_follow_up")
+            conn.commit()
+        finally:
+            conn.close()
         records.promise(body)  # the retry makes it once
         self.assertEqual(len(records.record("x", "ann")["promises"]), 1)
         self.assertEqual(len(stimuli.follow_ups()["follow_ups"]), 1)

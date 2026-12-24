@@ -62,6 +62,7 @@ MAX_PROMISE_DAYS = 90
 def db() -> sqlite3.Connection:
     conn = hand.open_db(SCHEMA)
     stimuli.db().close()  # the stimuli tables exist, so a read never fails on a fresh box
+    _reconcile_legacy_promises(conn)
     return conn
 
 
@@ -69,17 +70,118 @@ def db() -> sqlite3.Connection:
 _ADDRESS = r"""[^<>@\s,;:()"]+@[^<>@\s,;:()"]+\.[^<>@\s,;:()".]+"""
 _EMAIL = re.compile(_ADDRESS)
 _ANGLE = re.compile(rf"<\s*({_ADDRESS})\s*>")
-#: A sender's quoted name and (comment): the sender's own free text.
-_FREE_TEXT = re.compile(r'"(?:\\.|[^"\\])*"|\([^()]*\)')
+#: The previous parser, kept only to reconcile saved promises on upgrade.
+_LEGACY_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 #: The ref of a promise's follow-up, its id within SQLite's integers.
 _PROMISE_REF = re.compile(r"promise:([0-9]{1,18})")
+
+
+def _strip_free_text(who: str) -> str:
+    """Drop RFC-5322 quoted display names and (possibly nested or escaped)
+    comments so addresses inside them are never mistaken for the sender."""
+    out: list[str] = []
+    i, n = 0, len(who)
+    in_quote = False
+    depth = 0
+    while i < n:
+        ch = who[i]
+        if depth:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    out.append(" ")
+            i += 1
+            continue
+        if in_quote:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == '"':
+                in_quote = False
+                out.append(" ")
+            i += 1
+            continue
+        if ch == '"':
+            in_quote = True
+            out.append(" ")
+            i += 1
+            continue
+        if ch == "(":
+            depth = 1
+            out.append(" ")
+            i += 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _legacy_key(who: str) -> str:
+    found = _LEGACY_EMAIL.search(who)
+    if found:
+        return found.group(0).lower()
+    return who.strip().lstrip("@").strip().lower()
+
+
+def _reconcile_legacy_promises(conn: sqlite3.Connection) -> None:
+    """Re-home promises saved under the old truncated email key (e.g.
+    `brien@example.org` for `pat.o'brien@example.org`) whenever the original
+    sender can be identified unambiguously from saved stimuli."""
+    rows = conn.execute("SELECT id, surface, who, ref FROM people_promises").fetchall()
+    if not rows:
+        return
+    surfaces = sorted({r["surface"] for r in rows})
+    marks = ",".join("?" for _ in surfaces)
+    stim = conn.execute(
+        f"SELECT surface, ref, who FROM stimuli WHERE surface IN ({marks}) AND who IS NOT NULL AND trim(who) != ''",
+        surfaces,
+    ).fetchall()
+    canonical_by_surface: dict[str, set[str]] = {}
+    legacy_map: dict[tuple[str, str], set[str]] = {}
+    by_ref: dict[tuple[str, str], str] = {}
+    for s in stim:
+        canon = key(s["who"])
+        if not canon:
+            continue
+        surf = s["surface"]
+        canonical_by_surface.setdefault(surf, set()).add(canon)
+        if s["ref"]:
+            by_ref[(surf, stimuli.bare_ref(s["ref"]))] = canon
+        leg = _legacy_key(canon)
+        if leg != canon:
+            legacy_map.setdefault((surf, leg), set()).add(canon)
+    updates: list[tuple[str, int]] = []
+    for r in rows:
+        surf, who = r["surface"], r["who"]
+        if who in canonical_by_surface.get(surf, ()):
+            continue
+        cands = legacy_map.get((surf, who), set())
+        if not cands:
+            continue
+        target = None
+        if r["ref"]:
+            ref_sender = by_ref.get((surf, stimuli.bare_ref(r["ref"])))
+            if ref_sender in cands:
+                target = ref_sender
+        if target is None and len(cands) == 1:
+            target = next(iter(cands))
+        if target is not None:
+            updates.append((target, r["id"]))
+    if updates:
+        with hand.transaction(conn):
+            conn.executemany("UPDATE people_promises SET who = ? WHERE id = ?", updates)
 
 
 def key(who: str) -> str:
     """A handle as the ledgers compare it: trimmed, no leading @, lowercase;
     for a "Name <address>" sender, the address. The name is whatever the
     sender typed, so an address in it is never who they are."""
-    sender = _FREE_TEXT.sub(" ", who)
+    sender = _strip_free_text(who)
     found = _ANGLE.findall(sender) or _EMAIL.findall(sender)[:1]
     if found:
         return found[-1].lower()
@@ -292,40 +394,31 @@ def promise(body: Any) -> Json:
     if isinstance(due_at, bool) or not isinstance(due_at, (int, float)) or not now < due_at <= now + MAX_PROMISE_DAYS * 86400:
         raise hand.HandError(f"a promise comes due within {MAX_PROMISE_DAYS} days")
     ref = body.get("ref") if isinstance(body.get("ref"), str) and body["ref"].strip() else None
+    # Save the promise and its follow-up in one transaction on the shared
+    # database so neither can be orphaned if a write fails or the DB is locked.
+    # The follow-up names no one: the waiting list rides in every beat, and a
+    # person's promise belongs only in a beat about them. When it is raised,
+    # the beat's people block (prompt_block) brings the record by its ref.
     conn = db()
     try:
-        if not _messages(conn, surface, who):
-            raise hand.Refused(f"{who} never wrote to you on {surface}: a promise is to someone who did", rule="stranger")
         with hand.transaction(conn):
+            if not _messages(conn, surface, who):
+                raise hand.Refused(f"{who} never wrote to you on {surface}: a promise is to someone who did", rule="stranger")
             cur = conn.execute(
                 "INSERT INTO people_promises (surface, who, what, ref, made_at, due_at, status) VALUES (?,?,?,?,?,?, 'open')",
                 (surface, who, what, ref, now, float(due_at)),
             )
             pid = cur.lastrowid
+            about = stimuli._clip(f"a promise you made comes due (promise #{pid})")
+            fcur = conn.execute(
+                "INSERT INTO follow_ups (due_at, about, ref, status, created_at) VALUES (?,?,?, 'pending', ?)",
+                (float(due_at), about, f"promise:{pid}", now),
+            )
+            fid = fcur.lastrowid
+            conn.execute("UPDATE people_promises SET follow_up_id = ? WHERE id = ?", (fid, pid))
     finally:
         conn.close()
-    # The follow-up names no one: the waiting list rides in every beat, and a
-    # person's promise belongs only in a beat about them. When it is raised,
-    # the beat's people block (prompt_block) brings the record by its ref.
-    try:
-        follow = stimuli.follow_up(float(due_at), f"a promise you made comes due (promise #{pid})", ref=f"promise:{pid}")
-    except BaseException:
-        # No follow-up, no promise: left open it would never be raised, and a
-        # retry would make it twice.
-        conn = db()
-        try:
-            with hand.transaction(conn):
-                conn.execute("DELETE FROM people_promises WHERE id = ?", (pid,))
-        finally:
-            conn.close()
-        raise
-    conn = db()
-    try:
-        with hand.transaction(conn):
-            conn.execute("UPDATE people_promises SET follow_up_id = ? WHERE id = ?", (follow["id"], pid))
-    finally:
-        conn.close()
-    return {"promise": pid, "who": who, "surface": surface, "due": _day(float(due_at)), "follow_up": follow["id"]}
+    return {"promise": pid, "who": who, "surface": surface, "due": _day(float(due_at)), "follow_up": fid}
 
 
 def close(body: Any, status: str) -> Json:
