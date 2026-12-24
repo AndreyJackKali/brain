@@ -6,13 +6,17 @@ import argparse
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import threading
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from teeny_hands import briefs, hand
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "lib"))
+
+from teeny_hands import briefs, hand  # noqa: E402
 
 T0 = 1_789_369_200.0
 
