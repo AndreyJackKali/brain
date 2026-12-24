@@ -47,6 +47,8 @@ import importlib.util
 import json
 import os
 import re
+import secrets
+import stat
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Iterable
@@ -79,8 +81,22 @@ def _evals():
 def heldout_dir() -> Path:
     """Where bin/eval finds the held-out tasks (EVAL_HELDOUT_DIR, else
     secrets/heldout/)."""
-    raw = os.environ.get("EVAL_HELDOUT_DIR") or hand.setting("EVAL_HELDOUT_DIR")
+    # Stripped, as evals.heldout_dir reads it: a blank value is an unset one.
+    raw = (os.environ.get("EVAL_HELDOUT_DIR") or "").strip() or (hand.setting("EVAL_HELDOUT_DIR") or "").strip()
     return Path(raw) if raw else hand.secrets_dir() / "heldout"
+
+
+def _readable_heldout() -> Path:
+    """heldout_dir(), once it can be listed. evals.heldout_ids answers "no
+    held-out tasks" for a folder it cannot read, which here would pass a
+    change only a held-out task reaches. Only the default may be absent."""
+    held = heldout_dir()
+    try:
+        os.listdir(held)
+    except FileNotFoundError:
+        if held != hand.secrets_dir() / "heldout":
+            raise hand.HandError("EVAL_HELDOUT_DIR names a folder that is missing") from None
+    return held
 
 
 def touches(paths: Iterable[str]) -> bool:
@@ -91,7 +107,10 @@ def affected(paths: list[str]) -> Json:
     """{tasks, all, heldout}: the tasks PATHS reach, held-out ones included,
     as `bin/eval affected` names them."""
     evals = _evals()
-    every = evals.all_tasks(policy.CHECKOUT / "evals", heldout_dir())
+    every = evals.all_tasks(policy.CHECKOUT / "evals", _readable_heldout())
+    if not any(not t.get("heldout") for t in every):
+        # A checkout without its tasks, not a change that reaches none.
+        raise hand.HandError("evals/tasks/ has no tasks")
     got = evals.affected_tasks(paths, every)
     held = {t["id"] for t in every if t.get("heldout")}
     tasks = sorted({str(t) for t in got.get("tasks") or []})
@@ -104,11 +123,20 @@ def _path(head: str) -> Path:
 
 def verdict(head: str) -> Json | None:
     """The measured verdict for HEAD, or None when nothing measured it."""
-    if not _SHA.fullmatch(head or ""):
+    if not isinstance(head, str) or not _SHA.fullmatch(head):
         return None
     try:
-        got = json.loads(_path(head).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        # A regular file only: a link could lend this head another's verdict,
+        # and a FIFO would block the sweep (hence O_NONBLOCK).
+        fd = os.open(_path(head), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return None
+            with open(fd, "rb", closefd=False) as fh:
+                got = json.loads(fh.read().decode("utf-8"))
+        finally:
+            os.close(fd)
+    except (OSError, ValueError, RecursionError):
         return None
     return got if isinstance(got, dict) and got.get("verdict") in VERDICTS else None
 
@@ -116,13 +144,26 @@ def verdict(head: str) -> Json | None:
 def write_verdict(head: str, value: Json) -> None:
     """The seam a measuring run writes through: VALUE carries `verdict` (one
     of VERDICTS, from `bin/eval compare --mode nonregression`'s report)."""
-    if not _SHA.fullmatch(head or "") or value.get("verdict") not in VERDICTS:
+    if (not isinstance(head, str) or not _SHA.fullmatch(head)
+            or not isinstance(value, dict) or value.get("verdict") not in VERDICTS):
         raise hand.HandError("a verdict needs a full head sha and one of " + ", ".join(VERDICTS))
+    try:
+        text = json.dumps(value, sort_keys=True, allow_nan=False) + "\n"
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise hand.HandError(f"a verdict must be plain JSON: {type(exc).__name__}") from None
     path = _path(head)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(value, sort_keys=True) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    # A name of its own, created exclusively: two writers never share a
+    # temporary file, and a link planted at its name is never followed.
+    tmp = path.with_name(f".{head}.{secrets.token_hex(8)}.tmp")
+    try:
+        with open(tmp, "x", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def judge(head: str, paths: list[str]) -> Json | None:
