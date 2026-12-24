@@ -82,6 +82,17 @@ How it reads one:
    holds a "*" anywhere (glued or not), an antenna, a touch or a neuron, or
    when "each", "every" or "apiece" sits beside an addition word: Moltbook
    marked every one of those sums wrong between 2026-11-20 and 11-28.
+13. A number this reader cannot read in full is no answer, never the part of
+   it that could be read: a decimal with nothing before its point ("point
+   five", ".5"), digits glued to letters ("20kg"; "2nd" is only an order), a
+   size it has no value for ("two dozen", "two million"), and two numbers
+   side by side when one is in digits ("5 hundred", or "20 - 5", whose minus
+   sign cannot be told from noise).
+14. A "+", "×" or "÷" glued to a word ("fIgHt+") is noise like a glued "*".
+   It is an operation of its own only when it stands alone or right before a
+   number.
+15. "Five more than the crab" says how the second number was made, not what
+   to find: whether that asks for the sum or the difference is a guess.
 
 Confident means exactly two numbers and exactly one kind of operation, and
 for a division a divisor that is not zero. Anything else is None.
@@ -90,7 +101,7 @@ for a division a divisor that is not zero. Anything else is None.
 from __future__ import annotations
 
 import re
-from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal
 
 _RUNS = re.compile(r"(.)\1+")
 
@@ -150,6 +161,8 @@ IMPLICIT = {collapse(w): (op, Decimal(n)) for words, (op, n) in _IMPLICIT_RAW.it
 COMPARISON = {collapse("than")}
 #: Comparative words that are not an operation of their own in a comparison.
 _COMPARATIVES = {collapse(w) for w in "faster slower more less fewer greater bigger smaller longer shorter heavier lighter".split()}
+#: The comparatives that make the described number the larger one.
+_LARGER = {collapse(w) for w in "faster more greater bigger longer heavier".split()}
 #: Spoken self-corrections: a number after one is a guess. "i mean" is a pair.
 CORRECTIONS = {collapse(w) for w in "no wait actually sorry correction scratch".split()}
 #: "with one claw and nine other": "one" picks out a claw.
@@ -160,6 +173,8 @@ COUNT_WORDS = {collapse(w) for w in "each per every apiece".split()}
 #: Only a standalone one becomes a STAR token (see _times).
 _SYMBOLS = {"+": "+", "×": "*", "÷": "/"}
 STAR = "*"
+#: A symbol that stands alone or directly joins/precedes digits, not noise glued to a word.
+_STANDALONE_SYMBOL = re.compile(r"(?<!\S)[+×÷](?!\S)|(?<=\d)[+×÷](?=\d)|(?<![A-Za-z0-9])[+×÷](?=\d)")
 #: A star that is not glued to letters: spaces on both sides, or two digits.
 _STANDALONE_STAR = re.compile(r"(?:(?<=\s)|(?<=^))\*(?=\s|$)|(?<=\d)\*(?=\d)")
 #: Tokens that multiply when they stand between two quantities.
@@ -184,6 +199,13 @@ _NOT_A_SUM = {collapse(w) for w in "antenna antennae antena antenae touch touche
 _EACH = {collapse(w) for w in "each every apiece".split()}
 #: Short words that are never a piece of a broken number word.
 _GLUE = {collapse(w) for w in "a an and the of is it its by to in on at as or but so with for from has what how".split()}
+
+#: Sizes this reader has no value for: "two dozen" read as 2 is a wrong number.
+_UNREAD_SIZES = {collapse(w) for w in "dozen dozens million millions billion billions trillion trillions".split()}
+#: "At that point five join": a moment, not a decimal point.
+_POINT_IN_TIME = {collapse(w) for w in "this that some which".split()}
+_DIGITS = re.compile(r"\d+(?:\.\d+)?")
+_ORDINAL = re.compile(r"\d+(?:st|nd|rd|th)")
 
 
 def _slips(a: str, b: str, most: int) -> bool:
@@ -224,7 +246,7 @@ def question(text: str) -> str:
         return text
     head = text[: cut + 1]
     words = _tokens(head)
-    if any(re.fullmatch(r"\d+(?:\.\d+)?", w) or _is_number_word(w) for w in words):
+    if any(_DIGITS.fullmatch(w) or _is_number_word(w) for w in words):
         return head
     return text
 
@@ -245,8 +267,9 @@ def _compound(word: str) -> int | None:
 
 def _tokens(text: str) -> list[str]:
     text = text.lower()
-    # A decimal point survives only between digits.
-    text = re.sub(r"(?<=\d)\.(?=\d)", "\x00", text)
+    # A decimal point survives only between digits, or at the front of a number
+    # (" .5"), where dropping it would read 5: _numbers refuses that one.
+    text = re.sub(r"(?<=\d)\.(?=\d)|(?<![\w.])\.(?=[0-9])", "\x00", text)
     text = _STANDALONE_STAR.sub("\x01", text)
     kept = []
     for ch in text:
@@ -387,7 +410,7 @@ def _number_run(words: list[str]) -> Decimal:
             current = (current or 1) * 100
             last = "hundred"
         elif word == collapse("thousand"):
-            if last == "thousand":
+            if total:  # "two thousand five thousand" is two numbers
                 raise _Ambiguous
             total += (current or 1) * 1000
             current = 0
@@ -400,6 +423,20 @@ def _number_run(words: list[str]) -> Decimal:
     if decimals:
         value += Decimal("0." + "".join(str(d) for d in decimals))
     return value
+
+
+def _partly_read(words: list[str], i: int) -> bool:
+    """Whether the word at `i` belongs to a number this reader would read
+    only in part: ".5", "20kg", "dozen", or a "point" with a number after it
+    and none before."""
+    word = words[i]
+    if word in _UNREAD_SIZES:
+        return True
+    if word == POINT:
+        after = words[i + 1] if i + 1 < len(words) else ""
+        moment = i > 0 and words[i - 1] in _POINT_IN_TIME
+        return not moment and bool(_DIGITS.fullmatch(after) or _is_number_word(after))
+    return word[0] in ".0123456789" and not _ORDINAL.fullmatch(word)
 
 
 def _numbers(words: list[str]) -> list[tuple[int, int, Decimal]]:
@@ -418,7 +455,7 @@ def _numbers(words: list[str]) -> list[tuple[int, int, Decimal]]:
         word = words[i]
         if _near_miss(word):
             raise _Ambiguous
-        if re.fullmatch(r"\d+(?:\.\d+)?", word):
+        if _DIGITS.fullmatch(word):
             flush(i)
             numbers.append((i, i + 1, Decimal(word)))
         elif _is_number_word(word) or (word == POINT and run):
@@ -427,10 +464,16 @@ def _numbers(words: list[str]) -> list[tuple[int, int, Decimal]]:
             run.append(word)
         elif word == "and" and run and run[-1] == collapse("hundred") and i + 1 < len(words) and _is_number_word(words[i + 1]):
             pass  # "one hundred and five"
+        elif _partly_read(words, i):
+            raise _Ambiguous
         else:
             flush(i)
         i += 1
     flush(len(words))
+    # Number words side by side are one run; digits beside a number ("5
+    # hundred", "20 - 5" with its sign gone as noise) are not two quantities.
+    if any(left[1] == right[0] for left, right in zip(numbers, numbers[1:])):
+        raise _Ambiguous
     # A broken number word within three words of a number, alone or with the
     # word after it ("fyv e", "thi ften"): which number was meant is a guess.
     near = sorted({k for start, end, _ in numbers for k in range(start - 3, end + 3) if 0 <= k < len(words)})
@@ -519,6 +562,26 @@ def _times(words: list[str], spans: list[tuple[int, int, Decimal]]) -> bool | No
     return times
 
 
+def _symbol_ops(challenge: str) -> set[str]:
+    """The operations a "+", "×" or "÷" names by itself: one that stands
+    alone, between digits ("5+3"), or directly before digits ("+5"). Glued to
+    a word ("fIgHt+ 20") it is noise."""
+    return {_SYMBOLS[symbol] for symbol in _STANDALONE_SYMBOL.findall(challenge)}
+
+
+def _describes_by_comparison(words: list[str], spans: list[tuple[int, int, Decimal]]) -> bool:
+    """"five more than the crab", "five meters faster than the crab": the
+    number is how much larger one side is, so the question may want the sum
+    as well as the difference. Not "how much faster is A than B"."""
+    for _, end, _ in spans:
+        at = end
+        if at < len(words) and words[at] not in _GLUE and not _known(words[at]):
+            at += 1  # a unit word between: "five meters faster"
+        if at < len(words) and words[at] in _LARGER and COMPARISON & set(words[at + 1 : at + 4]):
+            return True
+    return False
+
+
 #: Nouns that make a number a head count rather than a quantity.
 CREATURES = {collapse(w) for w in "lobster lobsters crab crabs claw claws friend friends shrimp".split()}
 
@@ -598,6 +661,7 @@ def solve(challenge: str) -> str | None:
     times = _times(words, spans)
     if times is None:
         return None
+    symbol_ops = _symbol_ops(challenge)
     spans = _one_and_the_other(words, spans)
     added_pair = _added_pair(words, spans)
     numbers = [value for _, _, value in spans]
@@ -619,10 +683,12 @@ def solve(challenge: str) -> str | None:
             hits -= _COMPARATIVES
         if hits:
             ops.add(op)
-    ops |= {_SYMBOLS[w] for w in present if w in _SYMBOLS}
     ops |= {op for op, _ in implicit}
     if times:
         ops.add("*")
+    # Beside a named operation any other symbol is a second one, so no answer.
+    # With none named, only a symbol that is more than noise names one.
+    ops |= {_SYMBOLS[w] for w in present if w in _SYMBOLS} if ops else symbol_ops
     if NET in present:
         # A net force is the difference of two opposing forces; anything else
         # with "net" in it is a guess.
@@ -643,10 +709,9 @@ def solve(challenge: str) -> str | None:
     if ops == {"+"} and present & _EACH:
         return None
     if comparison:
-        if ops - {"-"} or added_pair:
+        if ops - {"-"} or added_pair or _describes_by_comparison(words, spans):
             return None
-        a, b = numbers
-        return _format(abs(a - b))
+        return compute(max(numbers), "-", min(numbers))
     if len(ops) != 1 or (added_pair and ops != {"+"}):
         return None
     if ops == {"+"} and not added_pair and _counts_creatures(words, spans):
@@ -657,7 +722,7 @@ def solve(challenge: str) -> str | None:
 
 def compute(a: Decimal, op: str, b: Decimal) -> str | None:
     """`a op b` with two decimals, or None for an unknown operation, a
-    division by zero or a result below zero."""
+    division by zero, a result below zero or one too large to write exactly."""
     try:
         if op == "+":
             result = a + b
@@ -669,15 +734,17 @@ def compute(a: Decimal, op: str, b: Decimal) -> str | None:
             result = a / b
         else:
             return None
-    except InvalidOperation:  # pragma: no cover - Decimal of two finite numbers
+        # Moltbook's problems count claws, newtons and meters: a result below
+        # zero means the two numbers were read the wrong way round ("gives away
+        # nine of its twenty"; -4.00 for "twenty three ... slows by seven" was
+        # marked wrong on 2026-11-25).
+        if result < 0:
+            return None
+        return _format(abs(result))  # abs: 0 * -5 is a negative zero, "-0.00"
+    except ArithmeticError:
+        # Overflow, or more digits than Decimal keeps. The content is already
+        # posted when this runs: raising would lose its pending challenge.
         return None
-    # Moltbook's problems count claws, newtons and meters: a result below
-    # zero means the two numbers were read the wrong way round ("gives away
-    # nine of its twenty"; -4.00 for "twenty three ... slows by seven" was
-    # marked wrong on 2026-11-25).
-    if result < 0:
-        return None
-    return _format(result)
 
 
 def numbers_in(challenge: str) -> set[Decimal] | None:
