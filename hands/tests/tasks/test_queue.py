@@ -100,6 +100,26 @@ class AddTest(Scratch):
                 self.add(start_url=url)
             self.assertEqual(caught.exception.detail["rule"], rule)
 
+    def test_a_url_no_browser_can_open_is_never_queued(self):
+        for url in ("https://github.com:abc/", "https://github.com:99999/", "https://[v1.github.com]/"):
+            with self.subTest(url=url), self.assertRaises(hand.Refused) as caught:
+                self.add(start_url=url)
+            self.assertEqual(caught.exception.detail["rule"], "website")
+        self.assertEqual(queue.listing("pending")["tasks"], [])
+
+    def test_an_undecodable_deny_list_queues_nothing_and_says_why(self):
+        (self.root / "deploy" / "browser-deny.txt").write_bytes(b"x.com\n# caf\xe9\n")
+        with self.assertRaisesRegex(hand.HandError, "browser-deny.txt.*UTF-8"):
+            self.add()
+
+    def test_an_undecodable_allow_list_reviews_no_host_but_stops_no_other_task(self):
+        (self.root / "deploy" / "browser-allow.txt").write_bytes(b"github.com\n# caf\xe9\n")
+        self.add()  # the operator's own task never needs the reviewed list
+        body = {"goal": "g", "start_url": "https://github.com/x", "done_when": "d"}
+        with self.assertRaises(hand.Refused) as caught:
+            queue.add(body, source="teeny")
+        self.assertEqual(caught.exception.detail["rule"], "reputed")
+
     def test_any_public_https_page_off_the_deny_list_is_open(self):
         for url in ("https://example.com/", "https://blog.example.org/post", "https://xx.com/",
                     "https://x.com.example.net/"):
@@ -602,6 +622,66 @@ class WebsitesTest(unittest.TestCase):
         for text in ("*\n", "github.com\n*.example.com\n", "https://github.com\n", "# only comments\n", ""):
             with self.subTest(text=text), self.assertRaises(websites.BadList):
                 websites.parse(text)
+
+    def test_parse_lowercases_drops_comments_and_repeats(self):
+        self.assertEqual(websites.parse("# top\n\n GitHub.com  # ours\r\ngithub.com\npypi.org\n"),
+                         ["github.com", "pypi.org"])
+
+    def test_a_list_file_that_is_missing_or_not_utf8_is_an_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "deploy").mkdir()
+            for file, load in ((websites.path(root), websites.load), (websites.deny_path(root), websites.load_deny)):
+                with self.subTest(file=file.name):
+                    with self.assertRaises(FileNotFoundError):
+                        load(root)
+                    file.write_bytes(b"x.com\n# caf\xe9\n")
+                    with self.assertRaisesRegex(websites.BadList, "UTF-8"):
+                        load(root)
+                    file.write_bytes("x.com\n# café\n".encode())
+                    self.assertEqual(load(root), ["x.com"])
+
+    def test_a_host_matches_itself_and_its_subdomains_only(self):
+        for url, on in (("https://x.com/a", True), ("https://X.COM./a", True), ("https://mobile.x.com:443/", True),
+                        ("https://example.org@x.com/", True), ("https://x.com:abc/", True),
+                        ("https://notx.com/", False), ("https://x.com.example.org/", False),
+                        ("https://example.org/x.com", False), ("https://example.org#@x.com", False), ("", False)):
+            with self.subTest(url=url):
+                self.assertIs(websites.denied(url, ["x.com"]), on)
+
+    def test_allowed_takes_http_but_no_credentials_or_other_scheme(self):
+        for url, ok in (("https://github.com/a", True), ("http://gist.github.com/", True),
+                        ("ftp://github.com/", False), ("https://me@github.com/", False),
+                        ("https://@github.com/", False), ("https://:@github.com/", False),
+                        ("https://:pw@github.com/", False), ("https://github.com:abc/", False),
+                        ("https://github.com:0/", False), ("https://[v1.github.com]/", False),
+                        ("https://github.com/\r\n", False), ("https://notgithub.com/", False), ("https://[", False)):
+            with self.subTest(url=url):
+                self.assertIs(websites.allowed(url, ["github.com"]), ok)
+
+    def test_the_open_web_is_public_https_names(self):
+        for url in ("https://example.com", "https://EXAMPLE.com./a?b#c", "https://example.com:443/",
+                    "https://example.com:8443/", "https://example.com:/", "https://xn--bcher-kva.example/",
+                    "https://example.com/a[1]"):
+            with self.subTest(url=url):
+                self.assertIsNone(websites.open_web(url))
+
+    def test_why_a_url_is_not_on_the_open_web(self):
+        for url, why in (("http://example.com/", "https"), ("//example.com/", "https"),
+                         ("https://me@example.com/", "credentials"), ("https://@example.com/", "credentials"),
+                         ("https://:@example.com/", "credentials"), ("https://:pw@example.com/", "credentials"),
+                         ("https://[", "not a URL"), ("https://example.com:abc/", "not a URL"),
+                         ("https://example.com:0/", "not a URL"), ("https://example.com\n/", "not a URL"),
+                         ("https://example.com:99999/", "not a URL"), ("https://example.com:80:443/", "not a URL"),
+                         ("https://[v1.example.com]/", "public"), ("https://[::1]/", "public"),
+                         ("https://[::ffff:93.184.216.34]/", "public"), ("https://93.184.216.34./", "public"),
+                         ("https://0x7f.0x1/", "public"), ("https://localhost./", "public"),
+                         ("https://a.localhost/", "public"), ("https://box.local/", "public"),
+                         ("https://metadata.google.internal./", "public"), ("https:///x.com/", "public"),
+                         ("https://x.com\\.example.org/", "public"), ("https://x%2ecom/", "public"),
+                         ("https://\uff58.com/", "public"), ("https://a_b.example.com/", "public")):
+            with self.subTest(url=url):
+                self.assertIn(why, websites.open_web(url) or "")
 
 
 class DeskTest(Scratch):
