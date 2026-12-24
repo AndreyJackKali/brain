@@ -83,7 +83,10 @@ _MAX_INT64 = (1 << 63) - 1
 def _finite(value: Any, name: str, *, non_negative: bool = False) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise hand.HandError(f'"{name}" must be a finite number')
-    num = float(value)
+    try:
+        num = float(value)
+    except OverflowError:
+        raise hand.HandError(f'"{name}" must be a {"non-negative " if non_negative else ""}finite number') from None
     if not math.isfinite(num) or (non_negative and num < 0):
         raise hand.HandError(f'"{name}" must be a {"non-negative " if non_negative else ""}finite number')
     return num
@@ -398,7 +401,9 @@ def _id(body: Mapping[str, Any]) -> int:
     if isinstance(value, str):
         stripped = value.strip()
         if stripped.isascii() and stripped.isdigit():
-            value = int(stripped)
+            nz = stripped.lstrip("0")
+            if 1 <= len(nz) <= 19:
+                value = int(nz)
     if not isinstance(value, int) or isinstance(value, bool) or value < 1 or value > _MAX_INT64:
         raise hand.HandError('"id" must be a build request id (a whole number)')
     return value
@@ -821,7 +826,9 @@ def _pr_number(value: Any) -> int | None:
     if isinstance(value, str):
         stripped = value.strip().lstrip("#")
         if stripped.isascii() and stripped.isdigit():
-            value = int(stripped)
+            nz = stripped.lstrip("0")
+            if 1 <= len(nz) <= 19:
+                value = int(nz)
     if not isinstance(value, int) or isinstance(value, bool) or value < 1 or value > _MAX_INT64:
         raise hand.HandError('"pr" must be a pull request number')
     return value

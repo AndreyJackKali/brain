@@ -81,10 +81,10 @@ class ResetClearsOutcomeMetadataTest(RequestsSafetyBase):
 class IdAndPrParsingSafetyTest(RequestsSafetyBase):
     def test_unicode_digits_and_int64_overflow_raise_hand_error(self):
         rid = self.add_req("3")
-        for bad_id in ("²", "٣", 0, -1, True, 1 << 63, str(1 << 63)):
+        for bad_id in ("²", "٣", 0, -1, True, 1 << 63, str(1 << 63), "1" * 5000, "0" * 5000):
             with self.subTest(bad_id=bad_id), self.assertRaises(hand.HandError):
                 requests.pick({"id": bad_id, "reason": "bad"})
-        for bad_pr in ("²", "#²", 0, -5, True, 1 << 63, f"#{1 << 63}"):
+        for bad_pr in ("²", "#²", 0, -5, True, 1 << 63, f"#{1 << 63}", "1" * 5000, "#" + "1" * 5000):
             with self.subTest(bad_pr=bad_pr), self.assertRaises(hand.HandError):
                 requests.outcome(rid, "in_pr", "bad pr", pr=bad_pr)
         for bad_direct in (0, -1, True, False, 1 << 63):
@@ -154,7 +154,7 @@ class ListingAndWindowValidationTest(RequestsSafetyBase):
         for bad_limit in (0, -1, True, False, "10", 1 << 63):
             with self.subTest(limit=bad_limit), self.assertRaises(hand.HandError):
                 requests.listing(limit=bad_limit)
-        for bad_window in (float("nan"), float("inf"), float("-inf"), -1.0, True):
+        for bad_window in (float("nan"), float("inf"), float("-inf"), -1.0, True, 10**400):
             with self.subTest(window=bad_window):
                 with self.assertRaises(hand.HandError):
                     requests.waiting(bad_window)
@@ -162,7 +162,7 @@ class ListingAndWindowValidationTest(RequestsSafetyBase):
                     requests.workarounds(bad_window)
                 with self.assertRaises(hand.HandError):
                     requests.sweep(bad_window)
-        for bad_since in (float("nan"), float("inf"), float("-inf"), True):
+        for bad_since in (float("nan"), float("inf"), float("-inf"), True, 10**400, -(10**400)):
             with self.subTest(since=bad_since):
                 with self.assertRaises(hand.HandError):
                     requests.filed_since("x:mentions", bad_since)
