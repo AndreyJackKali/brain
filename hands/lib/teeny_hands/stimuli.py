@@ -35,6 +35,7 @@ by a turn that has no acting tools.
 from __future__ import annotations
 
 import json
+import math
 import secrets
 from typing import Any, Iterable, Mapping
 
@@ -44,6 +45,7 @@ SURFACES = ("x", "moltbook", "reddit", "gh", "mail", "telegram", "builder", "ope
 #: `filed`: a stimulus for another reader than the mind (FILED_SURFACES),
 #: never taken into a batch.
 STATUSES = ("pending", "taken", "done", "filed")
+FOLLOW_UP_STATUSES = ("pending", "raised", "dropped", "resolved")
 #: Surfaces the mind writes and something else reads: `studio`, the pitches
 #: the mind files for the studio's desk (hands/story desk, `ideas`). They are
 #: filed, not pending, so the mind never gets its own pitch back.
@@ -113,10 +115,59 @@ def _clip(text: str, limit: int = MAX_TEXT_CHARS) -> str:
     return text if len(text) <= limit else text[:limit].rstrip() + " [...cut]"
 
 
+def _finite_number(value: Any, label: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise hand.HandError(f"{label} must be a finite number")
+    num = float(value)
+    if not math.isfinite(num):
+        raise hand.HandError(f"{label} must be a finite number")
+    return num
+
+
+def _positive_int(value: Any, label: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise hand.HandError(f"{label} must be a positive integer")
+    return value
+
+
+def _serialize_payload(payload: Mapping[str, Any] | None) -> str:
+    if payload is None:
+        return "{}"
+    if not isinstance(payload, Mapping):
+        raise hand.HandError("payload must be a mapping")
+    try:
+        return json.dumps(dict(payload), ensure_ascii=False, allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise hand.HandError(f"payload is not valid JSON: {exc}") from None
+
+
+def _parse_finite_json_float(token: str) -> float:
+    num = float(token)
+    if not math.isfinite(num):
+        raise ValueError(f"non-finite JSON float: {token}")
+    return num
+
+
 def _row(row) -> Json:
     out = {k: row[k] for k in ("id", "surface", "kind", "ref", "who", "text", "at")}
-    out["payload"] = json.loads(row["payload"] or "{}")
+    raw = row["payload"]
+    if isinstance(raw, str) and raw.strip():
+        try:
+            parsed = json.loads(
+                raw,
+                parse_constant=lambda c: (_ for _ in ()).throw(ValueError(c)),
+                parse_float=_parse_finite_json_float,
+            )
+            out["payload"] = parsed if isinstance(parsed, dict) else {}
+        except (ValueError, TypeError):
+            out["payload"] = {}
+    else:
+        out["payload"] = {}
     return out
+
+
+def _event_id(surface: str, kind: str, ref: str) -> str:
+    return f"{surface}:{kind.strip()}:{ref.strip()}"
 
 
 def add(surface: str, kind: str, ref: str, text: str, who: str | None = None,
@@ -129,25 +180,40 @@ def add(surface: str, kind: str, ref: str, text: str, who: str | None = None,
             raise hand.HandError(f"a stimulus needs a {name}")
     if not isinstance(text, str) or not text.strip():
         raise hand.HandError("a stimulus needs text")
+    if who is not None and not isinstance(who, str):
+        raise hand.HandError("who must be a string")
     now = hand.now()
+    when = _finite_number(at, "at") if at is not None else now
+    clean_kind = kind.strip()
+    clean_ref = ref.strip()
+    serialized = _serialize_payload(payload)
     conn = db()
-    with hand.transaction(conn):
-        cur = conn.execute(
-            "INSERT OR IGNORE INTO stimuli (id, surface, kind, ref, who, text, payload, at, status, updated_at)"
-            " VALUES (?,?,?,?,?,?,?,?,?, ?)",
-            (f"{surface}:{kind}:{ref}", surface, kind.strip(), ref.strip(), who,
-             _clip(text, NUDGE_TEXT_CHARS if surface == "nudge" else MAX_TEXT_CHARS),
-             json.dumps(dict(payload or {}), ensure_ascii=False), at if at is not None else now,
-             "filed" if surface in FILED_SURFACES else "pending", now),
-        )
-    return cur.rowcount == 1
+    try:
+        with hand.transaction(conn):
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO stimuli (id, surface, kind, ref, who, text, payload, at, status, updated_at)"
+                " VALUES (?,?,?,?,?,?,?,?,?, ?)",
+                (_event_id(surface, clean_kind, clean_ref), surface, clean_kind, clean_ref, who,
+                 _clip(text, NUDGE_TEXT_CHARS if surface == "nudge" else MAX_TEXT_CHARS),
+                 serialized, when,
+                 "filed" if surface in FILED_SURFACES else "pending", now),
+            )
+        return cur.rowcount == 1
+    finally:
+        conn.close()
 
 
 def has(surface: str, kind: str, ref: str) -> bool:
     """Whether the inbox already holds this event, whatever its status: a
     caller that pays to screen an event (hands/hn) asks first."""
-    row = db().execute("SELECT 1 FROM stimuli WHERE id = ?", (f"{surface}:{kind}:{ref.strip()}",)).fetchone()
-    return row is not None
+    if not isinstance(surface, str) or not isinstance(kind, str) or not isinstance(ref, str):
+        return False
+    conn = db()
+    try:
+        row = conn.execute("SELECT 1 FROM stimuli WHERE id = ?", (_event_id(surface, kind, ref),)).fetchone()
+        return row is not None
+    finally:
+        conn.close()
 
 
 def again(surface: str, kind: str, ref: str, payload: Mapping[str, Any]) -> bool:
@@ -155,15 +221,21 @@ def again(surface: str, kind: str, ref: str, payload: Mapping[str, Any]) -> bool
     with new details: something a beat read and left that is still owed
     (a comment on Teeny's own Moltbook post, moltbook/owed.py). False when
     it is not there or not settled (pending or taken already)."""
+    if surface not in SURFACES or not isinstance(kind, str) or not kind.strip() or not isinstance(ref, str) or not ref.strip():
+        return False
+    serialized = _serialize_payload(payload)
     now = hand.now()
     conn = db()
-    with hand.transaction(conn):
-        cur = conn.execute(
-            "UPDATE stimuli SET status = 'pending', tick = NULL, taken_at = NULL, payload = ?, updated_at = ?"
-            " WHERE id = ? AND status = 'done'",
-            (json.dumps(dict(payload), ensure_ascii=False), now, f"{surface}:{kind}:{ref}"),
-        )
-    return cur.rowcount == 1
+    try:
+        with hand.transaction(conn):
+            cur = conn.execute(
+                "UPDATE stimuli SET status = 'pending', tick = NULL, taken_at = NULL, payload = ?, updated_at = ?"
+                " WHERE id = ? AND status = 'done'",
+                (serialized, now, _event_id(surface, kind, ref)),
+            )
+        return cur.rowcount == 1
+    finally:
+        conn.close()
 
 
 #: Taken ahead of anything older (FIRST): what a hand did with the mind's
@@ -208,14 +280,21 @@ def drained() -> tuple[tuple[str, str], ...]:
 def close(surface: str, ref: str) -> int:
     """The heartbeat dealt with this one (answered, or not worth an answer):
     its pending row is done, so it is never offered again."""
+    if surface not in SURFACES:
+        raise hand.HandError(f"surface is one of {', '.join(SURFACES)}")
+    if not isinstance(ref, str) or not ref.strip():
+        raise hand.HandError("close needs a ref")
     now = hand.now()
     conn = db()
-    with hand.transaction(conn):
-        cur = conn.execute(
-            "UPDATE stimuli SET status = 'done', updated_at = ? WHERE status = 'pending' AND surface = ? AND ref = ?",
-            (now, surface, ref),
-        )
-    return cur.rowcount
+    try:
+        with hand.transaction(conn):
+            cur = conn.execute(
+                "UPDATE stimuli SET status = 'done', updated_at = ? WHERE status = 'pending' AND surface = ? AND ref = ?",
+                (now, surface, ref.strip()),
+            )
+        return cur.rowcount
+    finally:
+        conn.close()
 
 
 def take(max_items: int = 20, max_chars: int = 30_000, leave: Iterable[tuple[str, str]] = ()) -> Json:
@@ -223,52 +302,60 @@ def take(max_items: int = 20, max_chars: int = 30_000, leave: Iterable[tuple[str
     text (always at least one), marked taken under a new tick id. The
     surfaces in FIRST come before the rest. Those of a (surface, kind) in
     `leave` stay pending in their place, for a later take."""
+    max_items = _positive_int(max_items, "max_items")
+    max_chars = _positive_int(max_chars, "max_chars")
     left = {(str(s), str(k)) for s, k in leave}
     now = hand.now()
     tick = secrets.token_hex(6)
     conn = db()
-    with hand.transaction(conn):
-        conn.execute(
-            "UPDATE stimuli SET status = 'pending', tick = NULL, taken_at = NULL, updated_at = ?"
-            " WHERE status = 'taken' AND taken_at < ?",
-            (now, now - TAKEN_TIMEOUT_SECS),
-        )
-        rows = conn.execute(
-            f"SELECT * FROM stimuli WHERE status = 'pending' ORDER BY surface IN ({','.join('?' * len(FIRST))}) DESC,"
-            " at, rowid", FIRST,
-        ).fetchall()
-        rows = [r for r in rows if (r["surface"], r["kind"]) not in left][:max_items]
-        picked, used = [], 0
-        for row in rows:
-            size = len(row["text"])
-            if picked and used + size > max_chars:
-                break
-            picked.append(row)
-            used += size
-        conn.executemany(
-            "UPDATE stimuli SET status = 'taken', tick = ?, taken_at = ?, updated_at = ? WHERE id = ?",
-            [(tick, now, now, row["id"]) for row in picked],
-        )
-    return {"tick": tick if picked else None, "stimuli": [_row(r) for r in picked]}
+    try:
+        with hand.transaction(conn):
+            conn.execute(
+                "UPDATE stimuli SET status = 'pending', tick = NULL, taken_at = NULL, updated_at = ?"
+                " WHERE status = 'taken' AND taken_at < ?",
+                (now, now - TAKEN_TIMEOUT_SECS),
+            )
+            rows = conn.execute(
+                f"SELECT * FROM stimuli WHERE status = 'pending' ORDER BY surface IN ({','.join('?' * len(FIRST))}) DESC,"
+                " at, rowid", FIRST,
+            ).fetchall()
+            rows = [r for r in rows if (r["surface"], r["kind"]) not in left][:max_items]
+            picked, used = [], 0
+            for row in rows:
+                size = len(row["text"])
+                if picked and used + size > max_chars:
+                    break
+                picked.append(row)
+                used += size
+            conn.executemany(
+                "UPDATE stimuli SET status = 'taken', tick = ?, taken_at = ?, updated_at = ? WHERE id = ?",
+                [(tick, now, now, row["id"]) for row in picked],
+            )
+        return {"tick": tick if picked else None, "stimuli": [_row(r) for r in picked]}
+    finally:
+        conn.close()
 
 
 def _finish(tick: str, status: str) -> int:
-    if not isinstance(tick, str) or not tick:
+    if not isinstance(tick, str) or not tick.strip():
         raise hand.HandError("needs a tick id")
     now = hand.now()
     conn = db()
-    with hand.transaction(conn):
-        if status == "done":
-            cur = conn.execute(
-                "UPDATE stimuli SET status = 'done', updated_at = ? WHERE status = 'taken' AND tick = ?", (now, tick)
-            )
-        else:
-            cur = conn.execute(
-                "UPDATE stimuli SET status = 'pending', tick = NULL, taken_at = NULL, updated_at = ?"
-                " WHERE status = 'taken' AND tick = ?",
-                (now, tick),
-            )
-    return cur.rowcount
+    try:
+        with hand.transaction(conn):
+            if status == "done":
+                cur = conn.execute(
+                    "UPDATE stimuli SET status = 'done', updated_at = ? WHERE status = 'taken' AND tick = ?", (now, tick)
+                )
+            else:
+                cur = conn.execute(
+                    "UPDATE stimuli SET status = 'pending', tick = NULL, taken_at = NULL, updated_at = ?"
+                    " WHERE status = 'taken' AND tick = ?",
+                    (now, tick),
+                )
+        return cur.rowcount
+    finally:
+        conn.close()
 
 
 def settle(tick: str) -> int:
@@ -285,29 +372,42 @@ def pending(max_items: int = 200, leave: Iterable[tuple[str, str]] = ()) -> list
     """What is waiting, oldest first, without taking it. Those of a
     (surface, kind) in `leave` are not counted, so a long queue the heartbeat
     drains never crowds out the rest."""
+    max_items = _positive_int(max_items, "max_items")
     left = [(str(a), str(b)) for a, b in leave]
     clause = "".join(" AND NOT (surface = ? AND kind = ?)" for _ in left)
     conn = db()
-    rows = conn.execute(
-        f"SELECT * FROM stimuli WHERE status = 'pending'{clause} ORDER BY at, rowid LIMIT ?",
-        (*[v for pair in left for v in pair], max_items),
-    ).fetchall()
-    return [_row(r) for r in rows]
+    try:
+        rows = conn.execute(
+            f"SELECT * FROM stimuli WHERE status = 'pending'{clause} ORDER BY at, rowid LIMIT ?",
+            (*[v for pair in left for v in pair], max_items),
+        ).fetchall()
+        return [_row(r) for r in rows]
+    finally:
+        conn.close()
 
 
 def counts() -> dict[str, int]:
     conn = db()
-    got = dict(conn.execute("SELECT status, COUNT(*) FROM stimuli GROUP BY status").fetchall())
-    return {s: int(got.get(s, 0)) for s in STATUSES}
+    try:
+        got = dict(conn.execute("SELECT status, COUNT(*) FROM stimuli GROUP BY status").fetchall())
+        return {s: int(got.get(s, 0)) for s in STATUSES}
+    finally:
+        conn.close()
 
 
 def recent(max_items: int = 50, chars: int | None = None) -> Json:
     """The newest stimuli, any status. With `chars`, each text is cut to
     that length and the payload left out: small enough to be a playbook's
     input (bin/act cuts an input at 20 000 characters, mid-JSON)."""
+    max_items = _positive_int(max_items, "max_items")
+    if chars is not None:
+        chars = _positive_int(chars, "chars")
     conn = db()
-    rows = conn.execute("SELECT * FROM stimuli ORDER BY at DESC, rowid DESC LIMIT ?", (max_items,)).fetchall()
-    out = [{**_row(r), "status": r["status"]} for r in rows]
+    try:
+        rows = conn.execute("SELECT * FROM stimuli ORDER BY at DESC, rowid DESC LIMIT ?", (max_items,)).fetchall()
+        out = [{**_row(r), "status": r["status"]} for r in rows]
+    finally:
+        conn.close()
     if chars is not None:
         for item in out:
             item.pop("payload", None)
@@ -331,18 +431,22 @@ def follow_up(due_at: float, about: str, ref: str | None = None) -> Json:
     now = hand.now()
     if not isinstance(about, str) or not about.strip():
         raise hand.HandError("a follow-up needs `about`")
-    if not isinstance(due_at, (int, float)) or due_at <= now:
+    if isinstance(due_at, bool) or not isinstance(due_at, (int, float)) or not math.isfinite(float(due_at)) or float(due_at) <= now:
         raise hand.HandError("a follow-up is due in the future")
-    if due_at - now > MAX_FOLLOW_UP_SECS:
+    due = float(due_at)
+    if due - now > MAX_FOLLOW_UP_SECS:
         raise hand.HandError(f"a follow-up is due within {MAX_FOLLOW_UP_SECS // 86400} days")
     ref = ref.strip() if isinstance(ref, str) and ref.strip() else None
     conn = db()
-    with hand.transaction(conn):
-        cur = conn.execute(
-            "INSERT INTO follow_ups (due_at, about, ref, status, created_at) VALUES (?,?,?, 'pending', ?)",
-            (float(due_at), _clip(about), ref, now),
-        )
-    out: Json = {"id": cur.lastrowid, "due_at": float(due_at), "about": about.strip()}
+    try:
+        with hand.transaction(conn):
+            cur = conn.execute(
+                "INSERT INTO follow_ups (due_at, about, ref, status, created_at) VALUES (?,?,?, 'pending', ?)",
+                (due, _clip(about), ref, now),
+            )
+        out: Json = {"id": cur.lastrowid, "due_at": due, "about": about.strip()}
+    finally:
+        conn.close()
     if ref:
         out["ref"] = ref
     return out
@@ -352,20 +456,23 @@ def raise_due() -> int:
     """Every follow-up now due becomes a `self` stimulus, once."""
     now = hand.now()
     conn = db()
-    with hand.transaction(conn):
-        due = conn.execute(
-            "SELECT * FROM follow_ups WHERE status = 'pending' AND due_at <= ? ORDER BY due_at", (now,)
-        ).fetchall()
-        for row in due:
-            conn.execute(
-                "INSERT OR IGNORE INTO stimuli (id, surface, kind, ref, who, text, payload, at, status, updated_at)"
-                " VALUES (?, 'self', 'follow_up', ?, NULL, ?, ?, ?, 'pending', ?)",
-                (f"self:follow_up:{row['id']}", str(row["id"]),
-                 f"you said you would come back to this: {row['about']}",
-                 json.dumps({"ref": row["ref"], "set_at": row["created_at"]}), row["due_at"], now),
-            )
-            conn.execute("UPDATE follow_ups SET status = 'raised' WHERE id = ?", (row["id"],))
-    return len(due)
+    try:
+        with hand.transaction(conn):
+            due = conn.execute(
+                "SELECT * FROM follow_ups WHERE status = 'pending' AND due_at <= ? ORDER BY due_at", (now,)
+            ).fetchall()
+            for row in due:
+                conn.execute(
+                    "INSERT OR IGNORE INTO stimuli (id, surface, kind, ref, who, text, payload, at, status, updated_at)"
+                    " VALUES (?, 'self', 'follow_up', ?, NULL, ?, ?, ?, 'pending', ?)",
+                    (f"self:follow_up:{row['id']}", str(row["id"]),
+                     f"you said you would come back to this: {row['about']}",
+                     json.dumps({"ref": row["ref"], "set_at": row["created_at"]}, allow_nan=False), row["due_at"], now),
+                )
+                conn.execute("UPDATE follow_ups SET status = 'raised' WHERE id = ?", (row["id"],))
+        return len(due)
+    finally:
+        conn.close()
 
 
 def _waiting_on(conn, refs: Iterable[str]) -> list:
@@ -373,7 +480,7 @@ def _waiting_on(conn, refs: Iterable[str]) -> list:
     if not wanted:
         return []
     rows = conn.execute("SELECT id, about, ref FROM follow_ups WHERE status = 'pending' AND ref IS NOT NULL").fetchall()
-    return [r for r in rows if bare_ref(r["ref"]) in wanted]
+    return [r for r in rows if isinstance(r["ref"], str) and bare_ref(r["ref"]) in wanted]
 
 
 def _close(conn, rows: list, status: str) -> None:
@@ -384,35 +491,48 @@ def _close(conn, rows: list, status: str) -> None:
 def drop_follow_up(id: int | None = None, ref: str | None = None) -> list[int]:
     """Clears waiting follow-ups, by id or by ref, so they never come due.
     The ids dropped; none when nothing by that id or ref is still waiting."""
+    if id is not None and (isinstance(id, bool) or not isinstance(id, int) or id < 1):
+        raise hand.HandError("id must be a positive integer")
     if id is None and not (isinstance(ref, str) and ref.strip()):
         raise hand.HandError("dropping a follow-up needs its id or ref")
     conn = db()
-    with hand.transaction(conn):
-        if id is not None:
-            rows = conn.execute("SELECT id FROM follow_ups WHERE id = ? AND status = 'pending'", (id,)).fetchall()
-        else:
-            rows = _waiting_on(conn, [ref])
-        _close(conn, rows, "dropped")
-    return [r["id"] for r in rows]
+    try:
+        with hand.transaction(conn):
+            if id is not None:
+                rows = conn.execute("SELECT id FROM follow_ups WHERE id = ? AND status = 'pending'", (id,)).fetchall()
+            else:
+                rows = _waiting_on(conn, [ref])
+            _close(conn, rows, "dropped")
+        return [r["id"] for r in rows]
+    finally:
+        conn.close()
 
 
 def resolve(refs: Iterable[str], keep: Iterable[int] = ()) -> list[Json]:
     """The thing these refs name was just answered: every waiting follow-up
     about it is resolved and never comes due, except the ids in `keep`."""
-    spare = set(keep)
+    spare = {k for k in keep if isinstance(k, int) and not isinstance(k, bool)}
     conn = db()
-    with hand.transaction(conn):
-        rows = [r for r in _waiting_on(conn, refs) if r["id"] not in spare]
-        _close(conn, rows, "resolved")
-    return [{"id": r["id"], "about": r["about"], "ref": r["ref"]} for r in rows]
+    try:
+        with hand.transaction(conn):
+            rows = [r for r in _waiting_on(conn, refs) if r["id"] not in spare]
+            _close(conn, rows, "resolved")
+        return [{"id": r["id"], "about": r["about"], "ref": r["ref"]} for r in rows]
+    finally:
+        conn.close()
 
 
 def follow_ups(status: str = "pending") -> Json:
+    if status not in FOLLOW_UP_STATUSES:
+        raise hand.HandError(f"status is one of {', '.join(FOLLOW_UP_STATUSES)}")
     conn = db()
-    rows = conn.execute(
-        "SELECT id, due_at, about, ref, status FROM follow_ups WHERE status = ? ORDER BY due_at", (status,)
-    ).fetchall()
-    return {"follow_ups": [dict(r) for r in rows]}
+    try:
+        rows = conn.execute(
+            "SELECT id, due_at, about, ref, status FROM follow_ups WHERE status = ? ORDER BY due_at", (status,)
+        ).fetchall()
+        return {"follow_ups": [dict(r) for r in rows]}
+    finally:
+        conn.close()
 
 
 # --- notes ------------------------------------------------------------------------------
@@ -423,23 +543,35 @@ def note(text: str, who: str | None = None, tick: str | None = None) -> Json:
     day's notes into MEMORY.md; recall keeps them after that."""
     if not isinstance(text, str) or not text.strip():
         raise hand.HandError("a note needs text")
+    if who is not None and not isinstance(who, str):
+        raise hand.HandError("who must be a string")
+    if tick is not None and not isinstance(tick, str):
+        raise hand.HandError("tick must be a string")
     conn = db()
-    with hand.transaction(conn):
-        cur = conn.execute(
-            "INSERT INTO mind_notes (note, who, tick, at) VALUES (?,?,?,?)", (_clip(text), who, tick, hand.now())
-        )
-    return {"id": cur.lastrowid}
+    try:
+        with hand.transaction(conn):
+            cur = conn.execute(
+                "INSERT INTO mind_notes (note, who, tick, at) VALUES (?,?,?,?)", (_clip(text), who, tick, hand.now())
+            )
+        return {"id": cur.lastrowid}
+    finally:
+        conn.close()
 
 
 def notes(since: float = 0.0, who: str | None = None, max_items: int = 200) -> Json:
+    since = _finite_number(since, "since")
+    max_items = _positive_int(max_items, "max_items")
     conn = db()
-    if who:
-        rows = conn.execute(
-            "SELECT id, note, who, at FROM mind_notes WHERE at >= ? AND who = ? COLLATE NOCASE ORDER BY at LIMIT ?",
-            (since, who, max_items),
-        ).fetchall()
-    else:
-        rows = conn.execute(
-            "SELECT id, note, who, at FROM mind_notes WHERE at >= ? ORDER BY at LIMIT ?", (since, max_items)
-        ).fetchall()
-    return {"notes": [dict(r) for r in rows]}
+    try:
+        if who:
+            rows = conn.execute(
+                "SELECT id, note, who, at FROM mind_notes WHERE at >= ? AND who = ? COLLATE NOCASE ORDER BY at LIMIT ?",
+                (since, who, max_items),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT id, note, who, at FROM mind_notes WHERE at >= ? ORDER BY at LIMIT ?", (since, max_items)
+            ).fetchall()
+        return {"notes": [dict(r) for r in rows]}
+    finally:
+        conn.close()

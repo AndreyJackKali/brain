@@ -21,14 +21,21 @@ so DRY_RUN does not apply.
 from __future__ import annotations
 
 import argparse
+import math
+import re
 from typing import Any, Mapping
 
 from . import hand, stimuli
 
+_ASCII_INT = re.compile(r"[0-9]+")
+
 
 def _bounded(low: int, high: int, what: str):
     def parse(value: str) -> int:
-        number = int(value)
+        text = value.strip() if isinstance(value, str) else ""
+        if not _ASCII_INT.fullmatch(text) or len(text) > 9:
+            raise argparse.ArgumentTypeError(f"{what} is {low}..{high}")
+        number = int(text)
         if not low <= number <= high:
             raise argparse.ArgumentTypeError(f"{what} is {low}..{high}")
         return number
@@ -47,9 +54,17 @@ def _add(_: argparse.Namespace, body: Any) -> Mapping[str, Any]:
     payload = b.get("payload")
     if payload is not None and not isinstance(payload, Mapping):
         raise hand.HandError("payload is an object")
-    added = stimuli.add(str(b.get("surface", "")), str(b.get("kind", "")), str(b.get("ref", "")),
+    surface = b.get("surface")
+    kind = b.get("kind")
+    ref = b.get("ref")
+    if not isinstance(surface, str) or not isinstance(kind, str) or not isinstance(ref, str):
+        raise hand.HandError("add needs string surface, kind, and ref")
+    who = b.get("who")
+    if who is not None and not isinstance(who, str):
+        raise hand.HandError("who must be a string")
+    added = stimuli.add(surface, kind, ref,
                         b.get("text") if isinstance(b.get("text"), str) else "",
-                        who=b.get("who") if isinstance(b.get("who"), str) else None, payload=payload)
+                        who=who, payload=payload)
     return {"added": added}
 
 
@@ -57,17 +72,23 @@ def _follow_up(_: argparse.Namespace, body: Any) -> Mapping[str, Any]:
     b = _body(body)
     if "due_at" in b:
         due = b["due_at"]
-    elif isinstance(b.get("in_hours"), (int, float)):
-        due = hand.now() + float(b["in_hours"]) * 3600
     else:
-        raise hand.HandError("a follow-up needs in_hours or due_at")
-    ref = b.get("ref") if isinstance(b.get("ref"), str) else None
-    return stimuli.follow_up(due, str(b.get("about", "")), ref=ref)
+        in_hours = b.get("in_hours")
+        if isinstance(in_hours, bool) or not isinstance(in_hours, (int, float)) or not math.isfinite(float(in_hours)):
+            raise hand.HandError("a follow-up needs finite in_hours or due_at")
+        due = hand.now() + float(in_hours) * 3600
+    about = b.get("about")
+    if not isinstance(about, str):
+        raise hand.HandError("a follow-up needs `about`")
+    ref = b.get("ref")
+    if ref is not None and not isinstance(ref, str):
+        raise hand.HandError("ref must be a string")
+    return stimuli.follow_up(due, about, ref=ref)
 
 
 def _close(_: argparse.Namespace, body: Any) -> Mapping[str, Any]:
     b = _body(body)
-    if not isinstance(b.get("surface"), str) or not isinstance(b.get("ref"), str) or not b["ref"]:
+    if not isinstance(b.get("surface"), str) or not isinstance(b.get("ref"), str) or not b["ref"].strip():
         raise hand.HandError("close needs a surface and a ref")
     return {"closed": stimuli.close(b["surface"], b["ref"])}
 
