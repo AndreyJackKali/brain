@@ -554,5 +554,51 @@ class DripsplanTest(unittest.TestCase):
                 self.assertIn("usage:", got.stderr)
 
 
+    def test_a_number_too_long_for_python_is_a_config_error(self):
+        huge = "9" * 5000
+        for raw in (
+            f"entries: [a/b]\nweights: [{huge}]\n",
+            f"entries: [a/b]\nweights:\n  - -{huge}\n",
+            f'{{"entries": ["a/b"], "weights": [{huge}]}}',
+        ):
+            with self.assertRaisesRegex(config.ConfigError, "number too long"):
+                config.read_text(raw)
+
+    def test_weights_whose_sum_is_too_long_to_print_are_a_config_error(self):
+        nines = "9" * 4300
+        doc = config.read_text(f"entries: [a/b, c/d]\nweights: [{nines}, {nines}]\n")
+        with self.assertRaisesRegex(config.ConfigError, r"weights\[1\]: must be 100 or fewer"):
+            config.validate(doc)
+
+    def test_only_yaml_line_breaks_end_a_line(self):
+        base = "entries: [a/b]\nweights: [100]\n"
+        for sep in ("\u2028", "\u2029", "\x85", "\x0b", "\x0c", "\x1c"):
+            for quote in ("", "'"):
+                with self.subTest(sep=sep, quote=quote):
+                    note = f"one{sep}recipient: eve"
+                    doc = config.validate(config.read_text(f"{base}note: {quote}{note}{quote}\n"))
+                    self.assertEqual(doc["note"], note)
+                    self.assertEqual(doc["recipient"], "")
+        for newline in ("\n", "\r\n", "\r"):
+            with self.subTest(newline=newline):
+                doc = config.validate(config.read_text(base.replace("\n", newline)))
+                self.assertEqual(doc["weights"], [100])
+
+    def test_a_tab_indented_key_or_mixed_tab_is_refused_and_nbsp_is_not_indent(self):
+        with self.assertRaisesRegex(config.ConfigError, "line 2: indent with spaces"):
+            config.read_text("entries: [a/b]\n\tweights: [100]\n")
+        for mixed in (
+            "entries: [a/b]\nweights:\n \t- 100\n",
+            "entries: [a/b]\n  \tweights: [100]\n",
+        ):
+            with self.subTest(mixed=mixed):
+                with self.assertRaisesRegex(config.ConfigError, "indent with spaces"):
+                    config.read_text(mixed)
+        with self.assertRaisesRegex(config.ConfigError, "list item at top level"):
+            config.read_text("entries:\n\u00a0- a/b\nweights: [100]\n")
+        doc = config.read_text("entries: [a/b]\n\t\n\t# why\nweights: [100]\n")
+        self.assertEqual(config.validate(doc)["weights"], [100])
+
+
 if __name__ == "__main__":
     unittest.main()

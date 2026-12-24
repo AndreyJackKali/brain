@@ -188,7 +188,7 @@ def _read_yaml(text):
         leading = line[:len(line) - len(line.lstrip())]
         if "\t" in leading:  # else a nested key or list item would misread indentation
             raise ConfigError([f"line {lineno}: indent with spaces, not a tab"])
-        indent = len(leading)
+        indent = len(line) - len(line.lstrip(" "))
         body = line.strip()
         if body.startswith("- "):
             if current is None:
