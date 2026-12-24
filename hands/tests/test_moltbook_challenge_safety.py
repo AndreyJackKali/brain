@@ -142,6 +142,7 @@ class NoiseSymbolTest(Cases):
             "a claw+ exerts twenty newtons and the crab seven, what is the force",  # was 27.00
             "a claw× exerts twenty newtons and the crab seven, what is the force",  # was 140.00
             "a claw+ 20 newtons and the crab 7, what is the force",
+            "a claw^+20 newtons and the crab 7, what is the force",
             "a claw+ twenty newtons and the crab seven, what is the force",
         )
 
@@ -170,6 +171,7 @@ class DescribedByComparisonTest(Cases):
         self.refuses(  # each was 15.00, and the answer 25.00
             "a crab has twenty shells and a lobster has five more than the crab, how many does the lobster have",
             "a crab swims at twenty meters and a lobster swims five meters faster than the crab, how fast is the lobster",
+            "a crab swims at twenty meters per second and a lobster swims five meters per second faster than the crab, how fast is the lobster",
             "a crab has twenty shells and a lobster has five more shells than the crab, how many does the lobster have",
         )
 

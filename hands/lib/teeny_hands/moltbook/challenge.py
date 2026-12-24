@@ -173,8 +173,8 @@ COUNT_WORDS = {collapse(w) for w in "each per every apiece".split()}
 #: Only a standalone one becomes a STAR token (see _times).
 _SYMBOLS = {"+": "+", "×": "*", "÷": "/"}
 STAR = "*"
-#: A symbol that stands alone or directly joins/precedes digits, not noise glued to a word.
-_STANDALONE_SYMBOL = re.compile(r"(?<!\S)[+×÷](?!\S)|(?<=\d)[+×÷](?=\d)|(?<![A-Za-z0-9])[+×÷](?=\d)")
+#: A symbol that stands alone, joins digits ("5+3"), or sits after whitespace before digits (" +5").
+_STANDALONE_SYMBOL = re.compile(r"(?<!\S)[+×÷](?!\S)|(?<=\d)[+×÷](?=\d)|(?<!\S)[+×÷](?=\d)")
 #: A star that is not glued to letters: spaces on both sides, or two digits.
 _STANDALONE_STAR = re.compile(r"(?:(?<=\s)|(?<=^))\*(?=\s|$)|(?<=\d)\*(?=\d)")
 #: Tokens that multiply when they stand between two quantities.
@@ -564,21 +564,30 @@ def _times(words: list[str], spans: list[tuple[int, int, Decimal]]) -> bool | No
 
 def _symbol_ops(challenge: str) -> set[str]:
     """The operations a "+", "×" or "÷" names by itself: one that stands
-    alone, between digits ("5+3"), or directly before digits ("+5"). Glued to
-    a word ("fIgHt+ 20") it is noise."""
-    return {_SYMBOLS[symbol] for symbol in _STANDALONE_SYMBOL.findall(challenge)}
+    alone, between digits ("5+3"), or right after whitespace before digits
+    (" +5"). Removable noise punctuation is stripped first so "claw^+20"
+    still reads as glued to "claw"."""
+    cleaned = "".join(
+        ch for ch in challenge
+        if ch in _SYMBOLS or (ch.isascii() and (ch.isalnum() or ch.isspace()))
+    )
+    return {_SYMBOLS[symbol] for symbol in _STANDALONE_SYMBOL.findall(cleaned)}
 
 
 def _describes_by_comparison(words: list[str], spans: list[tuple[int, int, Decimal]]) -> bool:
-    """"five more than the crab", "five meters faster than the crab": the
-    number is how much larger one side is, so the question may want the sum
-    as well as the difference. Not "how much faster is A than B"."""
+    """"five more than the crab", "five meters per second faster than the
+    crab": the number is how much larger one side is, so the question may want
+    the sum as well as the difference. Not "how much faster is A than B"."""
+    starts = {start for start, _, _ in spans}
+    per = collapse("per")
     for _, end, _ in spans:
-        at = end
-        if at < len(words) and words[at] not in _GLUE and not _known(words[at]):
-            at += 1  # a unit word between: "five meters faster"
-        if at < len(words) and words[at] in _LARGER and COMPARISON & set(words[at + 1 : at + 4]):
-            return True
+        for at in range(end, min(len(words), end + 5)):
+            if at in starts:
+                break
+            if words[at] in _LARGER and COMPARISON & set(words[at + 1 : at + 4]):
+                return True
+            if words[at] in _GLUE or (_known(words[at]) and words[at] != per):
+                break
     return False
 
 
