@@ -70,6 +70,10 @@ class RunwaySafetyTest(unittest.TestCase):
             '{"at": NaN, "days": 500, "tier": null}',
             '{"at": Infinity, "days": 500, "tier": null}',
             '{"at": "corrupt", "days": 500, "tier": null}',
+            json.dumps({"at": str(T0), "days": 500, "tier": None}),
+            json.dumps({"at": T0}),
+            json.dumps({"at": T0, "tier": None}),
+            json.dumps({"at": T0, "days": "500", "tier": None}),
             json.dumps({"at": T0 + 10 * DAY, "days": 500, "tier": None}),
             json.dumps({"at": T0, "days": "bad", "tier": "low"}),
             json.dumps({"at": T0, "days": True, "tier": None}),
@@ -81,6 +85,13 @@ class RunwaySafetyTest(unittest.TestCase):
                 self.assertEqual(lim["tier"], "low")
                 self.assertFalse(lim["media"])
                 self.assertIsNotNone(runway.header_line())
+
+    def test_explicit_null_days_for_zero_burn_week_stays_uncut(self):
+        self.write_state({"at": T0, "days": None, "tier": None})
+        lim = runway.limits()
+        self.assertIsNone(lim["tier"])
+        self.assertTrue(lim["media"])
+        self.assertIsNone(lim["evolve_candidates"])
 
     def test_unknown_or_tampered_tier_never_fails_open(self):
         # Unknown tier name in runway.json must fail closed, never return UNCUT.

@@ -45,11 +45,11 @@ DAY = 86400.0
 
 
 def _finite_number(value: Any) -> float | None:
-    if isinstance(value, bool) or value is None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     try:
         num = float(value)
-    except (TypeError, ValueError, OverflowError):
+    except OverflowError:
         return None
     return num if math.isfinite(num) else None
 
@@ -217,11 +217,14 @@ def limits() -> Json:
     fresh = at_ts is not None and (now - STALE_DAYS * DAY) <= at_ts <= (now + DAY)
     days: float | None = None
     if fresh and state is not None:
-        raw_days = state.get("days")
-        if raw_days is not None:
-            days = _finite_number(raw_days)
-            if days is None:
-                fresh = False
+        if "days" not in state:
+            fresh = False
+        else:
+            raw_days = state["days"]
+            if raw_days is not None:
+                days = _finite_number(raw_days)
+                if days is None:
+                    fresh = False
     if fresh and state is not None:
         raw_tier = state.get("tier")
         stored = next((t for t in table if t["name"] == raw_tier), None) if isinstance(raw_tier, str) else None
