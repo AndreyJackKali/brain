@@ -85,7 +85,7 @@ BOUNTY_OVER = ("cancelled", "canceled", "closed", "expired", "completed")
 #: An application key that may carry the applicant's own price.
 _PRICE_KEY = re.compile(r"propos|offer|counter|price|rate|pay|amount|ask", re.I)
 #: An amount written as text ("400", "$400.00", "1,200 USD"), and the keys whose text is an id, never one.
-_MONEY_TEXT = re.compile(r"\s*(?:US)?\$?\s*(\d[\d,]*(?:\.\d+)?)\s*(?:USD)?\s*", re.I)
+_MONEY_TEXT = re.compile(r"\s*(?P<prefix>US\$|\$|US)?\s*(?P<num>\d[\d,]*(?:\.\d+)?)\s*(?P<suffix>USD)?\s*", re.I)
 _ID_KEY = re.compile(r"(?:Id|ID|_id)$")
 
 # What a brief never asks for, whatever the guard thinks (RentAHuman's rules,
@@ -463,13 +463,17 @@ def accept(body: Any) -> Json:
     return _accept(conn, job["id"], application.strip())
 
 
-def _named_amount(value: Any, key: str) -> float | None:
-    """The amount a price key's VALUE names, as a number or as text."""
+def _named_amount(value: Any, key: str) -> tuple[float, bool] | None:
+    """The amount a price key's VALUE names and whether it explicitly carries a dollar unit."""
     if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return value
+        return (float(value), False)
     if isinstance(value, str) and not _ID_KEY.search(key):
         found = _MONEY_TEXT.fullmatch(value)
-        return float(found[1].replace(",", "")) if found else None
+        if not found:
+            return None
+        num_text = found.group("num")
+        explicit_dollars = bool(found.group("prefix") or found.group("suffix") or "." in num_text)
+        return (float(num_text.replace(",", "")), explicit_dollars)
     return None
 
 
@@ -495,9 +499,12 @@ def _own_price(application: Any, pay_cents: int, any_amount: bool = False) -> li
                 walk(inner, path)
         elif _PRICE_KEY.search(key := path.rsplit(".", 1)[-1]):
             named = _named_amount(value, key)
-            # Compared whole, never rounded: $18.99 is not the $18 posted.
-            if named is not None and (any_amount or named not in (pay_cents, pay_cents / 100)):
-                found.append(path)
+            if named is not None:
+                amount, explicit_dollars = named
+                # Explicit dollar strings (e.g. "$1,800.00") only match dollars, never cents.
+                allowed = (pay_cents / 100,) if explicit_dollars else (pay_cents, pay_cents / 100)
+                if any_amount or amount not in allowed:
+                    found.append(path)
 
     walk(application, "")
     return found
@@ -512,10 +519,16 @@ def _application_bounty(details: Any) -> str | None:
     return str(found) if found else None
 
 
-def _live_hires(job: Mapping[str, Any]) -> list[Mapping[str, Any]]:
-    """The hires RentAHuman has on this job's bounty that are not over."""
-    return [h for h in _rows(api.tool("list_hires", {"bountyId": job["bounty_id"], "limit": 5}))
-            if h.get("status") not in HIRE_ENDED]
+def _live_hires(job: Mapping[str, Any], *, strict: bool = False) -> list[Mapping[str, Any]]:
+    """The hires RentAHuman has on this job's bounty that are not over.
+    With STRICT, a missing or non-list payload refuses instead of looking empty."""
+    reply = api.tool("list_hires", {"bountyId": job["bounty_id"], "limit": 5})
+    if strict:
+        data = reply.get("data") if isinstance(reply, Mapping) else None
+        if not isinstance(data, list) or any(not isinstance(r, Mapping) for r in data):
+            raise hand.Refused(f"rent job #{job['id']}: could not verify whether an earlier accept hired someone;"
+                               " wait for the next poll")
+    return [h for h in _rows(reply) if h.get("status") not in HIRE_ENDED]
 
 
 def _accept(conn, job_id: int, application: str, auto: bool = False) -> Json:
@@ -543,7 +556,7 @@ def _accept(conn, job_id: int, application: str, auto: bool = False) -> Json:
             raise hand.Refused(f"renting is off ({settings.off_switch(rules)}=0); nobody is hired")
         earlier = conn.execute("SELECT 1 FROM rent_events WHERE job_id = ? AND kind = 'accept' AND ref != ?",
                                (job["id"], application)).fetchone()
-        if earlier and _live_hires(job):
+        if earlier and _live_hires(job, strict=True):
             raise hand.Refused(f"rent job #{job['id']}: an earlier accept went through, so someone is hired already;"
                                " the next poll records them")
         with hand.transaction(conn):

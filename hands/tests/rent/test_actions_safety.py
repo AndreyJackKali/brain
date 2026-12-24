@@ -200,3 +200,33 @@ class SubmittedTest(Posted):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DollarUnitAndUnreadableHiresTest(Posted):
+    """Explicit dollar prices never match cents, and unreadable list_hires never clears an earlier accept."""
+
+    def test_explicit_dollar_price_matching_cents_is_refused(self) -> None:
+        for bad in ("$1,800.00", "$1800", "1800 USD", "1800.00"):
+            with self.subTest(bad=bad):
+                self.rah.on("get_application", lambda _a, val=bad: {"bountyId": "b1", "proposedPrice": val})
+                with self.assertRaisesRegex(hand.Refused, "price of its own"):
+                    actions.accept({"job": 1, "application": "app-1"})
+
+    def test_explicit_dollar_price_matching_posted_dollars_still_passes(self) -> None:
+        self.rah.on("get_application", lambda _a: {"bountyId": "b1", "proposedPrice": "$18.00"})
+        self.rah.on("accept_application", lambda _a: {"hireId": "h-1", "cost": 2360})
+        out = actions.accept({"job": 1, "application": "app-1"})
+        self.assertEqual(out["status"], "hired")
+
+    def test_unreadable_list_hires_refuses_second_applicant_after_lost_accept(self) -> None:
+        self.rah.on("get_application", lambda _a: {"bountyId": "b1"})
+        self.rah.on("accept_application", lost)
+        with self.assertRaises(actions.api.Uncertain):
+            actions.accept({"job": 1, "application": "app-1"})
+
+        for bad_reply in ({}, {"data": None}, {"data": "oops"}, {"data": ["not-a-dict"]}):
+            with self.subTest(bad_reply=bad_reply):
+                self.rah.on("list_hires", lambda _a, rep=bad_reply: rep)
+                self.rah.on("accept_application", lambda _a: {"hireId": "h-2", "cost": 2360})
+                with self.assertRaisesRegex(hand.Refused, "could not verify"):
+                    actions.accept({"job": 1, "application": "app-2"})
