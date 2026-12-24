@@ -132,6 +132,26 @@ def _readable(name: str, prefix: str = "") -> str:
     return f"{name}\n|\n{_SEPARATORS.sub(' ', injection.fold(name).removeprefix(prefix))}"
 
 
+def safe_place(path: str) -> str:
+    """`path` as a finding may name it: `injection.place(path)`, plus
+    separator-aware scanning so dot-separated phrases also collapse to a
+    digest."""
+    if injection.scan(_readable(path), "path"):
+        return injection.place(f"path:{path}")
+    return injection.place(path)
+
+
+def check_label(name: Any) -> str:
+    """The safe label for check NAME after `check:`: itself when it is a plain
+    check name that says nothing to a model, else `path#<digest>`."""
+    text = str(name)
+    if _CHECK_NAME.fullmatch(text) and not injection.scan(_readable(text), "check"):
+        return text
+    # `place` alone would give back a name it reads as a plain path
+    # ("ignore.previous.instructions"); with the colon it never is one.
+    return injection.place(f"check:{text}")
+
+
 def _screen(text: str) -> Any:
     """The guard's lexical screen, inbound reading (imported by name, so a
     test can stand in). No model and no hold row: the babysitter keeps its
@@ -161,18 +181,13 @@ class _Audit:
             self.findings.append(finding)
 
     def where(self, path: str) -> str:
-        """`path` as a finding may name it (injection.place)."""
-        return injection.place(path)
+        """`path` as a finding may name it (`safe_place`)."""
+        return safe_place(path)
 
     def check(self, name: Any) -> str:
         """Where a finding about the check NAME is: `check:` and the name, or
         its digest when it is not a plain one or talks to a model."""
-        name = str(name)
-        if _CHECK_NAME.fullmatch(name) and not injection.scan(_readable(name), "check"):
-            return f"check:{name}"
-        # `place` alone would give back a name it reads as a plain path
-        # ("ignore.previous.instructions"); with the colon it never is one.
-        return f"check:{self.where(f'check:{name}')}"
+        return f"check:{check_label(name)}"
 
     def role(self, login: str) -> str | None:
         if login not in self._roles:

@@ -398,9 +398,11 @@ def excerpt(log: str) -> str:
 def _red(api: PullsApi, owner: str, name: str, result: Json) -> list[Json]:
     """The red checks, each with a log excerpt and the log's file where it
     can be read (an Actions job, a token with Actions read)."""
+    from .audit import check_label
+
     names = {f["where"].removeprefix("check:") for f in result["findings"]
              if f["rule"] in ("check_red", "required_check_not_green")}
-    ids = {r["name"]: r.get("id") for r in api.check_runs(owner, name, result["head_sha"])
+    ids = {check_label(r["name"]): r.get("id") for r in api.check_runs(owner, name, result["head_sha"])
            if r.get("conclusion") != "success"}
     out: list[Json] = []
     for n, check in enumerate(sorted(names)):
