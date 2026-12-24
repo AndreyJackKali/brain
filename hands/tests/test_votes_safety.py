@@ -163,18 +163,76 @@ class VotesSafetyTest(unittest.TestCase):
         self.assertEqual(len(results), 1)
         self.assertEqual(refusals, ["open"])
 
-    def test_settle_never_overwrites_honoured_vote_and_corrupt_json_never_crashes(self) -> None:
+    def test_settle_race_never_overwrites_honoured_and_mixed_invalid_options_rejected(self) -> None:
         self._opened()
         self._rows([("r1", "id-ann", "ann", "2", T0 + 100)])
         os.environ["TEENY_NOW"] = str(T0 + 8 * 86400)
+
+        # Two connections race: t1 pauses inside votes.count() while t2 settles and honours the winner.
+        # Without transactional settle() + WHERE status = 'open', t2 commits 'honoured' during t1's count()
+        # and t1's subsequent UPDATE overwrites status back to 'closed'.
+        in_count = threading.Event()
+        release = threading.Event()
+        errors: list[BaseException] = []
+        real_count = votes.count
+        first = {"done": False}
+
+        def slow_count(conn, vote):
+            res = real_count(conn, vote)
+            if not first["done"]:
+                first["done"] = True
+                in_count.set()
+                release.wait(timeout=5)
+            return res
+
+        def run_t1() -> None:
+            conn = votes.db()
+            try:
+                votes.settle(conn)
+            except BaseException as exc:  # pragma: no cover
+                errors.append(exc)
+            finally:
+                conn.close()
+
+        def run_t2() -> None:
+            conn = votes.db()
+            try:
+                votes.settle(conn)
+                votes.honour(conn, self.ids[1])
+            except BaseException as exc:  # pragma: no cover
+                errors.append(exc)
+            finally:
+                conn.close()
+
+        with mock.patch.object(votes, "count", side_effect=slow_count):
+            t1 = threading.Thread(target=run_t1)
+            t2 = threading.Thread(target=run_t2)
+            t1.start()
+            self.assertTrue(in_count.wait(timeout=5))
+            t2.start()
+            threading.Timer(0.15, release.set).start()
+            t1.join(timeout=10)
+            t2.join(timeout=10)
+
+        self.assertFalse(t1.is_alive())
+        self.assertFalse(t2.is_alive())
+        self.assertEqual(errors, [])
+
         conn = votes.db()
         try:
-            votes.settle(conn)
-            votes.honour(conn, self.ids[1])
-            votes.settle(conn)
             row = conn.execute("SELECT status FROM votes ORDER BY id DESC LIMIT 1").fetchone()
             self.assertEqual(row["status"], "honoured")
-            conn.execute("UPDATE votes SET options = '{bad-json', tally = '{bad-json'")
+            # Partially corrupt options list must be rejected wholly so ballot numbers never shift.
+            conn.execute("UPDATE votes SET options = ?, status = 'open'", ('[1, "bad", 3]',))
+        finally:
+            conn.close()
+        out_mixed = votes.current()
+        self.assertEqual(out_mixed["vote"]["options"], [])
+        self.assertIsNone(out_mixed["vote"]["result"]["winner"])
+
+        conn = votes.db()
+        try:
+            conn.execute("UPDATE votes SET options = '{bad-json', tally = '{bad-json', status = 'closed'")
         finally:
             conn.close()
         out = votes.current()

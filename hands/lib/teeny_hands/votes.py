@@ -79,7 +79,9 @@ def _parse_options(raw: Any) -> list[int]:
         return []
     if not isinstance(parsed, list):
         return []
-    return [o for o in parsed if isinstance(o, int) and not isinstance(o, bool) and 1 <= o <= _SQLITE_INT_MAX]
+    if not all(isinstance(o, int) and not isinstance(o, bool) and 1 <= o <= _SQLITE_INT_MAX for o in parsed):
+        return []
+    return list(parsed)
 
 
 def _parse_tally(raw: Any) -> Json:
