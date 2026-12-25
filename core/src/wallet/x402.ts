@@ -173,7 +173,7 @@ function privateAddress(address: string): boolean {
       if (groups[5] === 0xffff) return privateAddress(`${groups[6]! >> 8}.${groups[6]! & 0xff}.${groups[7]! >> 8}.${groups[7]! & 0xff}`);
     }
     const first = groups[0]!;
-    return (first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80;
+    return (first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80 || (first & 0xffc0) === 0xfec0 || (first & 0xff00) === 0xff00;
   }
   return true;
 }
