@@ -110,7 +110,9 @@ def audience(conn: sqlite3.Connection) -> list[Json]:
             cutoff = (day - timedelta(days=back)).strftime("%Y-%m-%d")
             before_val = next((v for d_str, _, v in valid if d_str <= cutoff), None)
             if before_val is not None:
-                item[label] = _num(latest_val - before_val)
+                change = _finite(latest_val - before_val)
+                if change is not None:
+                    item[label] = _num(change)
         out.append(item)
     return out
 

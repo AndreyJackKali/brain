@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-LIB = HERE.parent / "lib"
+LIB = HERE.parents[1] / "lib"
 if str(LIB) not in sys.path:
     sys.path.insert(0, str(LIB))
 
@@ -89,6 +89,26 @@ class StatsBoardSafetyTest(unittest.TestCase):
                 with self.assertRaises(hand.HandError):
                     board.board(days=bad_days)  # type: ignore[arg-type]
 
+
+    def test_audience_omits_overflowing_infinite_deltas(self) -> None:
+        import json as _json
+        import sqlite3 as _sqlite3
+
+        conn = _sqlite3.connect(":memory:")
+        conn.row_factory = _sqlite3.Row
+        try:
+            conn.execute("CREATE TABLE stats (date TEXT, source TEXT, metric TEXT, value REAL, at REAL)")
+            src, met = board.AUDIENCE[0]
+            conn.executemany(
+                "INSERT INTO stats VALUES (?, ?, ?, ?, 0)",
+                [("2026-09-13", src, met, -1e308), ("2026-09-14", src, met, 1e308)],
+            )
+            got = board.audience(conn)
+        finally:
+            conn.close()
+        self.assertEqual(len(got), 1)
+        self.assertNotIn("d1", got[0])
+        _json.dumps(got, allow_nan=False)
 
 if __name__ == "__main__":
     unittest.main()
