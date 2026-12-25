@@ -51,7 +51,7 @@ class XCacheSafetyTest(unittest.TestCase):
             got = store.search_posts("query\ud800", SearchOptions())
             self.assertEqual(len(got), 3)
             cached_post = store.get_post("10")
-            self.assertIsNotNone(cached_post)
+            self.assertEqual(cached_post, {"id": "10", "text": "body\ud800"})
             users = store.users_by_ids(["u1", "u2"])
             self.assertEqual(users, [{"id": "u1", "username": "alice"}])
         finally:

@@ -172,7 +172,7 @@ class CachedReads:
         stored_at = hand.now()
         try:
             ttl = self._ttl.of(kind)
-            encoded = _utf8(json.dumps(value, ensure_ascii=False))
+            encoded = json.dumps(value, ensure_ascii=True)
             conn = self._store()
             conn.execute(
                 "INSERT OR REPLACE INTO x_cache (key, kind, value, stored_at, expires_at) VALUES (?, ?, ?, ?, ?)",
