@@ -48,14 +48,23 @@ def _has_surrogate(text):
 
 def _contains_surrogate(root):
     stack = [root]
+    seen = set()
     while stack:
         cur = stack.pop()
         if isinstance(cur, str):
             if _has_surrogate(cur):
                 return True
         elif isinstance(cur, list):
+            obj_id = id(cur)
+            if obj_id in seen:
+                continue
+            seen.add(obj_id)
             stack.extend(cur)
         elif isinstance(cur, dict):
+            obj_id = id(cur)
+            if obj_id in seen:
+                continue
+            seen.add(obj_id)
             for k, v in cur.items():
                 if isinstance(k, str) and _has_surrogate(k):
                     return True
@@ -108,7 +117,7 @@ def _split_flow_items(inner):
                     i += 1
                 else:
                     quote = None
-        elif ch in "\"'" and (not buf or "".join(buf).strip() == ""):
+        elif ch in "\"'" and (not buf or "".join(buf).strip() == "" or (depth > 0 and "".join(buf).rstrip().endswith(("[", ",")))):
             quote = ch
             buf.append(ch)
         elif ch == "[":

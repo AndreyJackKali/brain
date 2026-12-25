@@ -67,5 +67,14 @@ class DripsplanConfigSafetyTest(unittest.TestCase):
                 config.validate({"entries": ["a/b"], "weights": [100], "recipient": "bad\ud800"})
 
 
+    def test_nested_flow_list_quoted_brackets_and_cyclic_direct_validate(self) -> None:
+        parsed = config.read_text('entries: [["]"]]\nweights: [100]\n')
+        self.assertEqual(parsed["entries"], [["]"]])
+
+        cyclic = {"entries": ["a/b"], "weights": [100]}
+        cyclic["note"] = cyclic
+        with self.assertRaises(config.ConfigError):
+            config.validate(cyclic)
+
 if __name__ == "__main__":
     unittest.main()
