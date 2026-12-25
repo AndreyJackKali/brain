@@ -49,22 +49,39 @@ class PeopleCli760SafetyTest(unittest.TestCase):
                 code, got = self.run_cli([verb, "x", bad_who])
                 self.assertEqual(code, 1, (verb, repr(bad_who)))
                 self.assertFalse(got["ok"])
+                self.assertEqual(got["error"], "who is the handle or address they wrote from")
 
         code, got = self.run_cli(["get", "x", "@ANN"])
         self.assertEqual((code, got["person"]["who"]), (0, "ann"))
 
     def test_promise_guards_huge_int_float_overflow_and_control_surrogate_fields(self) -> None:
         huge = str(10**400)
-        for raw in (
-            '{"surface": "x", "who": "ann", "what": "ship", "due_in_hours": ' + huge + "}",
-            '{"surface": "x", "who": "ann", "what": "ship", "due_at": ' + huge + "}",
-            '{"surface": "x", "who": "ann\\nother", "what": "ship", "due_in_hours": 24}',
-            '{"surface": "x", "who": "ann", "what": "ship\\ud800it", "due_in_hours": 24}',
-            '{"surface": "x", "who": "ann", "what": "ship\\u001b[31mit", "due_in_hours": 24}',
+        for raw, expected_error in (
+            (
+                '{"surface": "x", "who": "ann", "what": "ship", "due_in_hours": ' + huge + "}",
+                "due_in_hours is a number",
+            ),
+            (
+                '{"surface": "x", "who": "ann", "what": "ship", "due_at": ' + huge + "}",
+                f"a promise comes due within {cli.records.MAX_PROMISE_DAYS} days",
+            ),
+            (
+                '{"surface": "x", "who": "ann\\nother", "what": "ship", "due_in_hours": 24}',
+                "who is the handle or address they wrote from",
+            ),
+            (
+                '{"surface": "x", "who": "ann", "what": "ship\\ud800it", "due_in_hours": 24}',
+                "stdin contains invalid control or surrogate characters",
+            ),
+            (
+                '{"surface": "x", "who": "ann", "what": "ship\\u001b[31mit", "due_in_hours": 24}',
+                "stdin contains invalid control or surrogate characters",
+            ),
         ):
             code, got = self.run_cli(["promise"], stdin_text=raw)
             self.assertEqual(code, 1, raw[:60])
             self.assertFalse(got["ok"])
+            self.assertEqual(got["error"], expected_error)
 
         code, made = self.run_cli(
             ["promise"],
@@ -91,6 +108,7 @@ class PeopleCli760SafetyTest(unittest.TestCase):
             ):
                 code, got = self.run_cli([verb], stdin_text=bad_raw)
                 self.assertEqual(code, 1)
+                self.assertEqual(got["error"], "stdin contains invalid control or surrogate characters")
 
         code, closed = self.run_cli(["kept"], stdin_text=json.dumps({"id": pid, "note": "shipped"}))
         self.assertEqual((code, closed["status"]), (0, "kept"))
