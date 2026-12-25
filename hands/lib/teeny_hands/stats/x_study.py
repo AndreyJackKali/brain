@@ -85,10 +85,54 @@ def _metric(w: Json, field: str, default: float = 0.0) -> float:
     return got if got is not None else default
 
 
+def _finite_int(value: Any) -> int | None:
+    got = _finite(value)
+    return int(got) if got is not None else None
+
+
+def _safe_board_writes(conn: sqlite3.Connection, since: float, until: float) -> list[Json]:
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    if not {"x_posts", "x_post_metrics"} <= tables:
+        return []
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(x_posts)")}
+    fmt_col = "p.format" if "format" in cols else "NULL"
+    exp_col = "p.experiment" if "experiment" in cols else "NULL"
+    rows = conn.execute(
+        "SELECT p.id, p.kind, p.text, p.created_at,"
+        f" {fmt_col} AS format, {exp_col} AS experiment,"
+        " m.checkpoint, m.likes, m.replies, m.reposts, m.quotes, m.impressions"
+        " FROM x_posts p JOIN x_post_metrics m ON m.post_id = p.id"
+        " JOIN (SELECT post_id, max(checkpoint) AS checkpoint FROM x_post_metrics WHERE likes IS NOT NULL"
+        "       GROUP BY post_id) newest ON newest.post_id = m.post_id AND newest.checkpoint = m.checkpoint"
+        " WHERE p.created_at >= ? AND p.created_at < ? ORDER BY p.created_at DESC",
+        (since, until),
+    ).fetchall()
+    out: list[Json] = []
+    for r in rows:
+        counters = [_finite_int(r[k]) for k in ("likes", "replies", "reposts", "quotes")]
+        result = sum(c or 0 for c in counters)
+        scrubbed_text = _scrub(r["text"])
+        item: Json = {
+            "id": _scrub(r["id"]),
+            "kind": _scrub(r["kind"]),
+            "format": _scrub(r["format"]).strip() or None if r["format"] is not None else None,
+            "experiment": _scrub(r["experiment"]).strip() or None if r["experiment"] is not None else None,
+            "text": board._cut(scrubbed_text),
+            "result": result,
+            "checkpoint": _finite_int(r["checkpoint"]),
+            "at": _finite(r["created_at"]),
+        }
+        views = _finite_int(r["impressions"])
+        if views is not None:
+            item["views"] = views
+        out.append(item)
+    return out
+
+
 def _writes(conn: sqlite3.Connection, since: float, until: float) -> list[Json]:
-    """board.x_writes in [since, until) with each write's producer and, for a
+    """Measured X writes in [since, until) with each write's producer and, for a
     reply, the account it answered (from x_mentions), when the ledger has them."""
-    writes = board.x_writes(conn, since, until)
+    writes = _safe_board_writes(conn, since, until)
     if not writes:
         return []
     cols = {r[1] for r in conn.execute("PRAGMA table_info(x_posts)")}
@@ -99,17 +143,13 @@ def _writes(conn: sqlite3.Connection, since: float, until: float) -> list[Json]:
     who = "m.author_username" if can_join else "NULL"
     join = " LEFT JOIN x_mentions m ON m.id = p.in_reply_to" if can_join else ""
     extra = {
-        r[0]: (
+        _scrub(r[0]): (
             _scrub(r[1]).strip() or None if r[1] is not None else None,
             _scrub(r[2]).strip().lstrip("@") or None if r[2] is not None else None,
         )
         for r in conn.execute(f"SELECT p.id, {producer}, {who} FROM x_posts p{join} WHERE p.created_at >= ?", (since,))
     }
     for w in writes:
-        if "text" in w and w["text"] is not None:
-            w["text"] = _scrub(w["text"])
-        if w.get("format") is not None:
-            w["format"] = _scrub(w["format"]).strip() or None
         w["producer"], w["to"] = extra.get(w["id"], (None, None))
     return writes
 

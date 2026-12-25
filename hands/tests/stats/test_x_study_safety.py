@@ -81,25 +81,40 @@ class XStudySafetyTest(unittest.TestCase):
         self.assertNotIn("@@", joined)
         self.assertIn("1 regulars (answered on 2+ days): @alice?", joined)
 
-    def test_partial_legacy_tables_and_persisted_surrogates_are_handled_and_scrubbed(self) -> None:
-        # Partial x_mentions table lacking author_username must not crash _writes with OperationalError.
+    def test_partial_legacy_tables_non_finite_db_metrics_and_persisted_nul_or_surrogates_are_handled(self) -> None:
         conn = x_metrics.db()
         conn.execute("DROP TABLE IF EXISTS x_mentions")
         conn.execute("CREATE TABLE x_mentions (id TEXT PRIMARY KEY, body TEXT)")
-        posting_rules.record_post(conn, "p1", "post", "clean text", created_at=T0 - DAY, format="proof")
+        posting_rules.record_post(conn, "p1", "post", "clean text", created_at=T0 - DAY, format="proof\x00")
+        conn.execute("UPDATE x_posts SET text = ? WHERE id = 'p1'", ("stored\x00 text",))
         conn.execute(
             "INSERT INTO x_post_metrics (post_id, checkpoint, at, likes, replies, reposts, quotes, impressions)"
-            " VALUES ('p1', 24, ?, 5, 1, 0, 0, 200)",
-            (T0,),
+            " VALUES ('p1', 24, ?, 5, 1, 0, 0, ?)",
+            (T0, float("inf")),
+        )
+        posting_rules.record_post(conn, "p2", "post", "second post", created_at=T0 - 2 * DAY, format="proof")
+        conn.execute(
+            "INSERT INTO x_post_metrics (post_id, checkpoint, at, likes, replies, reposts, quotes, impressions)"
+            " VALUES ('p2', 24, ?, 5, ?, ?, 1, 200)",
+            (T0, float("inf"), float("nan")),
         )
         conn.commit()
         conn.close()
 
         got = x_study.summary(now=T0)
-        self.assertEqual(len(got["windows"][7]), 1)
-        self.assertIsNone(got["windows"][7][0]["to"])
-        encoded = json.dumps(got, allow_nan=False)
+        by_id = {w["id"]: w for w in got["windows"][7]}
+        self.assertEqual(set(by_id), {"p1", "p2"})
+        self.assertIsNone(by_id["p1"]["to"])
+        self.assertNotIn("\x00", by_id["p1"]["text"])
+        self.assertEqual(by_id["p1"]["text"], "stored text")
+        self.assertEqual(by_id["p1"]["format"], "proof")
+        self.assertNotIn("views", by_id["p1"])
+        self.assertEqual(by_id["p2"]["result"], 6)
+        self.assertEqual(by_id["p2"]["views"], 200)
+
+        encoded = json.dumps(got, allow_nan=False, ensure_ascii=False)
         encoded.encode("utf-8")
+        self.assertNotIn("\x00", encoded)
         lines = x_study.summary_lines(got)
         self.assertTrue(any("6 eng, 200 views" in line for line in lines))
 
