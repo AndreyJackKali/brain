@@ -79,3 +79,11 @@ class AttestSafetyTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_mixed_word_and_symbol_operation_labels_are_rejected_as_ambiguous(self) -> None:
+        for mixed in ("add or /", "multiply / divide", "+ or -", "subtract + add", "* or plus"):
+            with self.subTest(label=mixed):
+                self.assertIsNone(attest.recognise_applied(mixed))
+        self.assertEqual(attest.grade("8 + 2", "add or /", answer=4)["verdict"], "not-attested")
+        self.assertEqual(attest.recognise_applied("add (+)"), "add")
+        self.assertEqual(attest.recognise_applied("subtract (-)"), "subtract")

@@ -139,6 +139,8 @@ def recognise_applied(operation):
         return _OP_SYMBOLS[applied]
     tokens = re.findall(r"[a-z]+", applied)
     matched = {_SYNONYMS[tok] for tok in tokens if tok in _SYNONYMS}
+    for sym in re.findall(r"(?<![a-z0-9])[-−–](?![a-z0-9])|[+*×＋/÷]", applied):
+        matched.add(_OP_SYMBOLS[sym])
     return next(iter(matched)) if len(matched) == 1 else None
 
 
