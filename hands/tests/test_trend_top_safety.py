@@ -42,19 +42,33 @@ class TrendTopSafetyTest(unittest.TestCase):
         with self.assertRaises(hand.HandError):
             top.cache_key("2026-11-18:morning\n")
 
-        rows_a = [{"clusterId": CLUSTER, "clusterUrlId": "s1", "title": "First\ud83d story", "diggScore": 10}]
+        rows_a = [{
+            "clusterId": CLUSTER,
+            "clusterUrlId": "s1\ud800",
+            "title": "First\ud83d story",
+            "url": "https://digg.com/tech/G1/s1\ud800",
+            "publishedAt": "2026-11-18\ud800",
+            "diggScore": 10,
+        }]
+        posts_a = [{"kind": "x", "body": "post body", "url": "https://x.com/i/1\ud800", "posted_at": "now\ud800"}]
         rows_b = [{"clusterId": CLUSTER, "clusterUrlId": "s2", "title": "Second story", "diggScore": 20}]
         with mock.patch("teeny_hands.trend.digg.top", return_value=rows_a), \
-             mock.patch("teeny_hands.trend.digg.posts", return_value=({}, [])):
+             mock.patch("teeny_hands.trend.digg.posts", return_value=({}, posts_a)):
             got_a = top.top("2026-11-18:morning", 5, 1, 2)
         self.assertFalse(got_a["cached"])
-        self.assertEqual(got_a["stories"][0]["id"], "s1")
+        self.assertEqual(got_a["stories"][0]["id"], "s1\ufffd")
+        self.assertIn("\ufffd", got_a["stories"][0]["link"])
 
         with mock.patch("teeny_hands.trend.digg.top", return_value=rows_b), \
              mock.patch("teeny_hands.trend.digg.posts", return_value=({}, [])):
             got_b = top.top("2026-11-18_morning", 5, 1, 2)
         self.assertFalse(got_b["cached"])
         self.assertEqual(got_b["stories"][0]["id"], "s2")
+
+        with mock.patch("teeny_hands.trend.digg.top", side_effect=AssertionError("must hit cache")):
+            reread_a = top.top("2026-11-18:morning", 5, 1, 2)
+        self.assertTrue(reread_a["cached"])
+        self.assertEqual(reread_a["stories"][0]["id"], "s1\ufffd")
 
     def test_story_cleans_non_string_meta_and_respects_zero_most_limit(self) -> None:
         posts = [{"kind": "x", "body": "a post about tech"}]

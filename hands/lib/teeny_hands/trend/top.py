@@ -33,11 +33,14 @@ _SPACE = re.compile(r"\s+")
 POST_CHARS = 400
 
 
+def _utf8(value: str) -> str:
+    return value.encode("utf-8", "replace").decode("utf-8")
+
+
 def _clean(value: Any, limit: int) -> str:
     if not isinstance(value, str):
         return ""
-    safe = value.encode("utf-8", "replace").decode("utf-8")
-    return _SPACE.sub(" ", safe).strip()[:limit]
+    return _SPACE.sub(" ", _utf8(value)).strip()[:limit]
 
 
 def _screened(*texts: str) -> bool:
@@ -65,9 +68,9 @@ def story_row(row: Json) -> Json | None:
         if isinstance(row.get(key), int) and not isinstance(row.get(key), bool):
             out[name] = row[key]
     if isinstance(row.get("publishedAt"), str):
-        out["published_at"] = row["publishedAt"][:40]
+        out["published_at"] = _utf8(row["publishedAt"])[:40]
     if isinstance(row.get("url"), str):
-        out["link"] = row["url"][:200]
+        out["link"] = _utf8(row["url"])[:200]
     return out
 
 
@@ -87,10 +90,10 @@ def post_row(row: Json) -> Json | None:
         if isinstance(row.get(key), int) and not isinstance(row.get(key), bool) and name not in out:
             out[name] = row[key]
     if isinstance(row.get("posted_at"), str):
-        out["at"] = row["posted_at"][:40]
+        out["at"] = _utf8(row["posted_at"])[:40]
     url = row.get("xUrl") or row.get("url")
     if isinstance(url, str):
-        out["url"] = url[:200]
+        out["url"] = _utf8(url)[:200]
     return out
 
 
@@ -132,7 +135,7 @@ def cache_key(slot: str | None) -> str:
 
 
 def _path(key: str):
-    return _cache_dir() / (key.replace(":", "_") + ".json")
+    return _cache_dir() / (key.replace(":", "%3A") + ".json")
 
 
 def _keep(key: str, answer: Json) -> None:
@@ -147,7 +150,7 @@ def _keep(key: str, answer: Json) -> None:
     fd, name = tempfile.mkstemp(dir=path.parent, prefix=path.stem + ".", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(json.dumps(answer, ensure_ascii=False))
+            fh.write(_utf8(json.dumps(answer, ensure_ascii=False)))
         os.replace(name, path)
     except BaseException:
         with contextlib.suppress(OSError):
