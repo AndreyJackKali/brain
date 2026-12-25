@@ -5,14 +5,25 @@ from __future__ import annotations
 import datetime as dt
 import unittest
 
+from wallet.support import VENDOR, Scratch  # first: it puts hands/lib on sys.path
 from teeny_hands import hand
 from teeny_hands.vps import bills
-from teeny_hands.wallet import store
-
-from wallet.test_bills import BillsTest, VENDOR
+from teeny_hands.wallet import reads, store
 
 
-class VpsBillsTimezoneTest(BillsTest):
+class VpsBillsTimezoneTest(Scratch):
+    settings = {"WALLET_CLUSTER": "mainnet", "VPS_PAY_BILLS": "1"}
+
+    def setUp(self) -> None:
+        super().setUp()
+        reads.vendors_add("eqvps", VENDOR, "their USDC address")
+
+    def invoice(self, invoice="INV-1", usd="24", due="2026-09-15", pay_to=VENDOR):
+        return bills.add("eqvps", invoice, usd, "solana", pay_to, due, None)
+
+    def rows(self):
+        return bills.listing()["invoices"]
+
     def test_vps_due_timezone_and_boundary_convert_to_utc(self):
         self.invoice(invoice="INV-VPS-TZ", due="2026-09-15T05:00:00+05:00")
         row = next(r for r in self.rows() if r["invoice"] == "INV-VPS-TZ")
