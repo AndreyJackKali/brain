@@ -58,7 +58,7 @@ def _boards(value: str) -> str:
 
 
 def _seed(value: str) -> str:
-    if not value or not value.strip() or len(value) > _MAX_SEED_LEN or _has_control_or_surrogate(value):
+    if not value or not value.strip() or len(value) > _MAX_SEED_LEN or _has_control_or_surrogate(value) or not value.isprintable():
         raise argparse.ArgumentTypeError(f"--seed is 1..{_MAX_SEED_LEN} printable characters")
     return value
 

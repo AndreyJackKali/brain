@@ -48,7 +48,7 @@ class ChanCli760SafetyTest(Scratch):
 
     def test_sparks_rejects_control_chars_lone_surrogates_and_overlong_seed(self) -> None:
         self.catalog("x", op(1))
-        for bad in ("", "   ", "seed\x001", "seed\x1b[31m", "seed\x7f", "seed\x85", "seed\ud800", "s" * 129):
+        for bad in ("", "   ", "a\u2028b", "a\u2029b", "\u200b", "seed\u200b1", "seed\x001", "seed\x1b[31m", "seed\x7f", "seed\x85", "seed\ud800", "s" * 129):
             code, got = self.run_cli("sparks", "--boards", "x", "--seed", bad)
             self.assertEqual(code, 1, repr(bad))
             self.assertEqual(got, {"ok": False, "error": "bad arguments to hands/chan"})
