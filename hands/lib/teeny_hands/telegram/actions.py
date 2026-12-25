@@ -110,7 +110,9 @@ def _retry_wait(retry_after: Any, body: Any = None) -> dict[str, int]:
         return {}
     if isinstance(retry_after, bool) or not isinstance(retry_after, (int, float)):
         return {}
-    if not math.isfinite(retry_after) or retry_after < 0 or retry_after > 86400 * 30:
+    if isinstance(retry_after, float) and not math.isfinite(retry_after):
+        return {}
+    if retry_after < 0 or retry_after > 86400 * 30:
         return {}
     return {"wait_seconds": max(1, int(retry_after) + 1)}
 

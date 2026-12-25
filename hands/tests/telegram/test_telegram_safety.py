@@ -10,7 +10,7 @@ import unittest.mock
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-LIB = HERE.parent / "lib"
+LIB = HERE.parents[1] / "lib"
 if str(LIB) not in sys.path:
     sys.path.insert(0, str(LIB))
 
@@ -65,7 +65,7 @@ class TelegramSafetyTest(unittest.TestCase):
                     return True
                 raise RestError("slow down", 429, retry_after=self.retry_after)
 
-        for ra in (float("inf"), float("nan"), -5, True):
+        for ra in (float("inf"), float("nan"), -5, True, 10**400):
             with self.subTest(retry_after=ra), \
                  unittest.mock.patch.object(actions, "guarded", side_effect=lambda t, *a, **k: t), \
                  self.assertRaises(hand.Refused) as ctx:
