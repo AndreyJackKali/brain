@@ -36,17 +36,29 @@ class StyleSafetyTest(unittest.TestCase):
         self.assertEqual(padded.text, "heyyy Alice welcome back")
         self.assertIn("unlinked a repeated @handle X already tags", padded.fixes)
 
-    def test_x_max_length_falls_back_to_default_on_non_finite_values(self):
+    def test_x_max_length_matches_posting_rules_across_non_finite_and_clamped_values(self):
+        from teeny_hands.guard.style import MAX_POST_LENGTH
+        from teeny_hands.x import posting_rules
+
         saved = dict(os.environ)
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "secrets").mkdir()
             os.environ["TEENY_ROOT"] = str(root)
             try:
-                for raw in ("-inf", "inf", "nan"):
+                expected = {
+                    "-inf": MAX_POST_LENGTH,
+                    "inf": X_LONG_POST_LIMIT,
+                    "nan": X_LONG_POST_LIMIT,
+                    "100": MAX_POST_LENGTH,
+                    "50000": X_LONG_POST_LIMIT,
+                    "1200": 1200,
+                }
+                for raw, want in expected.items():
                     (root / "secrets" / "teeny.env").write_text(f"X_MAX_POST_LENGTH={raw}\n")
                     hand._ENV_CACHE = None
-                    self.assertEqual(x_max_length(), X_LONG_POST_LIMIT, raw)
+                    self.assertEqual(x_max_length(), want, raw)
+                    self.assertEqual(x_max_length(), posting_rules.max_post_length(), raw)
             finally:
                 os.environ.clear()
                 os.environ.update(saved)

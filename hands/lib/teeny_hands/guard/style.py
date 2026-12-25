@@ -43,7 +43,7 @@ def x_max_length() -> int:
         value = float(raw.strip())
     except ValueError:
         return X_LONG_POST_LIMIT
-    if not math.isfinite(value):
+    if math.isnan(value):
         return X_LONG_POST_LIMIT
     return int(min(max(value, MAX_POST_LENGTH), X_LONG_POST_LIMIT))
 
