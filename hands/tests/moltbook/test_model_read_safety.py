@@ -80,3 +80,9 @@ class ModelReadSafetyTest(Scratch):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_extreme_exponent_and_compute_formatting_failure_return_none(self):
+        self.wire(raw_reply({"a": "1e1000000", "op": "+", "b": 1}))
+        self.assertIsNone(model_read.solve(UNREADABLE))
+        self.wire(raw_reply({"a": 1, "op": "/", "b": "1e-30"}))
+        self.assertIsNone(model_read.solve(UNREADABLE))

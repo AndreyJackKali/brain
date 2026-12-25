@@ -83,7 +83,7 @@ def _number(value: Any) -> Decimal | None:
         number = Decimal(value) if isinstance(value, int) else Decimal(str(value).strip())
     except (InvalidOperation, ValueError, OverflowError):
         return None
-    if not number.is_finite() or abs(number) > _MAX_OPERAND:
+    if not number.is_finite() or number.copy_abs() > _MAX_OPERAND:
         return None
     return number
 
