@@ -70,7 +70,7 @@ class MailActionsSafetyTest(support.Scratch):
             posted.append((method, path)) if method == "POST" else support.message(mid)
         )
         real_lock = hand.lock
-        locks_held_during_mark = []
+        locks_held = []
         interleaved = False
 
         @contextmanager
@@ -80,18 +80,20 @@ class MailActionsSafetyTest(support.Scratch):
                 interleaved = True
                 # Competing mark() runs right before reply() acquires mail-send.
                 inbox.mark(mid, "held", "operator hold")
-            locks_held_during_mark.append(name)
+            locks_held.append(name)
             with real_lock(name, *args, **kwargs):
                 yield
 
-        with mock.patch.object(actions, "guarded", return_value={"body": "reply text"}),              mock.patch.object(hand, "lock", side_effect=racing_lock):
+        with mock.patch.object(actions, "guarded", return_value={"body": "reply text"}), \
+             mock.patch.object(hand, "lock", side_effect=racing_lock):
             with self.assertRaises(hand.Refused) as ctx:
                 actions.reply({"message_id": mid, "body": "reply text"}, api=fake_api)
         self.assertEqual(ctx.exception.detail.get("rule"), "held")
         self.assertEqual(posted, [])
-        self.assertEqual(locks_held_during_mark, ["mail-send", "mail-send"])
+        # reply() acquires mail-ingest then mail-send; competing mark() acquires mail-send in between.
+        self.assertEqual(locks_held, ["mail-ingest", "mail-send", "mail-send"])
 
-    def test_reply_refuses_when_ingest_holds_before_mail_send_lock(self):
+    def test_reply_holds_ingest_then_send_and_refuses_when_ingest_holds(self):
         mid = "<m-race-ingest@x>"
         posted = []
         msg = support.message(mid, subject="sus", text="bad")
@@ -115,21 +117,22 @@ class MailActionsSafetyTest(support.Scratch):
         @contextmanager
         def racing_lock(name, *args, **kwargs):
             nonlocal interleaved
-            if name == "mail-send" and not interleaved:
+            if name == "mail-ingest" and not interleaved:
                 interleaved = True
-                # Competing ingest() inserts a held row right before reply() acquires mail-send.
+                # Competing ingest() screens and inserts the held row before reply() acquires mail-ingest.
                 inbox.ingest(max_results=5, offer=False, api=fake_api)
             seen_locks.append(name)
             with real_lock(name, *args, **kwargs):
                 yield
 
-        with mock.patch.object(actions, "guarded", return_value={"body": "reply text"}),              mock.patch.object(hand, "lock", side_effect=racing_lock):
+        with mock.patch.object(actions, "guarded", return_value={"body": "reply text"}), \
+             mock.patch.object(hand, "lock", side_effect=racing_lock):
             with self.assertRaises(hand.Refused) as ctx:
                 actions.reply({"message_id": mid, "body": "reply text"}, api=fake_api)
         self.assertEqual(ctx.exception.detail.get("rule"), "held")
         self.assertEqual(posted, [])
-        # ingest() took mail-ingest then mail-send around its DB insert; reply() took only mail-send.
-        self.assertEqual(seen_locks, ["mail-ingest", "mail-send", "mail-send"])
+        # ingest() took mail-ingest then mail-send around its DB insert; reply() took mail-ingest then mail-send.
+        self.assertEqual(seen_locks, ["mail-ingest", "mail-send", "mail-ingest", "mail-send"])
 
     def test_send_refuses_when_contacts_remove_races_before_mail_send_lock(self):
         addr = "friend@example.com"
@@ -149,13 +152,14 @@ class MailActionsSafetyTest(support.Scratch):
             with real_lock(name, *args, **kwargs):
                 yield
 
-        with mock.patch.object(actions, "guarded", return_value={"subject": "hi", "body": "hello"}),              mock.patch.object(hand, "lock", side_effect=racing_lock):
+        with mock.patch.object(actions, "guarded", return_value={"subject": "hi", "body": "hello"}), \
+             mock.patch.object(hand, "lock", side_effect=racing_lock):
             with self.assertRaises(hand.Refused) as ctx:
                 actions.send({"to": addr, "subject": "hi", "body": "hello"}, api=fake_api)
         self.assertEqual(ctx.exception.detail.get("rule"), "contacts")
         self.assertEqual(posted, [])
 
-    def test_mark_and_reply_do_not_block_on_mail_ingest_lock(self):
+    def test_mark_does_not_block_on_mail_ingest_lock(self):
         mid = "<m-nonblock@x>"
         conn = inbox.db()
         try:
@@ -167,19 +171,54 @@ class MailActionsSafetyTest(support.Scratch):
         finally:
             conn.close()
 
-        fake_api = mock.Mock()
-        fake_api.call.side_effect = lambda method, path, **kw: (
-            {"message_id": "<sent@x>", "thread_id": "t1"} if method == "POST" else support.message(mid)
-        )
-
         # Simulate a slow ingest() holding mail-ingest across reads.fetch():
-        # neither reply() nor mark() should block on mail-ingest.
+        # mark() only needs mail-send and must not block on mail-ingest.
         with hand.lock("mail-ingest"):
-            with mock.patch.object(actions, "guarded", return_value={"body": "reply text"}):
-                res = actions.reply({"message_id": mid, "body": "reply text"}, api=fake_api)
-            self.assertEqual(res["replied"], mid)
-            marked = inbox.mark(mid, "replied", "done")
-            self.assertEqual(marked["status"], "replied")
+            marked = inbox.mark(mid, "held", "operator hold")
+            self.assertEqual(marked["status"], "held")
+
+    def test_ingest_offer_skips_message_marked_held_after_pending_snapshot(self):
+        mid = "<m-offer-race@x>"
+        conn = inbox.db()
+        try:
+            conn.execute(
+                "INSERT INTO mail_messages (message_id, thread_id, sender, subject, received_at, text,"
+                " status, note, hold_id, seen_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (mid, "t1", "a@example.com", "hi", "2026-01-01T00:00:00Z", "hi", "pending", None, None, 1.0, 1.0),
+            )
+        finally:
+            conn.close()
+
+        fake_api = mock.Mock()
+        fake_api.call.return_value = {"messages": []}
+        offered_rows = []
+        real_lock = hand.lock
+        interleaved = False
+
+        @contextmanager
+        def racing_lock(name, *args, **kwargs):
+            nonlocal interleaved
+            # After ingest() snapshots pending_ids, right before its offer loop takes mail-send,
+            # a concurrent mark(mid, "held") commits.
+            if name == "mail-send" and not interleaved:
+                interleaved = True
+                inbox.mark(mid, "held", "operator hold")
+            with real_lock(name, *args, **kwargs):
+                yield
+
+        with mock.patch.object(hand, "lock", side_effect=racing_lock), \
+             mock.patch.object(inbox, "_offer", side_effect=lambda row: offered_rows.append(row["message_id"])):
+            res = inbox.ingest(max_results=5, offer=True, api=fake_api)
+
+        self.assertEqual(res["offered"], 0)
+        self.assertEqual(offered_rows, [])
+        conn = inbox.db()
+        try:
+            row = conn.execute("SELECT status, note FROM mail_messages WHERE message_id = ?", (mid,)).fetchone()
+            self.assertEqual(row["status"], "held")
+            self.assertEqual(row["note"], "operator hold")
+        finally:
+            conn.close()
 
 
 if __name__ == "__main__":

@@ -144,7 +144,7 @@ def reply(body: Any, api: RestApi | None = None) -> Json:
     body = _body(body, ("message_id", "body"))
     mid = client.message_id(body["message_id"])
     text = guarded({"body": _string(body, "body")}, "reply", {"message_id": mid})["body"]
-    with hand.lock("mail-send"):
+    with hand.lock("mail-ingest"), hand.lock("mail-send"):
         conn = db()
         try:
             row = conn.execute("SELECT status FROM mail_messages WHERE message_id = ?", (mid,)).fetchone()

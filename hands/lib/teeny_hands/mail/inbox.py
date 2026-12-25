@@ -162,17 +162,28 @@ def ingest(max_results: int = 20, offer: bool = True, api: RestApi | None = None
 
         offered, failed = 0, None
         if offer:
-            for pending in conn.execute("SELECT * FROM mail_messages WHERE status = 'pending' ORDER BY seen_at, message_id").fetchall():
-                try:
-                    _offer(pending)
-                except hand.CoreError as exc:
-                    failed = str(exc)
-                    break
-                conn.execute(
-                    "UPDATE mail_messages SET status = 'offered', updated_at = ? WHERE message_id = ?",
-                    (hand.now(), pending["message_id"]),
-                )
-                offered += 1
+            pending_ids = [
+                r["message_id"]
+                for r in conn.execute("SELECT message_id FROM mail_messages WHERE status = 'pending' ORDER BY seen_at, message_id").fetchall()
+            ]
+            for pid in pending_ids:
+                with hand.lock("mail-send"):
+                    pending = conn.execute(
+                        "SELECT * FROM mail_messages WHERE message_id = ? AND status = 'pending'",
+                        (pid,),
+                    ).fetchone()
+                    if pending is None:
+                        continue
+                    try:
+                        _offer(pending)
+                    except hand.CoreError as exc:
+                        failed = str(exc)
+                        break
+                    conn.execute(
+                        "UPDATE mail_messages SET status = 'offered', updated_at = ? WHERE message_id = ? AND status = 'pending'",
+                        (hand.now(), pending["message_id"]),
+                    )
+                    offered += 1
         result: dict[str, Any] = {
             "read": len(page),
             "new": {s: n for s, n in counts.items() if n},
