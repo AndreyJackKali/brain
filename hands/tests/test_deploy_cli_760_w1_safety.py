@@ -53,7 +53,7 @@ class DeployCli760SafetyTest(unittest.TestCase):
         live.mkdir(parents=True)
         (live / "index.html").write_text("<p>hi</p>")
 
-        for bad_note in ("", "   ", "bad\x00note", "bad\nline", "bad\x1b[31m", "bad\x85", "bad\ud800", "x" * 301):
+        for bad_note in ("", "   ", "\u200b", "retired\u200bcleanly", "bad\u2028line", "bad\u2029para", "bad\x00note", "bad\nline", "bad\x1b[31m", "bad\x85", "bad\ud800", "x" * 301):
             code, got = self.run_cli("unpublish", "crab-site", "--note", bad_note)
             self.assertEqual(code, 1, repr(bad_note))
             self.assertEqual(got, {"ok": False, "error": "bad arguments to hands/deploy"})

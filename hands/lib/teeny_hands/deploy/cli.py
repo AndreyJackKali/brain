@@ -39,7 +39,7 @@ def _bounded(low: int, high: int, what: str):
 
 
 def _note(value: str) -> str:
-    if any(ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F or 0xD800 <= ord(ch) <= 0xDFFF for ch in value):
+    if not value.isprintable() or any(ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F or 0xD800 <= ord(ch) <= 0xDFFF for ch in value):
         raise argparse.ArgumentTypeError(f"--note is 1..{_MAX_NOTE_LEN} printable characters")
     text = value.strip()
     if not text or len(text) > _MAX_NOTE_LEN:
