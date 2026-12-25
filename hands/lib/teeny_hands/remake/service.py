@@ -124,10 +124,21 @@ def _fetch_id(value: Any) -> str:
 
 class Ingest:
     def __init__(self, base: str | None = None) -> None:
-        raw = base if base is not None else (hand.setting("INGEST_URL") or DEFAULT_URL)
-        if not isinstance(raw, str) or not raw.strip():
-            raise IngestError("INGEST_URL must be an http(s) URL")
-        self._base = _check_base(raw)
+        if base is not None:
+            if not isinstance(base, str) or not base.strip():
+                raise IngestError("INGEST_URL must be an http(s) URL")
+            self._base: str | None = _check_base(base)
+            self._raw_base: Any = base
+        else:
+            self._raw_base = hand.setting("INGEST_URL") or DEFAULT_URL
+            self._base = None
+
+    def _base_url(self) -> str:
+        if self._base is None:
+            if not isinstance(self._raw_base, str) or not self._raw_base.strip():
+                raise IngestError("INGEST_URL must be an http(s) URL")
+            self._base = _check_base(self._raw_base)
+        return self._base
 
     def _open(self, method: str, path: str, body: Any = None, timeout: float = 30.0, limit: int = 1 << 20) -> bytes:
         if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
@@ -142,7 +153,7 @@ class Ingest:
         headers = {"accept": "application/json", "user-agent": "teeny-hands-remake"}
         if data is not None:
             headers["content-type"] = "application/json"
-        request = urllib.request.Request(self._base + path, data=data, headers=headers, method=method)
+        request = urllib.request.Request(self._base_url() + path, data=data, headers=headers, method=method)
         try:
             with _OPENER.open(request, timeout=timeout) as response:
                 raw = response.read(limit + 1)

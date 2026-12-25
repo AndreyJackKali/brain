@@ -123,6 +123,52 @@ class RemakeServiceSafetyTest(unittest.TestCase):
             Ingest(srv.url).file(FETCH_ID, None, 100)  # type: ignore[arg-type]
         self.assertEqual(srv.paths, [])
 
+    def test_invalid_ingest_url_does_not_break_youtube_charts_when_tiktok_off_or_on(self):
+        import os
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        from teeny_hands import hand
+        from teeny_hands.remake import charts
+
+        yt_payload = {
+            "items": [
+                {
+                    "id": "dQw4w9WgXcQ",
+                    "snippet": {
+                        "title": "A joyful dance tutorial",
+                        "channelTitle": "StudioOne",
+                        "publishedAt": "2026-12-25T10:00:00Z",
+                        "categoryId": "24",
+                        "liveBroadcastContent": "none",
+                    },
+                    "contentDetails": {"duration": "PT30S", "contentRating": {}},
+                    "statistics": {"viewCount": "50000"},
+                }
+            ]
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            (root / "secrets").mkdir()
+            for accounts, expected_tt_reason in (("", "off"), ("alice", "ingest")):
+                (root / "secrets" / "teeny.env").write_text(
+                    "INGEST_URL=ftp://ingest:8090\n"
+                    "YOUTUBE_API_KEY=yt-fake-key\n"
+                    f"REMAKE_TIKTOK_ACCOUNTS={accounts}\n",
+                    encoding="utf-8",
+                )
+                with mock.patch.dict(os.environ, {"TEENY_ROOT": str(root), "TEENY_NOW": "1798196400"}):
+                    hand._ENV_CACHE = None
+                    try:
+                        got = charts.top(slot=f"slot-{expected_tt_reason}", limit=5, fresh=True, get_json=lambda _u: yt_payload)
+                    finally:
+                        hand._ENV_CACHE = None
+                self.assertEqual(len(got["candidates"]), 1)
+                self.assertEqual(got["candidates"][0]["provider"], "youtube")
+                tt_unavail = [u for u in got["unavailable"] if u["provider"] == "tiktok"]
+                self.assertEqual(len(tt_unavail), 1)
+                self.assertEqual(tt_unavail[0]["reason"], expected_tt_reason)
+
 
 if __name__ == "__main__":
     unittest.main()
