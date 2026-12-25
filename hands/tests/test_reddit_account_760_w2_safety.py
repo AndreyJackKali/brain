@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import sys
 import types
 import unittest
@@ -13,7 +14,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from reddit.support import Scratch
 from teeny_hands import hand
+from teeny_hands.keychain import store as keychain
 from teeny_hands.reddit import account, rules
+from teeny_hands.tasks import queue
 
 
 class RedditAccountSafetyTest(Scratch):
@@ -29,13 +32,23 @@ class RedditAccountSafetyTest(Scratch):
         self.assertEqual(self.tasks(), [])
 
     def test_signup_refuses_whitespace_only_or_control_char_agentmail_inbox(self) -> None:
-        self.configure(AGENTMAIL_INBOX='"   "')
-        with self.assertRaises(hand.Refused) as ctx:
-            account.signup()
-        self.assertEqual(ctx.exception.detail["rule"], "no_inbox")
+        for quoted in ('"   "', '"teeny@agentmail.to\t"', '"\tteeny@agentmail.to"'):
+            self.configure(AGENTMAIL_INBOX=quoted)
+            with self.assertRaises(hand.Refused) as ctx:
+                account.signup()
+            self.assertEqual(ctx.exception.detail["rule"], "no_inbox")
 
+        self.configure(AGENTMAIL_INBOX="teeny@agentmail.to")
         real_setting = hand.setting
-        for bad_inbox in ("   ", "\t", "teeny\n@agentmail.to", "teeny\x00@agentmail.to", "teeny\x85@agentmail.to"):
+        for bad_inbox in (
+            "   ",
+            "\t",
+            "teeny@agentmail.to\t",
+            "\nteeny@agentmail.to",
+            "teeny\n@agentmail.to",
+            "teeny\x00@agentmail.to",
+            "teeny\x85@agentmail.to",
+        ):
             with self.subTest(inbox=repr(bad_inbox)), mock.patch.object(
                 hand, "setting", side_effect=lambda k, d=None, v=bad_inbox: v if k == "AGENTMAIL_INBOX" else real_setting(k, d)
             ):
@@ -50,7 +63,40 @@ class RedditAccountSafetyTest(Scratch):
                 with self.assertRaises(hand.HandError):
                     account.signup()
 
-        out = account.signup("u/teeny_droid")
+        events: list[tuple[str, bool]] = []
+        active = False
+        real_lock = hand.lock
+        real_account = rules.account
+        real_ready = keychain.ready
+        real_db = queue.db
+        real_add = queue.add
+
+        @contextlib.contextmanager
+        def tracked_lock(name: str):
+            nonlocal active
+            self.assertEqual(name, "reddit-write")
+            with real_lock(name):
+                active = True
+                events.append(("enter", active))
+                try:
+                    yield
+                finally:
+                    events.append(("exit", active))
+                    active = False
+
+        with (
+            mock.patch.object(hand, "lock", side_effect=tracked_lock),
+            mock.patch.object(rules, "account", side_effect=lambda: (events.append(("account", active)), real_account())[1]),
+            mock.patch.object(keychain, "ready", side_effect=lambda: (events.append(("keychain", active)), real_ready())[1]),
+            mock.patch.object(queue, "db", side_effect=lambda: (events.append(("db", active)), real_db())[1]),
+            mock.patch.object(queue, "add", side_effect=lambda *a, **kw: (events.append(("add", active)), real_add(*a, **kw))[1]),
+        ):
+            out = account.signup("u/teeny_droid")
+
+        self.assertFalse(active)
+        self.assertTrue(all(held is True for _, held in events), events)
+        self.assertEqual([name for name, _ in events if name != "db"], ["enter", "account", "keychain", "add", "exit"])
+        self.assertIn(("db", True), events)
         self.assertEqual(out["usernames"], ["teeny_droid", "teenydroid", "teenydroid_ai"])
 
     def test_profile_validates_stored_handle_and_guard_verdict_shape(self) -> None:

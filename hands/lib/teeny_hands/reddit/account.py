@@ -58,8 +58,8 @@ def signup(name: str = USERNAMES[0]) -> Json:
         found = rules.account()
         if found is not None:
             raise hand.Refused(f"Teeny already has a Reddit account, u/{found['handle']}", rule="have_account")
-        inbox = (hand.setting("AGENTMAIL_INBOX") or "").strip()
-        if not inbox or any(ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F for ch in inbox):
+        inbox = hand.setting("AGENTMAIL_INBOX") or ""
+        if not inbox.strip() or any(ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F for ch in inbox):
             raise hand.Refused("AGENTMAIL_INBOX is not set: Reddit's code is mailed to Teeny's inbox", rule="no_inbox")
         if not keychain.ready():
             raise hand.Refused("the keychain is not set up (secrets/keychain.env, KEYCHAIN_KEY): the password lives there",
