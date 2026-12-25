@@ -113,17 +113,16 @@ def unresolved(gh: Any, owner: str, name: str, number: int,
             shown = shown[:1] + shown[1:][-19:]
             counted = [([c.get("id"), c.get("body")], kind) for c in said if (kind := heard(author(c), tier))]
             total = (t.get("latest") or {}).get("totalCount")
-            whole = total is None or (not isinstance(total, bool) and isinstance(total, int) and total == len(said))
+            whole = not isinstance(total, bool) and isinstance(total, int) and total == len(said)
             out.append({"id": t["id"], "path": t.get("path"), "line": t.get("line"),
                         "outdated": bool(t.get("isOutdated")), "opened_by": opener,
                         "who": "trusted" if not whole or any(k == "trusted" for _, k in counted) else "bot",
                         "last": hashlib.sha256(json.dumps([c for c, _ in counted]).encode()).hexdigest()[:16],
                         "comments": shown})
-        raw_info = page.get("pageInfo")
-        if raw_info is not None and not isinstance(raw_info, dict):
+        info = page.get("pageInfo")
+        if not isinstance(info, dict) or not isinstance(info.get("hasNextPage"), bool):
             raise hand.HandError("GitHub did not list the review threads")
-        info = raw_info or {}
-        if not info.get("hasNextPage"):
+        if not info["hasNextPage"]:
             return out, False
         cursor = info.get("endCursor")
         if not isinstance(cursor, str) or not cursor or cursor == after:

@@ -31,6 +31,10 @@ class ThreadsSafetyTest(unittest.TestCase):
             [],
             {"repository": "bad"},
             {"repository": {"pullRequest": []}},
+            {"repository": {"pullRequest": {"reviewThreads": {"nodes": []}}}},
+            {"repository": {"pullRequest": {"reviewThreads": {"nodes": [], "pageInfo": None}}}},
+            {"repository": {"pullRequest": {"reviewThreads": {"nodes": [], "pageInfo": {}}}}},
+            {"repository": {"pullRequest": {"reviewThreads": {"nodes": [], "pageInfo": {"hasNextPage": 1}}}}},
             {"repository": {"pullRequest": {"reviewThreads": {"nodes": [], "pageInfo": "bad"}}}},
         ):
             with self.subTest(payload=bad):
@@ -53,7 +57,7 @@ class ThreadsSafetyTest(unittest.TestCase):
         self.assertEqual(gh.calls, 1)
 
     def test_total_count_bool_or_mismatched_fails_closed_as_trusted_and_missing_comment_id_errors(self) -> None:
-        for bad_total in (False, True, "1", 0, 5):
+        for bad_total in (None, False, True, "1", 0, 5):
             payload = {
                 "repository": {
                     "pullRequest": {
@@ -76,6 +80,28 @@ class ThreadsSafetyTest(unittest.TestCase):
                 got, cut = threads.unresolved(_FakeGraphQL(payload), "tiny-terminal", "brain", 7, _tier)
                 self.assertFalse(cut)
                 self.assertEqual(got[0]["who"], "trusted")
+
+        missing_total_payload = {
+            "repository": {
+                "pullRequest": {
+                    "reviewThreads": {
+                        "pageInfo": {"hasNextPage": False},
+                        "nodes": [{
+                            "id": "PRRT_2",
+                            "isResolved": False,
+                            "isOutdated": False,
+                            "path": "docs/a.md",
+                            "line": 3,
+                            "opening": {"nodes": [{"id": "C1", "author": {"__typename": "Bot", "login": "coderabbitai"}, "body": "fix"}]},
+                            "latest": {"nodes": [{"id": "C1", "author": {"__typename": "Bot", "login": "coderabbitai"}, "body": "fix"}]},
+                        }],
+                    }
+                }
+            }
+        }
+        got_missing, cut_missing = threads.unresolved(_FakeGraphQL(missing_total_payload), "tiny-terminal", "brain", 7, _tier)
+        self.assertFalse(cut_missing)
+        self.assertEqual(got_missing[0]["who"], "trusted")
 
         no_id_payload = {
             "repository": {
