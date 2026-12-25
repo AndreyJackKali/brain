@@ -23,8 +23,10 @@ from collections.abc import Mapping
 from datetime import datetime
 from types import MappingProxyType
 
+from .. import hand, tags
+from . import client
+
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
-_SUBMOLT = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 _COMMENT_KEYS = frozenset({"key", "post_id", "parent_id", "expires_at", "why", "body"})
 _POST_REQUIRED = frozenset({"key", "submolt", "title", "expires_at", "why", "body"})
 _POST_ALLOWED = _POST_REQUIRED | frozenset({"format"})
@@ -57,8 +59,21 @@ def freeze_seeds(raw_seeds: tuple[Mapping[str, str], ...]) -> tuple[Mapping[str,
                 raise ValueError(f"invalid post seed fields for {key!r}")
             if not entry["title"].strip() or len(entry["title"]) > 300 or _has_bad_control(entry["title"], allow_newlines=False):
                 raise ValueError(f"invalid post seed title for {key!r}")
-            if _SUBMOLT.fullmatch(entry["submolt"]) is None:
+            raw_submolt = entry["submolt"]
+            try:
+                checked_submolt = client.submolt_name(raw_submolt)
+            except hand.HandError as exc:
+                raise ValueError(f"invalid post seed submolt for {key!r}") from exc
+            if raw_submolt != checked_submolt or _has_bad_control(raw_submolt, allow_newlines=False):
                 raise ValueError(f"invalid post seed submolt for {key!r}")
+            if "format" in entry:
+                raw_format = entry["format"]
+                try:
+                    checked_format = tags.split({"format": raw_format})[1]["format"]
+                except hand.HandError as exc:
+                    raise ValueError(f"invalid post seed format for {key!r}") from exc
+                if raw_format != checked_format or _has_bad_control(raw_format, allow_newlines=False):
+                    raise ValueError(f"invalid post seed format for {key!r}")
         else:
             if keys != _COMMENT_KEYS:
                 raise ValueError(f"invalid comment seed fields for {key!r}")
