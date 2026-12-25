@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import fcntl
 import math
+import threading
 import types
 import unittest
 from unittest import mock
@@ -48,8 +50,6 @@ class MailActionsSafetyTest(support.Scratch):
             actions.contacts_add("vendor@example.com", "vendor", 456)  # type: ignore[arg-type]
         with self.assertRaises(hand.HandError):
             actions.contacts_add("vendor@example.com", "vendor", ["bad"])  # type: ignore[arg-type]
-
-
 
     def test_reply_refuses_when_mark_holds_before_mail_send_lock(self):
         mid = "<m-race-mark@x>"
@@ -219,6 +219,116 @@ class MailActionsSafetyTest(support.Scratch):
             self.assertEqual(row["note"], "operator hold")
         finally:
             conn.close()
+
+    def lock_is_held(self, name):
+        """Whether someone holds the lock now (flock conflicts between two opens of one file, even in one process)."""
+        path = hand.state_dir() / "locks" / f"{name}.lock"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "a+") as fh:
+            try:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+            fcntl.flock(fh, fcntl.LOCK_UN)
+            return False
+
+    def test_reply_waits_for_an_ingest_that_judged_the_message_but_has_not_stored_it(self):
+        mid = "<m-judged@x>"
+        posted, failures, refusals = [], [], []
+        judged, may_store, reply_waiting = threading.Event(), threading.Event(), threading.Event()
+        msg = support.message(mid, subject="sus", text="bad")
+
+        def fake_call(method, path, *args, **kw):
+            if method == "POST":
+                posted.append(path)
+                return {"message_id": "<out@x>", "thread_id": "t1"}
+            return {"messages": [msg]} if path.endswith("/messages") else msg
+
+        fake_api = mock.Mock()
+        fake_api.call.side_effect = fake_call
+
+        def screen(text, message):
+            # The verdict is in, the held row is not: ingest stops here until reply() has had its chance.
+            judged.set()
+            if not may_store.wait(20):
+                raise AssertionError("ingest was never let go")
+            return types.SimpleNamespace(kind="hold", reason="held by the guard", hold_id=7)
+
+        real_lock = hand.lock
+
+        @contextmanager
+        def watched_lock(name, *args, **kwargs):
+            if threading.current_thread().name == "reply" and self.lock_is_held(name):
+                reply_waiting.set()
+            with real_lock(name, *args, **kwargs):
+                yield
+
+        def run_ingest():
+            try:
+                inbox.ingest(max_results=5, offer=False, api=fake_api)
+            except BaseException as exc:  # noqa: BLE001
+                failures.append(exc)
+
+        def run_reply():
+            try:
+                actions.reply({"message_id": mid, "body": "reply text"}, api=fake_api)
+            except hand.Refused as exc:
+                refusals.append(exc)
+            except BaseException as exc:  # noqa: BLE001
+                failures.append(exc)
+            finally:
+                reply_waiting.set()  # it never waited: let the test end and fail on what it did
+
+        with mock.patch.object(actions, "guarded", return_value={"body": "reply text"}), \
+             mock.patch.object(inbox, "_screen", side_effect=screen), \
+             mock.patch.object(hand, "lock", side_effect=watched_lock):
+            ingesting = threading.Thread(target=run_ingest, name="ingest", daemon=True)
+            replying = threading.Thread(target=run_reply, name="reply", daemon=True)
+            ingesting.start()
+            try:
+                self.assertTrue(judged.wait(20))
+                replying.start()
+                self.assertTrue(reply_waiting.wait(20))
+                self.assertEqual(posted, [])
+            finally:
+                may_store.set()
+                ingesting.join(20)
+                if replying.ident is not None:
+                    replying.join(20)
+            self.assertFalse(ingesting.is_alive() or replying.is_alive())
+        self.assertEqual(failures, [])
+        self.assertEqual(posted, [])
+        self.assertEqual([r.detail.get("rule") for r in refusals], ["held"])
+
+    def test_reply_holds_both_locks_through_the_post(self):
+        mid = "<m-locks@x>"
+        held = {}
+
+        def fake_call(method, path, *args, **kw):
+            held[method] = (self.lock_is_held("mail-ingest"), self.lock_is_held("mail-send"))
+            return {"message_id": "<out@x>", "thread_id": "t1"} if method == "POST" else support.message(mid)
+
+        fake_api = mock.Mock()
+        fake_api.call.side_effect = fake_call
+        with mock.patch.object(actions, "guarded", return_value={"body": "reply text"}):
+            actions.reply({"message_id": mid, "body": "reply text"}, api=fake_api)
+        self.assertEqual(held, {"GET": (True, True), "POST": (True, True)})
+        self.assertFalse(self.lock_is_held("mail-ingest") or self.lock_is_held("mail-send"))
+
+    def test_mark_and_contacts_writes_wait_for_mail_send(self):
+        actions.contacts_add("friend@example.com", "collaborator", None)
+        real_lock = hand.lock
+        writes = {
+            "mark": lambda: inbox.mark("<m1@x>", "held"),
+            "contacts_add": lambda: actions.contacts_add("new@example.com", "vendor", None),
+            "contacts_remove": lambda: actions.contacts_remove("friend@example.com"),
+        }
+        with real_lock("mail-send"), \
+             mock.patch.object(hand, "lock", side_effect=lambda name, timeout=0: real_lock(name, timeout=-1)):
+            for name, write in writes.items():
+                with self.subTest(write=name), self.assertRaisesRegex(hand.HandError, "waiting for the mail-send lock"):
+                    write()
+        self.assertEqual([c["email"] for c in actions.contacts_list()["contacts"]], ["friend@example.com"])
 
 
 if __name__ == "__main__":
