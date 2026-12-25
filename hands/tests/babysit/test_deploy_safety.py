@@ -69,7 +69,7 @@ class DeploySafetyTest(DeployScratch):
                     {"name": c, "status": "completed", "conclusion": "success"} for c in policy.REQUIRED_CHECKS
                 ]]
 
-        self.assertEqual(deploy.green(FakeApi(), REPO, "m" * 40), (None, None))
+        self.assertEqual(deploy.green(FakeApi(), REPO, "m" * 40), (None, "its pull request has no valid number"))
 
     def test_atomic_writes_clean_up_temp_file_on_replace_error(self) -> None:
         with mock.patch("os.replace", side_effect=OSError("replace failed")):

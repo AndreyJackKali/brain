@@ -329,6 +329,8 @@ def green(api: Any, repo: str, sha: str) -> tuple[int | None, str | None]:
     pr = made[0]
     raw_num = pr.get("number")
     number = raw_num if isinstance(raw_num, int) and not isinstance(raw_num, bool) and raw_num > 0 else None
+    if number is None:
+        return None, "its pull request has no valid number"
     head = pr.get("head_sha")
     if not isinstance(head, str) or not head:
         return number, "its pull request names no head"
