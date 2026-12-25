@@ -119,6 +119,15 @@ def _post_dict(raw: Any) -> dict[str, Any]:
     return {}
 
 
+def _is_json_object(raw: Any) -> bool:
+    if not isinstance(raw, str):
+        return False
+    try:
+        return isinstance(json.loads(raw), Mapping)
+    except ValueError:
+        return False
+
+
 def replyable(conn: sqlite3.Connection, text: Any, conversation_id: Any = None, post_id: Any = None, post: Any = None) -> bool:
     """Whether X will take an API reply to this mention: the author tagged the
     account in the post's text (`posting_rules.tags_account`, the rule the
@@ -253,9 +262,10 @@ def screen_queued(conn, counts: dict[str, int]) -> None:
             post["authorUsername"] = row["author_username"]
         verdict = _screen(post)
         status, note, hold_id = ("pending", None, None) if verdict.kind == "allow" else ("held", verdict.reason, verdict.hold_id)
+        stored_post = row["post"] if _is_json_object(row["post"]) else json.dumps(post, ensure_ascii=False)
         changed = conn.execute(
-            "UPDATE x_mentions SET status = ?, note = ?, hold_id = ?, updated_at = ? WHERE id = ? AND status = 'unscreened'",
-            (status, note, hold_id, hand.now(), row["id"]),
+            "UPDATE x_mentions SET status = ?, post = ?, note = ?, hold_id = ?, updated_at = ? WHERE id = ? AND status = 'unscreened'",
+            (status, stored_post, note, hold_id, hand.now(), row["id"]),
         ).rowcount
         if changed:
             counts[status] += 1
@@ -371,8 +381,10 @@ def ingest(max_results: int | None = None, offer: bool = True, x: XApi | None = 
                         # The rest would fail the same way; the next run retries.
                         failed = str(exc)
                         break
+                    stored_post = pending["post"] if _is_json_object(pending["post"]) else json.dumps(post, ensure_ascii=False)
                     conn.execute(
-                        "UPDATE x_mentions SET status = 'offered', updated_at = ? WHERE id = ?", (hand.now(), pending["id"])
+                        "UPDATE x_mentions SET status = 'offered', post = ?, updated_at = ? WHERE id = ?",
+                        (stored_post, hand.now(), pending["id"]),
                     )
                     offered += 1
         finally:

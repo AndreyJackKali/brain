@@ -41,6 +41,21 @@ class MentionsSafety759Test(Scratch):
         self.x.route("GET", MENTIONS, {"meta": {"result_count": 0}})
         out = mentions.ingest()
         self.assertEqual((out["screened"], out["offered"]), ({"pending": 1}, 2))
+        import json
+        from teeny_hands.x import posting_rules
+
+        conn = mentions._db()
+        try:
+            rows = conn.execute("SELECT id, status, post FROM x_mentions WHERE id IN ('51', '52') ORDER BY id").fetchall()
+            self.assertEqual(len(rows), 2)
+            for row in rows:
+                self.assertEqual(row["status"], "offered")
+                parsed = json.loads(row["post"])
+                self.assertIsInstance(parsed, dict)
+                self.assertEqual(parsed["id"], row["id"])
+                self.assertIsInstance(posting_rules.cold_reply(conn, parsed, {"id": "1000"}), bool)
+        finally:
+            conn.close()
 
     def test_db_connections_close_across_operations_even_on_errors(self):
         real_db = mentions._db
