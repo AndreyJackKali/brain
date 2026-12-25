@@ -11,6 +11,9 @@ class Tags761SafetyTest(unittest.TestCase):
         rest, got = tags.split({"text": "gm", "format": "  Finding_1 ", "experiment": " 42 "})
         self.assertEqual(rest, {"text": "gm"})
         self.assertEqual(got, {"format": "finding_1", "experiment": 42})
+        max_id = 9223372036854775807
+        self.assertEqual(tags.split({"experiment": max_id})[1]["experiment"], max_id)
+        self.assertEqual(tags.split({"experiment": str(max_id)})[1]["experiment"], max_id)
 
     def test_split_rejects_control_chars_and_newlines_in_format(self) -> None:
         for bad_fmt in ("\x1ffinding\x1e", "finding\n", "finding\x85", "finding\ud800", "", "1bad", "a" * 33):
