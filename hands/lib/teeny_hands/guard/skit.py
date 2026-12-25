@@ -534,10 +534,8 @@ def _keep(skit: dict[str, Any], words: str, story: Any, stage: str, verdict: dic
     record, never the verdict."""
     try:
         story_id = (story or {}).get("id") if isinstance(story, dict) else None
-        if story_id is not None and not isinstance(story_id, (str, int)) or isinstance(story_id, bool):
-            story_id = str(story_id)
-        if isinstance(story_id, str):
-            story_id = _utf8(story_id)[:200]
+        if story_id is not None:
+            story_id = _utf8(str(story_id))[:200]
         conn = hand.db()
         try:
             conn.executescript(_SCHEMA)
