@@ -16,6 +16,8 @@ newest first, and stops at the first 429.
 
 from __future__ import annotations
 
+import math
+
 import json
 from typing import Any, Mapping
 
@@ -46,9 +48,13 @@ def _due(age: float) -> int | None:
 
 
 def _int(value: Any) -> int | None:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    if isinstance(value, bool):
         return None
-    return int(value)
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value) if math.isfinite(value) else None
+    return None
 
 
 def _score(node: Mapping[str, Any]) -> int | None:
@@ -105,6 +111,8 @@ _COLUMNS = ("checkpoint", "at", "score", "comment_count", "verification_status")
 def listing(days: int = 7) -> Json:
     """The latest row of each write measured in the last `days`, newest
     write first: a post with its title, a comment with its post's id."""
+    if isinstance(days, bool) or not isinstance(days, int) or days < 1 or days > 365_000:
+        raise hand.HandError("days must be an integer between 1 and 365000")
     conn = rules.db()
     try:
         rows = conn.execute(
@@ -139,7 +147,13 @@ def refresh(api: RestApi | None = None) -> Json:
         done = _recorded(conn)
         due = []
         for target in _targets(conn):
-            checkpoint = _due(now - float(target["at"]))
+            try:
+                at_val = float(target["at"])
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if not math.isfinite(at_val):
+                continue
+            checkpoint = _due(now - at_val)
             if checkpoint is not None and checkpoint > done.get((target["kind"], str(target["target_id"])), 0):
                 due.append((target, checkpoint))
         out: Json = {"recorded": [], "missing": [], "errors": [], "left": max(0, len(due) - MAX_FETCHES),
@@ -254,7 +268,7 @@ def _comments_by_target(conn, since: float, until: float) -> tuple[int, int]:
     for row in rows:
         try:
             detail = json.loads(row["detail"] or "{}")
-        except ValueError:
+        except (TypeError, ValueError, RecursionError):
             detail = {}
         own += bool(row["own"] or (isinstance(detail, dict) and detail.get("own_post") is True))
     return len(rows) - own, own
