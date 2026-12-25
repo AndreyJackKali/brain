@@ -55,7 +55,7 @@ class BriefsSafetyTest(unittest.TestCase):
 
     def test_non_dict_or_idless_x_output_raises_hand_error_and_keeps_brief_open(self) -> None:
         bid = briefs.add("ship it")["brief"]["id"]
-        for out in ("null", "[]", '"oops"', "", '{"ok": true}'):
+        for out in ("null", "[]", '"oops"', "", '{"ok": true}', '{"id": []}', '{"id": {}}'):
             self._write_x(f"printf '%s\\n' '{out}'")
             with self.subTest(stdout=out), self.assertRaises(hand.HandError):
                 briefs.post({"id": bid, "text": "shipped"})

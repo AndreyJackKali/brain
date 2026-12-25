@@ -234,7 +234,7 @@ def post(body: Any) -> Json:
             if result.get("dry_run"):
                 return {"brief": brief_id, "x": result, "marked": False}
             raw_post_id = result.get("id")
-            post_id = str(raw_post_id).strip() if raw_post_id is not None and not isinstance(raw_post_id, bool) else ""
+            post_id = str(raw_post_id).strip() if isinstance(raw_post_id, (str, int)) and not isinstance(raw_post_id, bool) else ""
             if not post_id:
                 raise hand.HandError("hands/x post exited 0 without returning a post id")
             with hand.transaction(conn):
