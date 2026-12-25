@@ -81,7 +81,7 @@ class TelegramSafetyTest(unittest.TestCase):
                     "chat": {"id": 999, "type": "private"},
                     "from": "not-a-dict",
                     "text": "hello from broken sender",
-                    "date": {"bad": "date"},
+                    "date": 10**400,
                 },
             },
             {
