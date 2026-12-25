@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lib"))
 
 from teeny_hands import hand  # noqa: E402
 from teeny_hands.guard import viewer  # noqa: E402
@@ -80,8 +80,28 @@ class RemakeStudySafetyTest(unittest.TestCase):
         got = study._reader(1)(raw)
         self.assertIsNotNone(got)
         refs = [p["ref"] for p in got["shots"][0]["people"]]
-        self.assertEqual(len(refs), 3)
-        self.assertEqual(len(set(refs)), 3)
+        self.assertEqual(refs, ["B", "A", "C"])
+
+        # An earlier invalid ref must not take a later person's valid ref ("A").
+        raw_preserve = {
+            "shots": [
+                {
+                    "people": [
+                        {"ref": "invalid", "looks": "tall", "position": "left", "action": "stands"},
+                        {"ref": "A", "looks": "short", "position": "right", "action": "waves"},
+                    ],
+                    "setting": "room",
+                    "motion": "still",
+                    "camera": "wide",
+                    "speech": "",
+                }
+            ],
+            "summary": "two people",
+            "flags": flags,
+        }
+        got_preserve = study._reader(1)(raw_preserve)
+        self.assertIsNotNone(got_preserve)
+        self.assertEqual([p["ref"] for p in got_preserve["shots"][0]["people"]], ["B", "A"])
 
     def test_non_dict_probe_refuses_under_fetch_rule(self) -> None:
         for bad_probe in (None, [], "bad"):
@@ -103,13 +123,18 @@ class RemakeStudySafetyTest(unittest.TestCase):
             "shots": [{"n": 1, "seconds": 3.0, "frame": "state/media/remake/tt-7300/shot-1.jpg"}],
         }
         (folder / "study.json").write_text(json.dumps(payload), encoding="utf-8")
-        # Missing source.mp4 / shot-1.jpg / audio.m4a must invalidate the cache.
-        self.assertIsNone(study._cached("tt-7300"))
-        for fname in ("source.mp4", "audio.m4a", "shot-1.jpg"):
+        required = ("source.mp4", "audio.m4a", "shot-1.jpg")
+        for fname in required:
             (folder / fname).write_bytes(b"ok")
         got = study._cached("tt-7300")
         self.assertIsNotNone(got)
         self.assertTrue(got["cached"])
+        for missing in required:
+            with self.subTest(missing=missing):
+                (folder / missing).unlink()
+                self.assertIsNone(study._cached("tt-7300"))
+                (folder / missing).write_bytes(b"ok")
+                self.assertIsNotNone(study._cached("tt-7300"))
 
     def test_keep_does_not_chmod_symlink_targets_and_assemble_guards_non_finite_cost(self) -> None:
         secret = self.root / "secret.txt"

@@ -196,18 +196,19 @@ def _screen_reading(reading: Json) -> list[str]:
 # --- the reading ------------------------------------------------------------------------------
 
 
-def _person(raw: Any, index: int, used_refs: set[str] | None = None) -> Json | None:
+def _person(raw: Any, index: int, used_refs: set[str] | None = None, *, keep_ref: bool | None = None) -> Json | None:
     if not isinstance(raw, dict):
         return None
     ref = raw.get("ref")
     taken = used_refs if used_refs is not None else set()
-    if not isinstance(ref, str) or not _REF.fullmatch(ref) or ref in taken:
+    valid = keep_ref if keep_ref is not None else (isinstance(ref, str) and bool(_REF.fullmatch(ref)) and ref not in taken)
+    if not valid:
         preferred = chr(65 + index) if 0 <= index < 26 else "A"
         if preferred not in taken:
             ref = preferred
         else:
             ref = next((chr(65 + i) for i in range(26) if chr(65 + i) not in taken), preferred)
-    taken.add(ref)
+    taken.add(ref)  # type: ignore[arg-type]
     return {"ref": ref,
             "looks": clean_text(raw.get("looks"), CAPS["looks"]), "position": clean_text(raw.get("position"), CAPS["position"]),
             "action": clean_text(raw.get("action"), CAPS["action"])}
@@ -225,8 +226,19 @@ def _reader(n: int) -> Callable[[Any], Json | None]:
         for raw in answer["shots"]:
             if not isinstance(raw, dict) or not isinstance(raw.get("people"), list):
                 return None
+            raw_people = raw["people"][:MAX_PEOPLE]
             used_refs: set[str] = set()
-            people = [p for p in (_person(r, i, used_refs) for i, r in enumerate(raw["people"][:MAX_PEOPLE])) if p]
+            valid_indices: set[int] = set()
+            for idx, item in enumerate(raw_people):
+                cand_ref = item.get("ref") if isinstance(item, dict) else None
+                if isinstance(cand_ref, str) and _REF.fullmatch(cand_ref) and cand_ref not in used_refs:
+                    used_refs.add(cand_ref)
+                    valid_indices.add(idx)
+            people = [
+                p
+                for idx, item in enumerate(raw_people)
+                if (p := _person(item, idx, used_refs, keep_ref=idx in valid_indices))
+            ]
             shots.append({"people": people, **{k: clean_text(raw.get(k), CAPS[k]) for k in ("setting", "motion", "camera", "speech")}})
         return {"shots": shots, "summary": clean_text(answer.get("summary"), CAPS["summary"]),
                 "flags": {name: flags[name] for name in FLAGS}}
