@@ -30,7 +30,7 @@ class WebsitesSafetyTest(unittest.TestCase):
         self.assertTrue(websites.allowed("https://example.com:443/ok", ["example.com"]))
 
     def test_non_string_and_control_char_urls_fail_cleanly_without_crashing(self) -> None:
-        for bad in (None, 123, b"https://example.com/ok", ["https://example.com"], " https://example.com/ok", "https://example.com/ok\r\n"):
+        for bad in (None, 123, b"https://example.com/ok", ["https://example.com"], " https://example.com/ok", "https://example.com/ok\r\n", "https://example.com/a\x00b", "https://example.com/a\x7fb"):
             with self.subTest(url=repr(bad)):
                 self.assertIsNotNone(websites.open_web(bad))  # type: ignore[arg-type]
                 self.assertFalse(websites.allowed(bad, ["example.com"]))  # type: ignore[arg-type]
