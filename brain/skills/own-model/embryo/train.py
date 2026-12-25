@@ -323,6 +323,17 @@ def main() -> None:
         opt = torch.optim.AdamW(trainable, lr=LR1, weight_decay=0.01)
         if st["opt"]:
             opt.load_state_dict(st["opt"])
+        def eval1():
+            e = eval_books(model)
+            loss_row("books", st["step"], None, e)
+            if e < st["best"] - 1e-4:
+                st["best"], st["best_snap"], st["bad"] = e, snapshot(), 0
+                torch.save(st["best_snap"], f"{OUT}/best1.pt")
+            else:
+                st["bad"] += 1
+            log(event="eval1", step=st["step"], books=e, best=st["best"], bad=st["bad"])
+            return st["bad"] >= 3
+
         run = []
         while st["step"] < STEPS1:
             st["step"] += 1
@@ -330,26 +341,18 @@ def main() -> None:
                 g["lr"] = lr_at(st["step"], STEPS1, LR1)
             x = book_batch(BS)
             loss = model(input_ids=x, labels=x).loss
+            run.append(loss.item())
             loss.backward()
             torch.nn.utils.clip_grad_norm_(trainable, 1.0)
             opt.step()
             opt.zero_grad(set_to_none=True)
-            run.append(loss.item())
             if st["step"] % 10 == 0:
                 loss_row("books", st["step"], float(np.mean(run[-10:])), None)
-            if should_eval_step(st["step"], STEPS1):
-                e = eval_books(model)
-                loss_row("books", st["step"], None, e)
-                if e < st["best"] - 1e-4:
-                    st["best"], st["best_snap"], st["bad"] = e, snapshot(), 0
-                    torch.save(st["best_snap"], f"{OUT}/best1.pt")
-                else:
-                    st["bad"] += 1
-                log(event="eval1", step=st["step"], books=e, best=st["best"], bad=st["bad"])
-                if st["bad"] >= 3:
-                    break
-            if st["step"] < STEPS1 and out_of_time():
-                stop_for_now(opt)
+            if should_eval_step(st["step"], STEPS1) and eval1():
+                break
+            if out_of_time():
+                if st["step"] < STEPS1:
+                    stop_for_now(opt)
         restore(st["best_snap"])
         after = eval_chat(model)
         st.update(stage=2, step=0, opt=None, books_after_stage1=st["best"], chat_after_stage1=after, bad=0)
@@ -363,6 +366,17 @@ def main() -> None:
         opt = torch.optim.AdamW(trainable, lr=LR2, weight_decay=0.01)
         if st["opt"]:
             opt.load_state_dict(st["opt"])
+        def eval2():
+            e = eval_chat(model)
+            loss_row("chat", st["step"], None, e["voice"])
+            if e["voice"] < st["best"] - 1e-4:
+                st["best"], st["best_snap"], st["bad"] = e["voice"], snapshot(), 0
+                torch.save(st["best_snap"], f"{OUT}/best2.pt")
+            else:
+                st["bad"] += 1
+            log(event="eval2", step=st["step"], **e, best=st["best"], bad=st["bad"])
+            return st["bad"] >= 4
+
         run = []
         while st["step"] < STEPS2:
             st["step"] += 1
@@ -381,19 +395,11 @@ def main() -> None:
             opt.zero_grad(set_to_none=True)
             if st["step"] % 10 == 0 and run:
                 loss_row("chat", st["step"], float(np.mean(run[-8:])), None)
-            if should_eval_step(st["step"], STEPS2):
-                e = eval_chat(model)
-                loss_row("chat", st["step"], None, e["voice"])
-                if e["voice"] < st["best"] - 1e-4:
-                    st["best"], st["best_snap"], st["bad"] = e["voice"], snapshot(), 0
-                    torch.save(st["best_snap"], f"{OUT}/best2.pt")
-                else:
-                    st["bad"] += 1
-                log(event="eval2", step=st["step"], **e, best=st["best"], bad=st["bad"])
-                if st["bad"] >= 4:
-                    break
-            if st["step"] < STEPS2 and out_of_time():
-                stop_for_now(opt)
+            if should_eval_step(st["step"], STEPS2) and eval2():
+                break
+            if out_of_time():
+                if st["step"] < STEPS2:
+                    stop_for_now(opt)
         restore(st["best_snap"])
         st.update(stage=3, opt=None)
         save_state(opt)

@@ -90,7 +90,8 @@ class EmbryoTrainEdgeTest(unittest.TestCase):
         self.assertNotIn("train_ids + hold_ids", src)
         s2 = src.split("# ---- stage 2:", 1)[1]
         self.assertLess(s2.index('should_eval_step(st["step"], STEPS2)'), s2.index("stop_for_now(opt)"))
-        self.assertIn('if st["step"] < STEPS2 and out_of_time():', s2)
+        self.assertIn("if out_of_time():", s2)
+        self.assertIn('if st["step"] < STEPS2:', s2)
 
 
 if __name__ == "__main__":
