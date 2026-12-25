@@ -86,5 +86,39 @@ class DeskSafetyTest(unittest.TestCase):
             self.assertIsNone(desk.last_run("target", 0.0))
 
 
+    def test_run_keeps_valid_report_on_settle_oserror_for_retry(self) -> None:
+        desk_dir = desk.folder()
+        report_file = desk_dir / "tasks-done.json"
+        report_file.write_text('{"id": "t1"}', encoding="utf-8")
+
+        def boom(_rep):
+            raise OSError("disk full copying screenshot")
+
+        with self.assertRaises(OSError):
+            desk.run("tasks", settle=boom, claim=lambda _rej: {}, shape="{}")
+        self.assertTrue(report_file.is_file())
+        self.assertFalse((desk_dir / "tasks-done.rejected.json").exists())
+
+    def test_last_run_handles_huge_integer_timestamps_without_overflow(self) -> None:
+        from unittest import mock as _mock
+
+        class FakeStore:
+            Unavailable = RuntimeError
+
+            @staticmethod
+            def jobs():
+                return [{"id": "j1", "name": "beat"}]
+
+            @staticmethod
+            def runs():
+                return [
+                    {"job_id": "j1", "started_ms": 1_000, "finished_ms": 2_000, "seq": 1, "output": "older"},
+                    {"job_id": "j1", "started_ms": 10**400, "finished_ms": 10**400 + 1, "seq": 1, "output": "huge"},
+                ]
+
+        with _mock.patch.object(desk, "_cron_store", return_value=FakeStore):
+            self.assertIsNone(desk.last_run("beat", 10**401))
+            self.assertEqual(desk.last_run("beat", 0), "huge")
+
 if __name__ == "__main__":
     unittest.main()

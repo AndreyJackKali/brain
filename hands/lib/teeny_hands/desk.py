@@ -98,15 +98,25 @@ def run(name: str, settle: Callable[[Any], Mapping[str, Any]], claim: Callable[[
         discarded = f"{report_path.name} named no {OFFERED.get(name, name)} and none was offered"
     elif report_path.exists():
         try:
-            report = json.loads(report_path.read_text(encoding="utf-8"))
-            settled = dict(settle(report))
-            report_path.unlink()
-            rejected_path.unlink(missing_ok=True)
-            reason_path.unlink(missing_ok=True)
-        except (OSError, ValueError, RecursionError, hand.Refused, hand.HandError) as exc:
-            rejected = exc.reason if isinstance(exc, hand.Refused) else str(exc)
+            raw_report = report_path.read_text(encoding="utf-8")
+            report = json.loads(raw_report)
+            if not isinstance(report, Mapping):
+                raise ValueError("desk report must be a JSON object")
+        except (OSError, ValueError, RecursionError) as exc:
+            rejected = str(exc)
             os.replace(report_path, rejected_path)
             _write(reason_path, {"reason": rejected})
+        else:
+            try:
+                settled = dict(settle(report))
+            except (ValueError, RecursionError, hand.Refused, hand.HandError) as exc:
+                rejected = exc.reason if isinstance(exc, hand.Refused) else str(exc)
+                os.replace(report_path, rejected_path)
+                _write(reason_path, {"reason": rejected})
+            else:
+                report_path.unlink()
+                rejected_path.unlink(missing_ok=True)
+                reason_path.unlink(missing_ok=True)
     if rejected is None and not rejected_path.exists():
         # A reason with no refused report beside it is about an earlier job.
         # The agent lists this folder, and on 2026-11-22 the (since retired) builder took a
@@ -146,8 +156,20 @@ def _cron_store() -> Any:
     return module
 
 
+def _finite_number(value: Any) -> bool:
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return True
+    if isinstance(value, float):
+        return math.isfinite(value)
+    return False
+
+
 def _seq_num(value: Any) -> int:
     if isinstance(value, bool) or value is None:
+        return 0
+    if isinstance(value, str) and len(value.strip()) > 100:
         return 0
     try:
         return int(value)
@@ -159,10 +181,10 @@ def last_run(job: str, since: float) -> str | None:
     """What the newest ended run of the cron job JOB that started at or after
     SINCE said, whole: the agent's final message. None when there is none, or
     the core's cron history cannot be read. Read-only, as bin/crons reads it."""
-    if isinstance(since, bool) or not isinstance(since, (int, float)) or not math.isfinite(since):
+    if not _finite_number(since):
         return None
     try:
-        since_ms = int(since * 1000)
+        since_ms = since * 1000 if isinstance(since, int) else int(since * 1000)
     except (OverflowError, ValueError):
         return None
     store = _cron_store()
@@ -175,15 +197,13 @@ def last_run(job: str, since: float) -> str | None:
         r for r in runs
         if isinstance(r, Mapping)
         and str(r.get("job_id")) in ids
-        and isinstance(r.get("started_ms"), (int, float))
-        and not isinstance(r.get("started_ms"), bool)
-        and math.isfinite(r["started_ms"])
+        and _finite_number(r.get("started_ms"))
         and r["started_ms"] >= since_ms
         and r.get("finished_ms") is not None
     ]
     if not ended:
         return None
-    newest = max(ended, key=lambda r: (_seq_num(r.get("seq")), float(r["started_ms"])))
+    newest = max(ended, key=lambda r: (_seq_num(r.get("seq")), r["started_ms"]))
     said = str(newest.get("output") or "").strip()
     return said or None
 
