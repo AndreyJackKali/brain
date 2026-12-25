@@ -186,6 +186,32 @@ describe("x402_fetch", () => {
     expect(requests).toHaveLength(1);
   });
 
+  it("refuses a name that resolves to an IPv4-compatible or non-normalised IPv6 loopback", async () => {
+    const h = makeHarness({ env: MAINNET });
+    await setupWallet(h);
+    for (const address of ["::7f00:1", "0:0:0:0:0:0:0:1", "0000:0000:0000:0000:0000:0000:7f00:0001", "::ffff:127.0.0.1", "0:0:0:0:0:ffff:a00:1"]) {
+      const methods = (await import("../../src/wallet/index.js")).createMethods({ fetch: h.net.fetch, resolve: async () => [address] });
+      await expect(methods.x402_fetch!({ url: URL_, maxAmountAtomic: 5 }, h.ctx), address).rejects.toThrow(/destination refused/);
+    }
+  });
+
+  it("clamps a server's maxTimeoutSeconds to a whole number of seconds instead of crashing or signing a past deadline", async () => {
+    for (const maxTimeoutSeconds of [60.5, -5, 0, 1e9, Number.NaN as number]) {
+      const h = makeHarness({ env: MAINNET });
+      await setupWallet(h);
+      const { requests } = server(h, [evmAccept({ maxTimeoutSeconds })]);
+      const out = await fetch402(h);
+      expect(out.status, String(maxTimeoutSeconds)).toBe(200);
+      const header = JSON.parse(Buffer.from(requests[1]!.headers["payment-signature"]!, "base64").toString("utf8"));
+      // validAfter is signed 600 s before the wallet clock, validBefore that clock plus the timeout
+      const authorization = header.payload.authorization;
+      const window = Number(authorization.validBefore) - Number(authorization.validAfter) - 600;
+      expect(Number.isInteger(window), String(maxTimeoutSeconds)).toBe(true);
+      expect(window, String(maxTimeoutSeconds)).toBeGreaterThanOrEqual(1);
+      expect(window, String(maxTimeoutSeconds)).toBeLessThanOrEqual(300);
+    }
+  });
+
   it("guards the destination and the request", async () => {
     const h = makeHarness({ env: MAINNET });
     await setupWallet(h);
@@ -193,6 +219,10 @@ describe("x402_fetch", () => {
     await expect(fetch402(h, { url: "https://localhost/x" })).rejects.toThrow(/destination refused/);
     await expect(fetch402(h, { url: "https://10.1.2.3/x" })).rejects.toThrow(/destination refused/);
     await expect(fetch402(h, { url: "https://[::1]/x" })).rejects.toThrow(/destination refused/);
+    // IPv4-compatible and zero-padded spellings of loopback and the v4-mapped hex form are private too
+    for (const host of ["[::7f00:1]", "[::127.0.0.1]", "[::a00:1]", "[::ffff:7f00:1]", "[::ffff:a9fe:a9fe]", "[::]", "[fe80::1]", "[fd00::1]"]) {
+      await expect(fetch402(h, { url: `https://${host}/x` }), host).rejects.toThrow(/destination refused/);
+    }
     await expect(fetch402(h, { url: "https://169.254.169.254/latest" })).rejects.toThrow(/destination refused/);
     h.env({});
     const rebound = makeHarness({ env: MAINNET });
