@@ -52,8 +52,9 @@ class BeatAsksSafetyTest(unittest.TestCase):
     def test_refresh_handles_unicode_digits_and_i64_overflow_refs_without_crashing(self) -> None:
         beat_asks.record("hand_to_mind", "request:²", "unicode superscript digit")
         beat_asks.record("queue_task", "task:" + "9" * 30, "overflow task id")
+        beat_asks.record("queue_task", "task:" + "9" * 5000, "over str digits limit")
         closed = beat_asks.refresh()
-        self.assertEqual(len(closed), 2)
+        self.assertEqual(len(closed), 3)
         self.assertTrue(all(c["ended"] == "its ref names no ledger" for c in closed))
 
     def test_closed_since_rejects_bool_or_non_finite_timestamps(self) -> None:

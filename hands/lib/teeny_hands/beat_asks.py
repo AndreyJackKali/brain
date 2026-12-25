@@ -98,7 +98,7 @@ def _utf8(text: str) -> str:
 
 
 def _ledger_id(key: str) -> int | None:
-    if not (key.isascii() and key.isdigit()):
+    if not (0 < len(key) <= 20 and key.isascii() and key.isdigit()):
         return None
     val = int(key)
     return val if 0 <= val <= _I64_MAX else None
