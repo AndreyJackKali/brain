@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import subprocess
@@ -41,11 +42,25 @@ class UpstreamSafetyTest(unittest.TestCase):
         hand._ENV_CACHE = None
         self.tmp.cleanup()
 
-    def test_pin_and_check_lock_reject_non_dict_entries_with_hand_error(self) -> None:
-        (self.root / "core" / "package.json").write_text('{"dependencies": ["bad"]}', encoding="utf-8")
-        (self.root / "core" / "package-lock.json").write_text('{"packages": "bad"}', encoding="utf-8")
-        with self.assertRaises(hand.HandError):
-            cli.pin()
+    def test_pin_and_check_lock_reject_each_non_dict_shape_independently(self) -> None:
+        valid_pkg = '{"dependencies": {"openclaw": "2026.11.10"}}'
+        valid_lock = json.dumps({
+            "packages": {
+                "": {"dependencies": {"openclaw": "2026.11.10"}},
+                "node_modules/openclaw": {"version": "2026.11.10"},
+            }
+        })
+
+        for label, pkg_text, lock_text in (
+            ("bad_dependencies", '{"dependencies": ["bad"]}', valid_lock),
+            ("bad_packages", valid_pkg, '{"packages": "bad"}'),
+            ("bad_openclaw_entry", valid_pkg, '{"packages": {"node_modules/openclaw": "bad"}}'),
+        ):
+            with self.subTest(case=label):
+                (self.root / "core" / "package.json").write_text(pkg_text, encoding="utf-8")
+                (self.root / "core" / "package-lock.json").write_text(lock_text, encoding="utf-8")
+                with self.assertRaises(hand.HandError):
+                    cli.pin()
 
         bad_lock = json.dumps({
             "packages": {
@@ -55,6 +70,36 @@ class UpstreamSafetyTest(unittest.TestCase):
         })
         with self.assertRaises(hand.HandError):
             cli._check_lock(bad_lock, "2026.11.12")  # noqa: SLF001
+
+    def test_propose_rechecks_duplicate_inside_lock_when_race_inserts_row_during_fetch(self) -> None:
+        (self.root / "core" / "package.json").write_text('{"dependencies": {"openclaw": "2026.11.10"}}', encoding="utf-8")
+        (self.root / "core" / "package-lock.json").write_text(
+            json.dumps({"packages": {"node_modules/openclaw": {"version": "2026.11.10"}}}),
+            encoding="utf-8",
+        )
+
+        class FakeGh:
+            def call(self, method, path, body=None):
+                if "releases/tags/v2026.11.12" in path:
+                    return {"html_url": "https://github.com/openclaw/openclaw/releases/tag/v2026.11.12", "body": "fix"}
+                raise AssertionError(f"unexpected GitHub write/read after lock check: {method} {path}")
+
+        def racing_fetch():
+            conn = hand.open_db(cli._SCHEMA)  # noqa: SLF001
+            try:
+                with hand.transaction(conn):
+                    conn.execute(
+                        "INSERT INTO pin_proposals (tag, at, repo, number) VALUES (?, ?, ?, ?)",
+                        ("2026.11.12", T0, "tiny-terminal/brain", 99),
+                    )
+            finally:
+                conn.close()
+            return {"version": "2026.11.12"}
+
+        with mock.patch("teeny_hands.gh.actions.open_pr", side_effect=AssertionError("must not open PR")), \
+             self.assertRaises(hand.Refused) as ctx:
+            cli.propose(None, {"version": "2026.11.12", "why": "security update"}, gh=FakeGh(), fetch=racing_fetch)
+        self.assertEqual(ctx.exception.detail.get("rule"), "once")
 
     def test_contents_push_bump_and_npm_lock_wrap_decode_list_ref_and_subprocess_errors(self) -> None:
         class BadApi:
@@ -69,11 +114,9 @@ class UpstreamSafetyTest(unittest.TestCase):
         class ListRefApi:
             def call(self, method, path, body=None):
                 if "contents/core/package.json" in path:
-                    import base64
                     raw = base64.b64encode(b'{"dependencies":{"openclaw":"2026.11.10"}}').decode()
                     return {"content": raw, "sha": "s1"}
                 if "contents/core/package-lock.json" in path:
-                    import base64
                     raw = base64.b64encode(b'{}').decode()
                     return {"content": raw, "sha": "s2"}
                 if "git/ref/heads/main" in path:
