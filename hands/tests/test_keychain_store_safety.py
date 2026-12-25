@@ -46,10 +46,26 @@ class KeychainStoreSafetyTest(unittest.TestCase):
             with self.subTest(bad_handle=bad), self.assertRaises(hand.HandError):
                 store.handle(bad)
 
-    def test_db_tightens_loose_existing_file_permissions_to_0600(self) -> None:
+    def test_db_creates_fresh_file_at_0600_before_sqlite_connect_and_tightens_existing(self) -> None:
+        import sqlite3
+        from unittest import mock
+
         db_path = self.root / "state" / "keychain.db"
-        db_path.parent.mkdir(parents=True, exist_ok=True)
-        db_path.touch()
+        real_connect = sqlite3.connect
+        modes_at_connect: list[int] = []
+
+        def spy_connect(target, *args, **kwargs):
+            modes_at_connect.append(Path(target).stat().st_mode & 0o777)
+            return real_connect(target, *args, **kwargs)
+
+        old_umask = os.umask(0o000)
+        try:
+            with mock.patch("teeny_hands.keychain.store.sqlite3.connect", side_effect=spy_connect):
+                store.create("fresh.example.com", "teeny")
+        finally:
+            os.umask(old_umask)
+        self.assertEqual(modes_at_connect, [0o600])
+
         os.chmod(db_path, 0o644)
         store.create("example.com", "teeny")
         self.assertEqual(db_path.stat().st_mode & 0o777, 0o600)
