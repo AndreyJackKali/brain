@@ -114,7 +114,9 @@ def _account(conn: sqlite3.Connection, report: Mapping[str, Any], found: Json | 
         "INSERT INTO reddit_account (handle, karma_post, karma_comment, age_days, checked_at) VALUES (?, ?, ?, ?, ?)"
         " ON CONFLICT(handle) DO UPDATE SET karma_post = coalesce(excluded.karma_post, reddit_account.karma_post),"
         " karma_comment = coalesce(excluded.karma_comment, reddit_account.karma_comment),"
-        " age_days = coalesce(excluded.age_days, reddit_account.age_days), checked_at = excluded.checked_at",
+        # An age kept from before grows by the time since it was read, as checked_at moves on.
+        " age_days = coalesce(excluded.age_days, reddit_account.age_days"
+        f" + (excluded.checked_at - reddit_account.checked_at) / {rules.DAY}), checked_at = excluded.checked_at",
         (handle, _int(karma.get("post")), _int(karma.get("comment")), _days(report.get("age_days")), hand.now()),
     )
     return True

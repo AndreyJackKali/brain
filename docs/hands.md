@@ -1172,7 +1172,8 @@ The operator works on old.reddit.com and types `text` exactly (`tasks`
 RULES). When settling a completed task, unusable or out-of-range account
 metrics (`karma` outside signed 64-bit SQLite bounds, non-finite/negative
 `age_days`, or malformed strings) are omitted without rolling back the
-settled permalink or row status.
+settled permalink or row status. An `age_days` kept from an earlier read is
+carried forward by the time since that read.
 
 | Verb | | Does |
 |---|---|---|

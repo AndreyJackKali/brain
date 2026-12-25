@@ -7,7 +7,7 @@ from __future__ import annotations
 from teeny_hands.reddit import actions, ledger, rules
 from teeny_hands.tasks import queue
 
-from .support import COMMENT, THREAD, Scratch
+from .support import COMMENT, DAY, T0, THREAD, Scratch
 
 
 class SettleTest(Scratch):
@@ -64,6 +64,18 @@ class SettleTest(Scratch):
                     conn.close()
                 self.assertEqual((kept[0], kept[1]), (expected_karma, -12))
                 self.assertEqual(kept[2], expected_age)
+
+    def test_an_age_it_keeps_still_grows_with_the_clock(self):
+        def report(day: float, **said) -> float:
+            self.at(T0 + day * DAY)
+            ledger.settle(0, "ok", {"handle": "teenydroid", "karma": {"comment": 1}, **said})
+            return rules.account()["age_days"]
+
+        self.assertEqual(report(0, age_days=100), 100.0)
+        self.assertEqual(report(3, age_days=10**400), 103.0)
+        self.assertEqual(report(5), 105.0)
+        # A usable age is a new reading, taken as it is.
+        self.assertEqual(report(6, age_days=90), 90.0)
 
     def test_a_failed_task_marks_its_rows_failed(self):
         self.seen(THREAD)
