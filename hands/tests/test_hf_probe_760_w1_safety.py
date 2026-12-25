@@ -46,8 +46,11 @@ class _FakeTokenizer:
 
 
 class _FakeModel:
+    instances: list["_FakeModel"] = []
+
     def __init__(self) -> None:
         self.calls: list[dict] = []
+        _FakeModel.instances.append(self)
 
     @classmethod
     def from_pretrained(cls, staged: str, **kwargs) -> "_FakeModel":
@@ -58,8 +61,9 @@ class _FakeModel:
         return None
 
     def generate(self, ids: _FakeIds, **kwargs) -> list[list[int]]:
+        recorded = dict(kwargs)
         kwargs["mutated"] = True
-        self.calls.append(dict(kwargs))
+        self.calls.append(recorded)
         return [ids.to_list() + [ord("o"), ord("k")]]
 
 
@@ -75,7 +79,8 @@ class HfProbe760SafetyTest(unittest.TestCase):
         os.environ.update(self._env)
         self.tmp.cleanup()
 
-    def run_probe(self, argv: list[str], stdin_text: str) -> tuple[int, str, str, list[int]]:
+    def run_probe(self, argv: list[str], stdin_text: str) -> tuple[int, str, str, list[int], list[dict]]:
+        _FakeModel.instances = []
         threads_seen: list[int] = []
         fake_torch = types.ModuleType("torch")
         fake_torch.set_num_threads = lambda n: threads_seen.append(n)
@@ -95,18 +100,36 @@ class HfProbe760SafetyTest(unittest.TestCase):
             contextlib.redirect_stderr(err),
         ):
             code = probe.main(argv)
-        return code, out.getvalue(), err.getvalue(), threads_seen
+        calls = _FakeModel.instances[0].calls if _FakeModel.instances else []
+        return code, out.getvalue(), err.getvalue(), threads_seen, calls
 
     def test_valid_probe_clamps_bounds_and_handles_bad_probe_threads_env(self) -> None:
         for env_val, expected_threads in (("", 8), ("bad", 8), ("\u0668", 8), ("0", 1), ("99", 32), ("1" * 5000, 8)):
             os.environ["PROBE_THREADS"] = env_val
             payload = json.dumps({"prompts": ["hi", ""], "samples": None, "max_new_tokens": 500})
-            code, stdout, stderr, threads_seen = self.run_probe(["probe.py", self.staged], payload)
+            code, stdout, stderr, threads_seen, calls = self.run_probe(["probe.py", self.staged], payload)
             self.assertEqual(code, 0, stderr)
             self.assertEqual(threads_seen, [expected_threads])
+            self.assertEqual(len(calls), 4)
+            self.assertTrue(all(c["max_new_tokens"] == 256 and c["pad_token_id"] == 2 for c in calls))
+            self.assertEqual([c["do_sample"] for c in calls], [False, True, True, True])
             got = json.loads(stdout)
             self.assertEqual(len(got["outputs"]), 4)
             self.assertTrue(all(item == {"prompt": "hi", "text": "ok"} for item in got["outputs"]))
+
+        for raw_samples, raw_tokens, expected_runs, expected_tokens in (
+            (-3, 0, 1, 1),
+            ("0", "-10", 1, 1),
+            (25, "999", 11, 256),
+        ):
+            payload = json.dumps({"prompts": ["hi"], "samples": raw_samples, "max_new_tokens": raw_tokens})
+            code, stdout, stderr, _, calls = self.run_probe(["probe.py", self.staged], payload)
+            self.assertEqual(code, 0, stderr)
+            self.assertEqual(len(calls), expected_runs)
+            self.assertEqual(calls[0]["do_sample"], False)
+            self.assertTrue(all(c["do_sample"] is True for c in calls[1:]))
+            self.assertTrue(all(c["max_new_tokens"] == expected_tokens for c in calls))
+            self.assertEqual(len(json.loads(stdout)["outputs"]), expected_runs)
 
     def test_rejects_bad_argv_and_non_directory_staged_path(self) -> None:
         file_path = str(Path(self.tmp.name) / "file.txt")
@@ -120,11 +143,12 @@ class HfProbe760SafetyTest(unittest.TestCase):
             ["probe.py", file_path],
             ["probe.py", str(Path(self.tmp.name) / "missing")],
         ):
-            code, stdout, stderr, threads_seen = self.run_probe(bad_argv, '{"prompts": ["hi"]}')
+            code, stdout, stderr, threads_seen, calls = self.run_probe(bad_argv, '{"prompts": ["hi"]}')
             self.assertEqual(code, 2, bad_argv)
             self.assertEqual(stdout, "")
             self.assertIn("probe:", stderr)
             self.assertEqual(threads_seen, [])
+            self.assertEqual(calls, [])
 
     def test_rejects_malformed_json_prompts_and_numeric_params(self) -> None:
         bad_payloads = (
@@ -144,11 +168,12 @@ class HfProbe760SafetyTest(unittest.TestCase):
             '{"prompts": ["hi"], "max_new_tokens": "abc"}',
         )
         for raw in bad_payloads:
-            code, stdout, stderr, threads_seen = self.run_probe(["probe.py", self.staged], raw)
+            code, stdout, stderr, threads_seen, calls = self.run_probe(["probe.py", self.staged], raw)
             self.assertEqual(code, 2, raw[:60])
             self.assertEqual(stdout, "")
             self.assertIn("probe:", stderr)
             self.assertEqual(threads_seen, [])
+            self.assertEqual(calls, [])
 
 
 if __name__ == "__main__":
