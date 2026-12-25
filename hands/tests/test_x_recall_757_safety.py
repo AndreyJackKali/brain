@@ -39,6 +39,7 @@ class XRecallSafetyTest(unittest.TestCase):
             conn.execute("INSERT INTO x_posts VALUES ('p1', 'post', 'root post', 'nan', NULL)")
             conn.execute("INSERT INTO x_mentions VALUES ('m1', 'p1', 'alice', 'hi one', 'not-iso', 'nan', 'offered')")
             conn.execute("INSERT INTO x_mentions VALUES ('m2', 'p1', 'bob', 'hi two', '2026-09-14T10:00:00Z', ?, 'offered')", (T0 - 60,))
+            conn.execute("INSERT INTO x_mentions VALUES ('m3', 'p1', 'ALICE', 'hi newer', '2026-09-14T10:05:00Z', ?, 'offered')", (T0 - 10,))
             conn.execute("INSERT INTO x_cache VALUES ('post:c_deep', '{}')")
             conn.commit()
         finally:
@@ -72,7 +73,7 @@ class XRecallSafetyTest(unittest.TestCase):
         self.assertEqual(recall.thread_authors("p1", most=-1), [])
         self.assertEqual(recall.thread_authors("p1", most=False), [])
         # 'alice' wrote earlier than 'bob', but 'ALICE' in `first` must still prioritize her case-insensitively!
-        self.assertEqual(recall.thread_authors("p1", most=2, first={"ALICE"}), ["alice", "bob"])
+        self.assertEqual(recall.thread_authors("p1", most=3, first={"alice"}), ["ALICE", "bob"])
 
 
 if __name__ == "__main__":
