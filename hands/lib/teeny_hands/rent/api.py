@@ -74,7 +74,7 @@ def _retry_after(value: Any) -> float | None:
 
 
 def _clip(text: Any, key: str) -> str:
-    out = str(text or "")
+    out = str(text or "").encode("utf-8", "replace").decode("utf-8")
     if key:
         out = out.replace(key, "[the key]")
     return out.strip()[:_MESSAGE_CHARS]

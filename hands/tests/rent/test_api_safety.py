@@ -46,6 +46,7 @@ class RentApiSafetyTest(unittest.TestCase):
     def test_clip_does_not_corrupt_text_when_key_is_empty(self):
         self.assertEqual(api._clip("boom", ""), "boom")
         self.assertEqual(api._clip("bad rah_secret_123 here", "rah_secret_123"), "bad [the key] here")
+        self.assertEqual(api._clip("err\ud800msg", "k"), "err?msg")
 
     def test_retry_after_rejects_bool_non_finite_negative_and_strings(self):
         self.assertEqual(api._retry_after(0), 0.0)
