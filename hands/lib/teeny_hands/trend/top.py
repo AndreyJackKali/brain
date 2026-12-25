@@ -27,14 +27,17 @@ Json = dict[str, Any]
 
 #: Cache files kept; the oldest go first.
 KEEP = 48
-_KEY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:_.-]{0,63}$")
+_KEY = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9:_.-]{0,63}\Z")
 _SPACE = re.compile(r"\s+")
 #: How long a post's text may be, in characters.
 POST_CHARS = 400
 
 
 def _clean(value: Any, limit: int) -> str:
-    return _SPACE.sub(" ", value).strip()[:limit] if isinstance(value, str) else ""
+    if not isinstance(value, str):
+        return ""
+    safe = value.encode("utf-8", "replace").decode("utf-8")
+    return _SPACE.sub(" ", safe).strip()[:limit]
 
 
 def _screened(*texts: str) -> bool:
@@ -51,7 +54,7 @@ def _screened(*texts: str) -> bool:
 def story_row(row: Json) -> Json | None:
     """One leaderboard row as a story, or None when it has no id or title."""
     cluster, short, title = row.get("clusterId"), row.get("clusterUrlId"), _clean(row.get("title"), 300)
-    if not (isinstance(cluster, str) and digg.CLUSTER.match(cluster) and isinstance(short, str) and short and title):
+    if not (isinstance(cluster, str) and digg.CLUSTER.fullmatch(cluster) and isinstance(short, str) and short and title):
         return None
     out: Json = {"id": _clean(short, 40), "cluster": cluster, "topic": _clean(row.get("topic"), 40), "title": title}
     summary = _clean(row.get("description"), 600)
@@ -97,6 +100,8 @@ def x_posts(cluster: str, most: int) -> tuple[list[Json], int]:
     _, found = digg.posts(cluster)
     out: list[Json] = []
     dropped = 0
+    if most <= 0:
+        return out, dropped
     for row in found:
         post = post_row(row)
         if not post or post["kind"] != "x":
@@ -121,7 +126,7 @@ def cache_key(slot: str | None) -> str:
         import datetime as _dt
 
         return _dt.datetime.fromtimestamp(hand.now(), _dt.timezone.utc).strftime("%Y-%m-%dT%H")
-    if not _KEY.match(slot):
+    if not isinstance(slot, str) or not _KEY.fullmatch(slot):
         raise hand.HandError("--slot is 1-64 letters, digits and : _ . -")
     return slot
 
@@ -173,7 +178,8 @@ def top(slot: str | None, limit: int, leading: int, most_posts: int, fresh: bool
             kept = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             kept = None
-        if isinstance(kept, dict) and kept.get("stories"):
+        if (isinstance(kept, dict) and kept.get("key") == key
+                and isinstance(kept.get("stories"), list) and kept["stories"]):
             return {**kept, "cached": True}
     stories: dict[str, Json] = {}
     unavailable: list[Json] = []
@@ -220,22 +226,29 @@ def story(cluster: str, most: int) -> Json:
     meta, found = digg.posts(cluster)
     out: list[Json] = []
     dropped = 0
-    for row in found:
-        post = post_row(row)
-        if not post:
-            continue
-        if not _screened(post["text"], post.get("by", "")):
-            dropped += 1
-            continue
-        out.append(post)
-        if len(out) >= most:
-            break
+    if most > 0:
+        for row in found:
+            post = post_row(row)
+            if not post:
+                continue
+            if not _screened(post["text"], post.get("by", "")):
+                dropped += 1
+                continue
+            out.append(post)
+            if len(out) >= most:
+                break
     head: Json = {"cluster": cluster}
-    for key, name in (("clusterUrlId", "id"), ("title", "title"), ("topic", "topic"), ("url", "link"),
-                      ("count", "sources")):
-        if meta.get(key) not in (None, ""):
-            head[name] = meta[key]
-    if isinstance(head.get("title"), str) and not _screened(head["title"]):
+    if not isinstance(meta, dict):
+        meta = {}
+    for key, name, cap in (("clusterUrlId", "id", 40), ("title", "title", 300), ("topic", "topic", 40)):
+        cleaned = _clean(meta.get(key), cap)
+        if cleaned:
+            head[name] = cleaned
+    if isinstance(meta.get("url"), str) and meta["url"]:
+        head["link"] = _clean(meta["url"], 200)
+    if isinstance(meta.get("count"), int) and not isinstance(meta.get("count"), bool):
+        head["sources"] = meta["count"]
+    if "title" in head and not _screened(head["title"]):
         head.pop("title")
         dropped += 1
     return {"story": head, "posts": out, "dropped_by_screen": dropped}
