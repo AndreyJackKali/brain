@@ -1,11 +1,13 @@
-"""Safety regression tests for hands/lib/teeny_hands/peerfile.py."""
+"""Tests for hands/lib/teeny_hands/peerfile.py."""
 from __future__ import annotations
 
+import errno
 import os
 import re
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from teeny_hands import hand, peerfile
 
@@ -19,7 +21,7 @@ def _parse_handle(raw: str) -> str:
     return cleaned
 
 
-class Peerfile761SafetyTest(unittest.TestCase):
+class PeerfileTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name).resolve()
@@ -64,6 +66,53 @@ class Peerfile761SafetyTest(unittest.TestCase):
         finally:
             outside.unlink(missing_ok=True)
             outside_dir.rmdir()
+
+    def test_names_reads_through_search_only_directories(self) -> None:
+        target = self.root / "brain" / "x-peers.txt"
+        target.write_text("@Alice\n", encoding="utf-8")
+        brain_dir = self.root / "brain"
+        orig_mode = brain_dir.stat().st_mode & 0o777
+        os.chmod(brain_dir, 0o111)
+        try:
+            # Verify the directory open uses O_PATH/O_SEARCH when available and succeeds on execute-only dirs
+            flags_seen: list[int] = []
+            real_open = os.open
+
+            def spy_open(path, flags, *args, **kwargs):
+                flags_seen.append(flags)
+                return real_open(path, flags, *args, **kwargs)
+
+            with mock.patch("teeny_hands.peerfile.os.open", side_effect=spy_open):
+                kept, skipped = peerfile.names("brain/x-peers.txt", _parse_handle)
+            self.assertEqual((kept, skipped), (["Alice"], []))
+            if hasattr(os, "O_PATH"):
+                self.assertTrue(flags_seen[0] & os.O_PATH)
+                self.assertTrue(flags_seen[1] & os.O_PATH)
+                self.assertFalse(flags_seen[2] & os.O_PATH)
+        finally:
+            os.chmod(brain_dir, orig_mode)
+
+    def test_names_propagates_permission_and_io_errors(self) -> None:
+        target = self.root / "brain" / "x-peers.txt"
+        target.write_text("@Alice\n", encoding="utf-8")
+        real_open = os.open
+
+        def eacces_on_file(path, flags, *args, **kwargs):
+            if str(path) == "x-peers.txt":
+                raise PermissionError(errno.EACCES, "Permission denied", str(path))
+            return real_open(path, flags, *args, **kwargs)
+
+        with mock.patch("teeny_hands.peerfile.os.open", side_effect=eacces_on_file):
+            with self.assertRaises(PermissionError):
+                peerfile.names("brain/x-peers.txt", _parse_handle)
+
+        def eio_on_read(fd, size):
+            raise OSError(errno.EIO, "Input/output error")
+
+        with mock.patch("teeny_hands.peerfile.os.read", side_effect=eio_on_read):
+            with self.assertRaises(OSError) as ctx:
+                peerfile.names("brain/x-peers.txt", _parse_handle)
+            self.assertEqual(ctx.exception.errno, errno.EIO)
 
 
 if __name__ == "__main__":

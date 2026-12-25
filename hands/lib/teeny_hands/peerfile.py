@@ -7,12 +7,18 @@ own idea of what a valid name is.
 
 from __future__ import annotations
 
+import errno
 import os
 import stat
 from pathlib import Path
 from typing import Callable
 
 from . import hand
+
+_DIR_TRAVERSE_FLAGS = getattr(os, "O_PATH", getattr(os, "O_SEARCH", os.O_RDONLY)) | os.O_DIRECTORY
+_ROOT_IGNORED_ERRNOS = frozenset({errno.ENOENT, errno.ENOTDIR})
+_PARENT_IGNORED_ERRNOS = frozenset({errno.ENOENT, errno.ENOTDIR, errno.ELOOP})
+_FILE_IGNORED_ERRNOS = frozenset({errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.EISDIR, errno.ENXIO})
 
 
 def _read_regular_peer_file(root: Path, relative: str) -> str | None:
@@ -24,21 +30,27 @@ def _read_regular_peer_file(root: Path, relative: str) -> str | None:
     if rel.is_absolute() or not rel.parts or any(part in ("", ".", "..") for part in rel.parts):
         return None
     try:
-        dir_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
-    except OSError:
-        return None
+        dir_fd = os.open(root, _DIR_TRAVERSE_FLAGS)
+    except OSError as exc:
+        if exc.errno in _ROOT_IGNORED_ERRNOS:
+            return None
+        raise
     try:
         for part in rel.parts[:-1]:
             try:
-                next_fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dir_fd)
-            except OSError:
-                return None
+                next_fd = os.open(part, _DIR_TRAVERSE_FLAGS | os.O_NOFOLLOW, dir_fd=dir_fd)
+            except OSError as exc:
+                if exc.errno in _PARENT_IGNORED_ERRNOS:
+                    return None
+                raise
             os.close(dir_fd)
             dir_fd = next_fd
         try:
             file_fd = os.open(rel.parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
-        except OSError:
-            return None
+        except OSError as exc:
+            if exc.errno in _FILE_IGNORED_ERRNOS:
+                return None
+            raise
         try:
             if not stat.S_ISREG(os.fstat(file_fd).st_mode):
                 return None
@@ -49,8 +61,6 @@ def _read_regular_peer_file(root: Path, relative: str) -> str | None:
                     break
                 chunks.append(chunk)
             return b"".join(chunks).decode("utf-8", errors="replace")
-        except OSError:
-            return None
         finally:
             os.close(file_fd)
     finally:
