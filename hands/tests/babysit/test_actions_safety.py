@@ -78,6 +78,10 @@ class ActionsMalformedAuditSafetyTest(WriteScratch):
 
         self.configure(BABYSIT="1", SAFETY_JUDGE="0")
         with mock.patch("teeny_hands.gh.actions.check_fields", wraps=gate.check_fields):
+            from teeny_hands.guard import gate
+
+        self.configure(BABYSIT="1", SAFETY_JUDGE="0")
+        with mock.patch("teeny_hands.gh.actions.check_fields", wraps=gate.check_fields):
             out = actions.triage_result(result, PullsApi())
         self.assertEqual(out["labelled"], ["babysit:ready"])
         self.assertEqual(out["unlabelled"], [])

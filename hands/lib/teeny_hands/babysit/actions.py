@@ -171,7 +171,7 @@ def report(result: Mapping[str, Any]) -> str:
         lines += ["", f"{result['injections']} prompt-injection pattern(s) found and logged. "
                       "the babysitter does not quote them; an operator reads the pull request itself."]
     lines += ["", "_automated audit by hands/babysit: code reads it, code merges it, by rules only the operator changes._"]
-    return "\n".join(lines).encode("utf-8", "replace").decode("utf-8")
+    return "\n".join(lines).encode("utf-8", "replace").decode("utf-8").encode("utf-8", "replace").decode("utf-8")
 
 
 # --- triage -----------------------------------------------------------------------------------
