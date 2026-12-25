@@ -71,3 +71,55 @@ class InboxSafetyTest(InboxCase):
         got = {s["ref"]: s for s in self.batch()}
         self.assertEqual(got["c9"]["who"], "bot\ufffd")
         self.assertEqual(got["c9"]["text"], "clean \ufffd words")
+
+    def test_scan_closes_rules_db_when_stimuli_db_raises(self):
+        import sqlite3
+        from unittest import mock
+
+        real_rules_db = inbox.rules.db
+        opened = []
+
+        class TrackedConn:
+            def __init__(self, conn):
+                self._conn = conn
+                self.closed = False
+
+            def __getattr__(self, name):
+                return getattr(self._conn, name)
+
+            def close(self):
+                self.closed = True
+                self._conn.close()
+
+        with (
+            mock.patch.object(inbox.rules, "db", side_effect=lambda: (opened.append(TrackedConn(real_rules_db())), opened[-1])[1]),
+            mock.patch.object(inbox.stimuli, "db", side_effect=sqlite3.OperationalError("database is locked")),
+        ):
+            with self.assertRaises(sqlite3.OperationalError):
+                inbox.scan()
+        self.assertEqual(len(opened), 1)
+        self.assertTrue(opened[0].closed)
+
+    def test_scan_marks_owed_answered_when_ledger_reply_has_null_comment_id(self):
+        conn = inbox.rules.db()
+        try:
+            conn.execute(
+                "INSERT INTO moltbook_comments (comment_id, post_id, parent_id, at, status)"
+                " VALUES (NULL, 'own1', 'c1', ?, 'needs_verification')",
+                (hand.now() - 10,),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        self.mb.route("GET", "/posts/own1/comments", {"success": True, "comments": [
+            comment("c1", "crabby", "did you see this?"),
+        ]})
+        inbox.scan()
+        check = inbox.rules.db()
+        try:
+            row = check.execute("SELECT status, answer_id FROM moltbook_owed WHERE comment_id = 'c1'").fetchone()
+        finally:
+            check.close()
+        self.assertIsNotNone(row)
+        self.assertEqual(row["status"], "answered")
+        self.assertIsNone(row["answer_id"])
