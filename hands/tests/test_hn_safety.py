@@ -34,7 +34,7 @@ class HnSafetyTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name).resolve()
         (self.root / "secrets").mkdir()
-        (self.root / "secrets" / "teeny.env").write_text("HN_USERNAME=teeny\nHN_CACHE_ENABLED=0\n", encoding="utf-8")
+        (self.root / "secrets" / "teeny.env").write_text("HN_USERNAME=teeny\nHN_CACHE_ENABLED=0\nSAFETY_JUDGE=0\n", encoding="utf-8")
         self._env = dict(os.environ)
         os.environ["TEENY_ROOT"] = str(self.root)
         os.environ["TEENY_NOW"] = str(T0)
@@ -48,12 +48,14 @@ class HnSafetyTest(unittest.TestCase):
 
     def test_unvalidated_kid_cannot_traverse_path_and_non_list_kids_do_not_crash(self) -> None:
         api = FakeHnApi({
-            "/user/teeny.json": {"id": "teeny", "submitted": [20, None, True, "../etc"]},
+            "/user/teeny.json": {"id": "teeny", "submitted": [30, 25, 20, None, True, "../etc"]},
+            "/item/30.json": {"id": 30, "type": "story", "by": "teeny", "time": float("nan"), "kids": []},
+            "/item/25.json": {"id": 25, "type": "story", "by": "teeny", "time": 10**400, "kids": []},
             "/item/20.json": {"id": 20, "type": "story", "by": "teeny", "time": T0 - 60, "kids": ["../user/pg", True, 21]},
-            "/item/21.json": {"id": 21, "type": "comment", "by": "alice", "time": "not-a-float", "text": "hello", "kids": 123},
+            "/item/21.json": {"id": 21, "type": "comment", "by": "alice", "time": 10**400, "text": "hello", "kids": 123},
         })
         got_user = reads.user("teeny", api)
-        self.assertEqual(got_user["user"]["recent"], [20])
+        self.assertEqual(got_user["user"]["recent"], [30, 25, 20])
         got_scan = inbox.scan(days=7, max_items=5, api=api)
         self.assertNotIn("/item/../user/pg.json", api.paths)
         self.assertEqual(got_scan["own"], 1)

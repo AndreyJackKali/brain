@@ -39,12 +39,22 @@ _ROOT_STEPS = 20
 Json = dict[str, Any]
 
 
+def _valid_ts(value: Any) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        out = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return out if math.isfinite(out) and out > 0 else None
+
+
 def _ts(value: Any) -> float:
     if isinstance(value, bool):
         return 0.0
     try:
         out = float(value) if value is not None else 0.0
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0.0
     return out if math.isfinite(out) and out >= 0 else 0.0
 
@@ -144,7 +154,10 @@ def _own(run: _Run, days: int, max_items: int) -> int:
             break
         if not isinstance(item, Mapping):
             continue
-        if _ts(item.get("time")) < since:
+        item_ts = _valid_ts(item.get("time"))
+        if item_ts is None:
+            continue
+        if item_ts < since:
             break  # newest first: the rest are older still
         if not reads.alive(item):
             continue
