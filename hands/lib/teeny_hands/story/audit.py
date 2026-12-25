@@ -21,6 +21,7 @@ false.
 
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 from pathlib import Path
@@ -48,6 +49,23 @@ TABLES = {
 }
 
 
+def _encodable(text: str) -> bool:
+    """Whether TEXT is UTF-8: SQLite cannot bind, nor stdout print, a lone
+    surrogate (a JSON "\\ud800", or a bad byte in argv)."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _shown(ref: Any) -> str:
+    """REF as the report names it: always a string that prints as valid JSON,
+    whatever a damaged row held (NaN, a list, a lone surrogate)."""
+    text = ref if isinstance(ref, str) else json.dumps(ref)
+    return text.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
 class Resolver:
     def __init__(self) -> None:
         path = hand.state_dir() / "hands.db"
@@ -69,6 +87,8 @@ class Resolver:
 
     def _row(self, table: str, where: str, params: tuple[Any, ...]) -> bool:
         if self.conn is None or table not in self.tables:
+            return False
+        if not all(_encodable(param) for param in params):
             return False
         return self.conn.execute(f"SELECT 1 FROM {table} WHERE {where} LIMIT 1", params).fetchone() is not None
 
@@ -101,7 +121,11 @@ class Resolver:
                 return "a stats ref is stats:<date>:<source>:<metric>"
             return None if self._row("stats", "date = ? AND source = ? AND metric = ?", tuple(parts)) else "no such stats row"
         if kind in TABLES:
-            return None if self._row(kind, f"{TABLES[kind]} = ?", (key,)) else f"no such {kind} row"
+            # An INTEGER id column turns "1.0", " 1" and "1e0" into 1: the
+            # key must also be the id as it is written.
+            column = TABLES[kind]
+            found = self._row(kind, f"{column} = ? AND CAST({column} AS TEXT) = ?", (key, key))
+            return None if found else f"no such {kind} row"
         return "not a source ref"
 
 
@@ -113,9 +137,12 @@ def model_check(storyline: Json, beats: list[Json]) -> Json | None:
 
 
 def audit(key: str | None = None) -> Json:
+    if key is not None and not _encodable(key):
+        raise hand.Refused("unknown storyline", storyline=_shown(key))
     conn = store.db()
-    resolver = Resolver()
+    resolver: Resolver | None = None
     try:
+        resolver = Resolver()
         rows = conn.execute("SELECT * FROM storylines" + (" WHERE key = ?" if key is not None else "") + " ORDER BY created_at, key",
                             (key,) if key is not None else ()).fetchall()
         if key is not None and not rows:
@@ -132,17 +159,22 @@ def audit(key: str | None = None) -> Json:
                         unsourced.append({"beat_id": beat["id"], "ref": None,
                                           "why": "the post is not in the X ledger"})
                     elif resolver.resolve(f"x_posts:{post_id}") is not None:
-                        unsourced.append({"beat_id": beat["id"], "ref": f"x_posts:{post_id}",
+                        unsourced.append({"beat_id": beat["id"], "ref": _shown(f"x_posts:{post_id}"),
                                           "why": "the post is not in the X ledger"})
-                if not beat["refs"]:
+                cited = beat["refs"]
+                if not cited:
                     unsourced.append({"beat_id": beat["id"], "ref": None, "why": "the beat cites nothing"})
-                for ref in beat["refs"]:
+                    continue
+                if not isinstance(cited, list):
+                    unsourced.append({"beat_id": beat["id"], "ref": None, "why": "the beat's refs are not a list"})
+                    continue
+                for ref in cited:
                     refs += 1
                     why = resolver.resolve(ref)
                     if why == "unchecked":
-                        unchecked.append({"storyline": row["key"], "beat_id": beat["id"], "ref": ref})
+                        unchecked.append({"storyline": row["key"], "beat_id": beat["id"], "ref": _shown(ref)})
                     elif why is not None:
-                        unsourced.append({"beat_id": beat["id"], "ref": ref, "why": why})
+                        unsourced.append({"beat_id": beat["id"], "ref": _shown(ref), "why": why})
             unsourced_total += len(unsourced)
             checked = model_check(dict(row), told)
             out.append({"key": row["key"], "status": row["status"], "beats": len(told), "refs": refs,
@@ -150,5 +182,6 @@ def audit(key: str | None = None) -> Json:
         return {"storylines": out, "unsourced": unsourced_total, "unchecked": unchecked, "model_checked": False,
                 "clean": unsourced_total == 0}
     finally:
-        resolver.close()
+        if resolver is not None:
+            resolver.close()
         conn.close()

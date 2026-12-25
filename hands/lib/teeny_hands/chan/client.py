@@ -52,18 +52,27 @@ SAFE_BOARDS: dict[str, str] = {
 #: were arguments about race and religion, which no bit of Teeny's touches.
 DEFAULT_BOARDS = ("x", "lit", "sci", "tv", "g", "diy")
 
-_BOARD = re.compile(r"^[a-z0-9]{1,6}$")
+_BOARD = re.compile(r"\A[a-z0-9]{1,6}\Z")
+_ASCII_DIGITS = re.compile(r"\A[0-9]+\Z")
 _MAX_NO = 10**12
 _last_request = [0.0]
 
 
 def _base() -> str:
     value = hand.setting("CHAN_API_BASE", API_BASE) or API_BASE
-    parts = urllib.parse.urlsplit(value)
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in value) or "?" in value or "#" in value:
+        raise hand.HandError("CHAN_API_BASE must be https without query or fragment")
+    try:
+        parts = urllib.parse.urlsplit(value)
+        _ = parts.port
+    except ValueError as exc:
+        raise hand.HandError(f"CHAN_API_BASE is not a valid URL: {exc}") from None
     scheme = parts.scheme.lower()
     host = (parts.hostname or "").lower()
-    if not ((scheme == "https" and host) or (scheme == "http" and host in _LOCAL)):
-        raise hand.HandError("CHAN_API_BASE must be https")
+    if parts.username is not None or parts.password is not None:
+        raise hand.HandError("CHAN_API_BASE must be https without credentials")
+    if not ((scheme == "https" and host) or (scheme == "http" and host in _LOCAL)) or parts.query or parts.fragment:
+        raise hand.HandError("CHAN_API_BASE must be https without query or fragment")
     return value
 
 
@@ -83,8 +92,10 @@ def pace() -> None:
 
 def board(value: object, what: str = "BOARD") -> str:
     """A board Teeny may read, without slashes: "/x/" is "x"."""
-    name = str(value or "").strip().strip("/").lower()
-    if not _BOARD.match(name):
+    if not isinstance(value, str):
+        raise hand.HandError(f'"{what}" must be a 4chan board, like x or lit')
+    name = value.strip().strip("/").lower()
+    if not _BOARD.fullmatch(name):
         raise hand.HandError(f'"{what}" must be a 4chan board, like x or lit')
     if name not in SAFE_BOARDS:
         raise hand.HandError(f"/{name}/ is not a board Teeny reads (one of {', '.join(sorted(SAFE_BOARDS))})")
@@ -112,10 +123,15 @@ def boards(value: str | None = None) -> list[str]:
 def thread_no(value: object, what: str = "NO") -> int:
     if isinstance(value, bool):
         raise hand.HandError(f'"{what}" must be a 4chan thread number')
-    try:
-        number = int(str(value).strip())
-    except ValueError:
-        raise hand.HandError(f'"{what}" must be a 4chan thread number') from None
+    if isinstance(value, int):
+        number = value
+    elif isinstance(value, str):
+        raw = value.strip()
+        if not _ASCII_DIGITS.fullmatch(raw) or len(raw) > 12:
+            raise hand.HandError(f'"{what}" must be a 4chan thread number')
+        number = int(raw)
+    else:
+        raise hand.HandError(f'"{what}" must be a 4chan thread number')
     if not 0 < number < _MAX_NO:
         raise hand.HandError(f'"{what}" must be a 4chan thread number')
     return number

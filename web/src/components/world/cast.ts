@@ -176,7 +176,11 @@ export function createCast({ scene, materials, font, sound, say, done, withTeeny
     /** Everyone a body bumps into. The dog gets out of the way. */
     solid: standing.map((s) => s.root),
     everyone: cast,
-    think: (id: CastId, pick: number) => CAST_THOUGHTS[id][Math.floor(pick) % CAST_THOUGHTS[id].length],
+    think(id: CastId, pick: number) {
+      const list = CAST_THOUGHTS[id]
+      const i = Number.isFinite(pick) ? ((Math.floor(pick) % list.length) + list.length) % list.length : 0
+      return list[i]
+    },
     spots(found: string[]): Spot[] {
       const by = (i: number, prompt: string, act: () => void): Spot => ({ x: standing[i].x, z: standing[i].z, reach: 2.1, prompt, act })
       return [
@@ -191,10 +195,14 @@ export function createCast({ scene, materials, font, sound, say, done, withTeeny
       ]
     },
     reset() {
-      Object.assign(pet, { x: bed[0], z: bed[1], speed: 0, joy: 0, awake: false, trail: [] })
+      Object.assign(pet, { x: bed[0], z: bed[1], yaw: -0.7, speed: 0, joy: 0, awake: false, trail: [] })
+      pup.root.position.set(pet.x, (groundAt(pet.x, pet.z) ?? 0) + 0.16, pet.z)
+      pup.root.rotation.y = pet.yaw
+      for (const s of standing) s.root.rotation.y = s.yaw
       talks = 0
     },
     tick(dt: number, clock: number, px: number, pz: number, playing: boolean) {
+      if (!Number.isFinite(dt) || dt < 0 || !Number.isFinite(clock) || !Number.isFinite(px) || !Number.isFinite(pz)) return
       const inside = playing && platformAt(px, pz)?.id === 'home'
       if (inside) done('home')
       for (const s of standing) {
