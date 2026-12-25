@@ -126,6 +126,25 @@ class EarnedTest(unittest.TestCase):
         self.assertEqual((got["micro"], got["transactions"], got["truncated"]), (4 * 10**6, 1, True))
         self.assertEqual(sig_calls, {acct_a: buy.MAX_PAGES, acct_b: 1})
 
+    def test_max_inflow_txs_stops_every_later_account(self):
+        acct_a, acct_b = f"{USDC_ACCOUNT}-a", f"{USDC_ACCOUNT}-b"
+        _, tx = inflow("in-a", T0 - HOUR, 10**6)
+        asked: list[str] = []
+
+        def rpc(cluster: str, method: str, params: list[Any]) -> Any:
+            if method == "getTokenAccountsByOwner":
+                return {"value": [{"pubkey": acct, "account": parsed(HELD, USDC_MAINNET)} for acct in (acct_a, acct_b)]}
+            if method == "getSignaturesForAddress":
+                asked.append(params[0])
+                return [{"signature": f"in-{len(asked)}-{i}", "err": None, "blockTime": int(T0 - HOUR)} for i in range(buy.PAGE)]
+            return tx
+
+        with mock.patch.object(solana, "rpc", rpc):
+            got = buy.earned_since("mainnet", OWN, USDC_MAINNET, T0 - DAY, frozenset({TEAM}))
+        self.assertEqual((got["transactions"], got["truncated"]), (buy.MAX_INFLOW_TXS, True))
+        # The page past the limit is the last one read, for any account.
+        self.assertEqual(asked, [acct_a] * (buy.MAX_INFLOW_TXS // buy.PAGE + 1))
+
 
 class QuoteTest(unittest.TestCase):
     CONFIG = buy.BuyConfig(share=buy.SHARE_MAX, per_day_micro=1, per_buy_micro=1, min_micro=1, slippage_bps=50, impact_bps=50, team=frozenset())
