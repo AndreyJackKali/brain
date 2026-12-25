@@ -7,8 +7,9 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lib"))
 
 from teeny_hands import hand  # noqa: E402
 from teeny_hands.babysit import evalgate  # noqa: E402
@@ -59,6 +60,16 @@ class BabysitEvalgateSafetyTest(unittest.TestCase):
                 folder = self.root / "state" / evalgate.FOLDER
                 leftovers = list(folder.iterdir()) if folder.exists() else []
                 self.assertEqual(leftovers, [])
+
+        # When os.replace fails after mkstemp wrote the temp file, the temp file
+        # must be unlinked and any existing verdict file must remain untouched.
+        evalgate.write_verdict(HEAD, {"verdict": "pass", "note": "original"})
+        folder = self.root / "state" / evalgate.FOLDER
+        with mock.patch("os.replace", side_effect=OSError("replace failed")):
+            with self.assertRaises(OSError):
+                evalgate.write_verdict(HEAD, {"verdict": "regressed", "note": "new"})
+        self.assertEqual([p.name for p in folder.iterdir()], [f"{HEAD}.json"])
+        self.assertEqual(evalgate.verdict(HEAD), {"verdict": "pass", "note": "original"})
 
     def test_touches_normalizes_dot_and_parent_segments_and_ignores_non_strings(self) -> None:
         for path in ("./brain/playbooks/gm.md", "docs/../brain/playbooks/gm.md", "brain//playbooks/gm.md"):
