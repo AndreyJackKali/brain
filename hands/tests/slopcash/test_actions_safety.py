@@ -31,11 +31,20 @@ class ActionsSafetyTest(Scratch):
         with self.assertRaises(hand.HandError):
             actions._load(str(bad_utf8))
 
+        # Valid JSON, so only the size cap can refuse it.
+        big = b'{"headline":"' + b"a" * (actions._MAX_EDIT_BYTES + 10) + b'"}'
+        self.assertEqual(list(json.loads(big)), ["headline"])
         oversized = self.root / "big.json"
-        oversized.write_bytes(b'{"headline":"' + b"a" * (actions._MAX_EDIT_BYTES + 10) + b'"}')
+        oversized.write_bytes(big)
         with self.assertRaises(hand.HandError) as caught:
             actions._load(str(oversized))
         self.assertIn("exceeds", str(caught.exception))
+        # And the file is never read whole: one read, of one byte past the cap.
+        opened = mock.mock_open(read_data=big)
+        with mock.patch.object(actions.Path, "open", opened), self.assertRaises(hand.HandError) as caught:
+            actions._load(str(oversized))
+        self.assertIn("exceeds", str(caught.exception))
+        opened.return_value.read.assert_called_once_with(actions._MAX_EDIT_BYTES + 1)
 
         for bad_path in ("", "   ", None):
             with self.assertRaises(hand.HandError):
