@@ -112,8 +112,13 @@ def guarded(fields: Mapping[str, str], kind: str, context: Mapping[str, Any]) ->
 def _rate_limited(error: RestError) -> hand.Refused:
     detail: dict[str, Any] = {"rule": "rate_limit"}
     ra = error.retry_after
-    if isinstance(ra, (int, float)) and not isinstance(ra, bool) and math.isfinite(ra) and ra >= 0:
-        detail["wait_seconds"] = int(ra) + 1
+    if isinstance(ra, (int, float)) and not isinstance(ra, bool):
+        try:
+            finite = math.isfinite(ra) and ra >= 0
+        except OverflowError:
+            finite = False
+        if finite:
+            detail["wait_seconds"] = int(ra) + 1
     return hand.Refused("AgentMail says slow down (429); nothing was retried", **detail)
 
 
@@ -139,7 +144,7 @@ def reply(body: Any, api: RestApi | None = None) -> Json:
     body = _body(body, ("message_id", "body"))
     mid = client.message_id(body["message_id"])
     text = guarded({"body": _string(body, "body")}, "reply", {"message_id": mid})["body"]
-    with hand.lock("mail-ingest"), hand.lock("mail-send"):
+    with hand.lock("mail-send"):
         conn = db()
         try:
             row = conn.execute("SELECT status FROM mail_messages WHERE message_id = ?", (mid,)).fetchone()
