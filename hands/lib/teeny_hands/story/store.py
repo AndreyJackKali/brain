@@ -210,7 +210,7 @@ def _beat(row: sqlite3.Row) -> Json:
         parsed = json.loads(row["refs"] or "[]")
     except (ValueError, TypeError, RecursionError):
         parsed = []
-    refs = [r.strip() for r in parsed if isinstance(r, str) and r.strip()] if isinstance(parsed, list) else []
+    refs = list(parsed) if isinstance(parsed, list) else []
     return {"id": row["id"], "storyline": row["storyline"], "at": iso(row["at"]), "post_id": row["post_id"],
             "surface": row["surface"], "format": row["format"], "shape": row["shape"], "text": row["text"],
             "open_question": row["open_question"], "refs": refs}

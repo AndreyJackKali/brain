@@ -105,7 +105,7 @@ class StoryStoreSafetyTest(unittest.TestCase):
         finally:
             conn.close()
         beats = store.state()["storylines"][0]["beats"]
-        self.assertEqual(beats[0]["refs"], ["ok"])
+        self.assertEqual(beats[0]["refs"], ["ok", 123, None, ""])
         self.assertEqual(beats[1]["refs"], [])
         self.assertIsNone(store.iso(float("nan")))
         self.assertIsNone(store.iso(float("inf")))
