@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-LIB = HERE.parent / "lib"
+LIB = HERE.parents[1] / "lib"
 if str(LIB) not in sys.path:
     sys.path.insert(0, str(LIB))
 
@@ -37,12 +37,13 @@ class BuildLedgerSafetyTest(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_listing_rejects_bool_non_positive_or_overflow_limits(self) -> None:
-        for bad_limit in (True, False, 0, -1, 10**25, "10"):
+        self.assertEqual(ledger.listing(limit=10_000), {"jobs": []})
+        for bad_limit in (True, False, 0, -1, 10_001, 10**25, "10"):
             with self.subTest(limit=bad_limit), self.assertRaises(hand.HandError):
                 ledger.listing(limit=bad_limit)  # type: ignore[arg-type]
 
     def test_listing_survives_deeply_nested_json_columns(self) -> None:
-        deep = "[" * 2000 + "]" * 2000
+        deep = "[" * 100_005 + "]" * 100_005
         conn = ledger.db()
         try:
             with hand.transaction(conn):
