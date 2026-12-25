@@ -29,6 +29,7 @@ class WalletX402SafetyTest(support.Scratch):
             "https://api.example.com/v1\nfoo",
             "https://api.example.com:99999/v1",
             "https://api.example.com:abc/v1",
+            "https://[bad/v1",
             123,
         ):
             with self.subTest(url=bad):

@@ -95,8 +95,8 @@ def _atomic_amount(raw: Any) -> int:
 def host_of(url: Any) -> str:
     if not isinstance(url, str) or len(url) > 2000 or _has_control(url):
         raise hand.Refused("url is an https URL", rule="url")
-    parts = urllib.parse.urlsplit(url.strip())
     try:
+        parts = urllib.parse.urlsplit(url.strip())
         _ = parts.port
     except ValueError:
         raise hand.Refused("url is an https URL", rule="url") from None
