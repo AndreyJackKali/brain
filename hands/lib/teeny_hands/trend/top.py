@@ -37,6 +37,16 @@ def _utf8(value: str) -> str:
     return value.encode("utf-8", "replace").decode("utf-8")
 
 
+def _sanitize_json(value: Any) -> Any:
+    if isinstance(value, str):
+        return _utf8(value)
+    if isinstance(value, list):
+        return [_sanitize_json(item) for item in value]
+    if isinstance(value, dict):
+        return {_utf8(str(k)): _sanitize_json(v) for k, v in value.items()}
+    return value
+
+
 def _clean(value: Any, limit: int) -> str:
     if not isinstance(value, str):
         return ""
@@ -199,7 +209,7 @@ def top(slot: str | None, limit: int, leading: int, most_posts: int, fresh: bool
         try:
             found = digg.top(topic, limit)
         except digg.DiggError as exc:
-            unavailable.append({"topic": topic, "reason": exc.reason, "error": str(exc)})
+            unavailable.append({"topic": _utf8(str(topic)), "reason": _utf8(str(exc.reason)), "error": _utf8(str(exc))})
             reasons.append(exc.reason)
             if exc.reason == "missing":
                 break
@@ -224,9 +234,11 @@ def top(slot: str | None, limit: int, leading: int, most_posts: int, fresh: bool
             story["posts"], lost = x_posts(story["cluster"], most_posts)
             dropped += lost
         except digg.DiggError as exc:
-            unavailable.append({"story": story["id"], "reason": exc.reason, "error": str(exc)})
-    answer: Json = {"key": key, "fetched_at": hand.now(), "topics": list(digg.TOPICS), "stories": ranked,
-                    "unavailable": unavailable, "dropped_by_screen": dropped, "source": "digg"}
+            unavailable.append({"story": _utf8(str(story["id"])), "reason": _utf8(str(exc.reason)), "error": _utf8(str(exc))})
+    answer: Json = _sanitize_json({
+        "key": key, "fetched_at": hand.now(), "topics": list(digg.TOPICS), "stories": ranked,
+        "unavailable": unavailable, "dropped_by_screen": dropped, "source": "digg",
+    })
     _keep(key, answer)
     return {**answer, "cached": False}
 

@@ -101,5 +101,24 @@ class TrendTopSafetyTest(unittest.TestCase):
         self.assertTrue(replayed["cached"])
         self.assertEqual(replayed["stories"][0]["id"], "s-legacy")
 
+    def test_top_sanitizes_lone_surrogates_in_returned_unavailable_errors(self) -> None:
+        import json as _json
+        from teeny_hands.trend import digg
+
+        rows = [{"clusterId": CLUSTER, "clusterUrlId": "s1", "title": "Clean story", "diggScore": 15}]
+
+        def topic_fetch(topic: str, _limit: int):
+            if topic == digg.TOPICS[0]:
+                raise digg.DiggError("failed", "rpc error \ud800")
+            return rows
+
+        with mock.patch("teeny_hands.trend.digg.top", side_effect=topic_fetch), \
+             mock.patch("teeny_hands.trend.digg.posts", side_effect=digg.DiggError("failed", "posts err \ud800")):
+            got = top.top("2026-11-18:err-slot", 5, 1, 2, fresh=True)
+        encoded = _json.dumps(got, ensure_ascii=False).encode("utf-8")
+        self.assertIn(b"rpc error ?", encoded)
+        self.assertIn(b"posts err ?", encoded)
+        self.assertEqual(len(got["unavailable"]), 2)
+
 if __name__ == "__main__":
     unittest.main()
