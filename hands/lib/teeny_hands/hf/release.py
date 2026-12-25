@@ -273,7 +273,11 @@ def probe(staged: Path) -> list[Json]:
         outputs = json.loads(proc.stdout)["outputs"]
     except (ValueError, KeyError, TypeError):
         raise hand.Refused("the leak probe answered nothing readable; nothing was published", rule="probe") from None
-    if not isinstance(outputs, list) or not outputs:
+    if (not isinstance(outputs, list) or not outputs
+            or not all(isinstance(o, dict) and isinstance(o.get("prompt"), str) and isinstance(o.get("text"), str)
+                       for o in outputs)):
+        raise hand.Refused("the leak probe answered nothing readable; nothing was published", rule="probe")
+    if not any(o["text"] for o in outputs):
         raise hand.Refused("the leak probe got no answers from the model; nothing was published", rule="probe")
     return outputs
 
@@ -334,7 +338,8 @@ def probe_adapter(sampler: str, run_id: int) -> list[Json]:
 
 
 def _checks_footer(row: Json, data_bytes: int, outputs: int) -> str:
-    checks = json.loads(row["checks"] or "{}")
+    raw_checks = json.loads(row["checks"] or "{}")
+    checks = raw_checks if isinstance(raw_checks, dict) else {}
     return ("\n\n## Release checks\n\n"
             "Filled in by the pipeline that published this version, not by me:\n\n"
             f"- Parameters: {row['params']}\n"
@@ -408,8 +413,10 @@ def release() -> Json:
             if uploads_per_day() == 0:
                 raise hand.Refused("publishing models is off (HF_UPLOADS_PER_DAY is 0)", rule="cap")
             _repo(row["repo"])
-            data_bytes = _data(json.loads(row["checks"]).get("data", []))
-            checks = json.loads(row["checks"])
+            raw_checks = json.loads(row["checks"] or "{}")
+            checks = raw_checks if isinstance(raw_checks, dict) else {}
+            data_files = checks.get("data", [])
+            data_bytes = _data(data_files if isinstance(data_files, list) else [])
             run_id = checks.get("tinker_run")
             outputs = probe_adapter(*adapter_run(staged, run_id)) if run_id else probe(staged)
             for out in outputs:
@@ -444,6 +451,8 @@ def release() -> Json:
 
 
 def status(limit: int) -> Json:
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 100:
+        raise hand.Refused("--max is 1..100", rule="limit")
     conn = _db()
     try:
         spent = _spent_today(conn)
