@@ -47,7 +47,7 @@ const DATE = /^(\d{4})-(\d{2})-(\d{2})$/
 function realDate(value: unknown): value is string {
   if (typeof value !== 'string') return false
   const match = DATE.exec(value)
-  if (!match) return false
+  if (!match || Number(match[1]) < 1) return false
   const d = new Date(`${value}T00:00:00Z`)
   return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === value
 }
@@ -56,7 +56,7 @@ function realDate(value: unknown): value is string {
 export function parseStats(text: string): Snapshot | undefined {
   let parsed: unknown
   try {
-    parsed = JSON.parse(text)
+    parsed = JSON.parse(text.startsWith('\uFEFF') ? text.slice(1) : text)
   } catch {
     return undefined
   }
@@ -65,11 +65,16 @@ export function parseStats(text: string): Snapshot | undefined {
   if (!realDate(file.date)) return undefined
   const stats: Stat[] = []
   for (const source of Object.keys(STAT_METRICS) as StatSource[]) {
+    if (!Object.hasOwn(file, source)) continue
     const metrics = file[source]
     if (!metrics || typeof metrics !== 'object' || Array.isArray(metrics)) continue
+    const record = metrics as Record<string, unknown>
     for (const metric of STAT_METRICS[source]) {
-      const value = (metrics as Record<string, unknown>)[metric]
-      if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) stats.push({ source, metric, value })
+      if (!Object.hasOwn(record, metric)) continue
+      const value = record[metric]
+      if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) {
+        stats.push({ source, metric, value: value === 0 ? 0 : value })
+      }
     }
   }
   return stats.length ? { date: file.date, stats } : undefined
