@@ -42,7 +42,7 @@ class StimuliSafetyTest(unittest.TestCase):
                 " comment ",
                 " 42 ",
                 "hello\ud800world",
-                payload={"score": float("nan"), "tag": "ok\ud800"},
+                payload={"score": float("nan"), "tag": "ok\ud800", "answer": None, "values": [1, None, 3]},
             )
         )
         self.assertTrue(stimuli.has("hn", "comment", "42"))
@@ -70,7 +70,8 @@ class StimuliSafetyTest(unittest.TestCase):
                 stimuli.follow_up(bad_due, "check cli")  # type: ignore[arg-type]
 
         os.environ["TEENY_NOW"] = str(T0)
-        created = stimuli.follow_up(T0 + 60, "check cli", ref="x:100")
+        created = stimuli.follow_up(T0 + 60, "check\ud800cli", ref="x:100")
+        self.assertEqual(created["about"], "check?cli")
         for bad_id in (True, False, 10**25, -(10**25), "1"):
             with self.subTest(bad_id=bad_id), self.assertRaises(hand.HandError):
                 stimuli.drop_follow_up(id=bad_id)  # type: ignore[arg-type]

@@ -123,9 +123,9 @@ def _sanitize_json(value: Any) -> Any:
     if isinstance(value, float):
         return value if math.isfinite(value) else None
     if isinstance(value, list):
-        return [x for v in value if (x := _sanitize_json(v)) is not None]
+        return [_sanitize_json(v) for v in value]
     if isinstance(value, Mapping):
-        return {_utf8(str(k)): x for k, v in value.items() if (x := _sanitize_json(v)) is not None}
+        return {_utf8(str(k)): _sanitize_json(v) for k, v in value.items()}
     return value
 
 
@@ -380,7 +380,7 @@ def follow_up(due_at: float, about: str, ref: str | None = None) -> Json:
             "INSERT INTO follow_ups (due_at, about, ref, status, created_at) VALUES (?,?,?, 'pending', ?)",
             (float(due_at), _clip(about), ref, now),
         )
-    out: Json = {"id": cur.lastrowid, "due_at": float(due_at), "about": about.strip()}
+    out: Json = {"id": cur.lastrowid, "due_at": float(due_at), "about": _utf8(about.strip())}
     if ref:
         out["ref"] = ref
     return out
