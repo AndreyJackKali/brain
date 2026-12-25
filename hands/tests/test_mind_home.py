@@ -53,6 +53,8 @@ class MindHomeSafetyTest(unittest.TestCase):
     def test_write_scrubs_surrogates_and_head_bounds_most(self) -> None:
         written = mind_home.write(("notes",), "item.md", "hello\ud800world")
         self.assertTrue(written.is_file())
+        self.assertEqual(written.read_text(encoding="utf-8"), "hello?world")
+        self.assertEqual(mind_home.head(("notes",), "item.md"), "hello?world")
         self.assertEqual(mind_home.head(("notes",), "item.md", most=5), "hello")
         self.assertEqual(mind_home.head(("notes",), "item.md", most=0), "")
         for bad_most in (-1, True, False, "10"):
@@ -76,6 +78,21 @@ class MindHomeSafetyTest(unittest.TestCase):
         with mock.patch("os.unlink", side_effect=vanishing_unlink):
             removed = mind_home.prune(("notes",), set(), ".tmp")
         self.assertEqual(removed, [])
+        self.assertEqual(mind_home.names(("notes",)), ["keep.md"])
+
+        mind_home.write(("notes",), "gone_before_stat.tmp", "drop1")
+        mind_home.write(("notes",), "stays_to_unlink.tmp", "drop2")
+        real_stat = os.stat
+
+        def vanishing_stat(path, *args, **kwargs):
+            if path == "gone_before_stat.tmp":
+                real_unlink(path, dir_fd=kwargs.get("dir_fd"))
+                raise FileNotFoundError(2, "No such file or directory", path)
+            return real_stat(path, *args, **kwargs)
+
+        with mock.patch("os.stat", side_effect=vanishing_stat):
+            removed_after_stat_race = mind_home.prune(("notes",), set(), ".tmp")
+        self.assertEqual(removed_after_stat_race, ["stays_to_unlink.tmp"])
         self.assertEqual(mind_home.names(("notes",)), ["keep.md"])
 
 
