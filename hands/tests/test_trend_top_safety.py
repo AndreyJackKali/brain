@@ -56,8 +56,8 @@ class TrendTopSafetyTest(unittest.TestCase):
              mock.patch("teeny_hands.trend.digg.posts", return_value=({}, posts_a)):
             got_a = top.top("2026-11-18:morning", 5, 1, 2)
         self.assertFalse(got_a["cached"])
-        self.assertEqual(got_a["stories"][0]["id"], "s1\ufffd")
-        self.assertIn("\ufffd", got_a["stories"][0]["link"])
+        self.assertEqual(got_a["stories"][0]["id"], "s1?")
+        self.assertIn("?", got_a["stories"][0]["link"])
 
         with mock.patch("teeny_hands.trend.digg.top", return_value=rows_b), \
              mock.patch("teeny_hands.trend.digg.posts", return_value=({}, [])):
@@ -68,7 +68,7 @@ class TrendTopSafetyTest(unittest.TestCase):
         with mock.patch("teeny_hands.trend.digg.top", side_effect=AssertionError("must hit cache")):
             reread_a = top.top("2026-11-18:morning", 5, 1, 2)
         self.assertTrue(reread_a["cached"])
-        self.assertEqual(reread_a["stories"][0]["id"], "s1\ufffd")
+        self.assertEqual(reread_a["stories"][0]["id"], "s1?")
 
     def test_story_cleans_non_string_meta_and_respects_zero_most_limit(self) -> None:
         posts = [{"kind": "x", "body": "a post about tech"}]
