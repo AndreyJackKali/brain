@@ -41,20 +41,26 @@ class BuildVerifySafety760Test(unittest.TestCase):
                     self.assertFalse(got["ok"])
                     self.assertIn("timeout", got["output"])
 
-            for kwargs in (
-                {"start": "/usr"},
-                {"start": "../outside"},
-                {"start": "-v"},
-                {"top": "/etc"},
-                {"top": "a/../../b"},
-                {"pattern": "-k"},
-                {"pattern": "sub/test_*.py"},
-                {"pattern": "test_\x00.py"},
+            with (
+                mock.patch.object(verify, "landlock_abi", return_value=3),
+                mock.patch.object(verify.subprocess, "run") as m_run,
             ):
-                with self.subTest(kwargs=kwargs):
-                    got = verify.run(folder, **kwargs)
-                    self.assertFalse(got["ok"])
-                    self.assertFalse(got["jailed"])
+                for kwargs in (
+                    {"start": "/usr"},
+                    {"start": "../outside"},
+                    {"start": "-v"},
+                    {"top": "/etc"},
+                    {"top": "a/../../b"},
+                    {"pattern": "-k"},
+                    {"pattern": "sub/test_*.py"},
+                    {"pattern": "test_\x00.py"},
+                ):
+                    with self.subTest(kwargs=kwargs):
+                        got = verify.run(folder, **kwargs)
+                        self.assertFalse(got["ok"])
+                        self.assertFalse(got["jailed"])
+                        self.assertEqual(got["output"], "start, top and pattern must stay inside the job's folder")
+                m_run.assert_not_called()
 
 
 if __name__ == "__main__":
