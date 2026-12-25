@@ -2587,6 +2587,10 @@ assets).
 | `ethereum` | ETH, USDC | 1 | mainnet only |
 | `optimism` | ETH, USDC | 10 | mainnet only |
 
+Conversions (`convert.py`) refuse quotes that hide a loss, enforce ASCII
+digit and `uint256` bounds on quote amounts, and bound approval polling waits
+and status-call timeouts within the configured wait ceiling (at most 600s).
+
 Bitcoin is held, not spent: `address` names it and `balance` reads it, and
 no payment, swap or bridge takes it (`chains.BITCOIN` is kept out of
 `CHAINS`). The core derives it at `m/44'/0'/0'/0/0` as a native segwit

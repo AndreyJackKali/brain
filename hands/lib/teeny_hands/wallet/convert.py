@@ -624,11 +624,22 @@ def _approve(conn: Any, row_id: int, c: Conversion, provider: str, spender: str,
         store.update_row(conn, "wallet_conversions", row_id, status="failed", error=f"approval: {exc}"[:300])
         raise hand.HandError(f"conversion {row_id}: the allowance for {PROVIDER_NAMES[provider]} could not be set ({exc}); nothing was swapped") from None
     store.update_row(conn, "wallet_conversions", row_id, approval_tx=approval_tx)
-    deadline = time.monotonic() + _seconds("WALLET_APPROVAL_WAIT_SECONDS", APPROVAL_WAIT_SECONDS, APPROVAL_WAIT_MAX)
+    wait = _seconds("WALLET_APPROVAL_WAIT_SECONDS", APPROVAL_WAIT_SECONDS, APPROVAL_WAIT_MAX)
+    deadline = time.monotonic() + wait
     poll = _seconds("WALLET_APPROVAL_POLL_SECONDS", APPROVAL_POLL_SECONDS, APPROVAL_POLL_MAX)
+    first = True
     while True:
+        remaining = deadline - time.monotonic()
+        if not first and remaining <= 0:
+            store.update_row(conn, "wallet_conversions", row_id, status="failed", error="the approval did not confirm in time")
+            raise hand.HandError(
+                f"conversion {row_id}: the allowance ({approval_tx}) did not confirm in time; nothing was swapped. "
+                "It allows exactly this amount, so it is safe to leave."
+            )
+        call_timeout = 30.0 if first else min(30.0, remaining)
+        first = False
         try:
-            status = _ask(core, "wallet_tx_status", {"chain": "evm", "hash": approval_tx, "evmNetwork": network.evm_network}, timeout=30)
+            status = _ask(core, "wallet_tx_status", {"chain": "evm", "hash": approval_tx, "evmNetwork": network.evm_network}, timeout=call_timeout)
         except hand.CoreError:
             status = None
         state = status.get("state") if isinstance(status, Mapping) else None
@@ -637,13 +648,14 @@ def _approve(conn: Any, row_id: int, c: Conversion, provider: str, spender: str,
         if state == "failed":
             store.update_row(conn, "wallet_conversions", row_id, status="failed", error="the approval failed on chain")
             raise hand.HandError(f"conversion {row_id}: the allowance transaction failed on chain; nothing was swapped")
-        if time.monotonic() >= deadline:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
             store.update_row(conn, "wallet_conversions", row_id, status="failed", error="the approval did not confirm in time")
             raise hand.HandError(
                 f"conversion {row_id}: the allowance ({approval_tx}) did not confirm in time; nothing was swapped. "
                 "It allows exactly this amount, so it is safe to leave."
             )
-        time.sleep(poll)
+        time.sleep(min(poll, remaining))
 
 
 def _execute(

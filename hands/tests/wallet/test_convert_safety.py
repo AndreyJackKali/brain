@@ -203,5 +203,69 @@ class ConvertSafetyTest(Scratch):
         self.assertEqual((self.rows(), self.moved()), ([], []))
 
 
+    def test_approval_wait_bounds_sleeps_and_subsequent_status_timeouts(self):
+        self.configure(
+            EVM_RPC_URL_BASE=self.chain.url,
+            WALLET_APPROVAL_WAIT_SECONDS="10",
+            WALLET_APPROVAL_POLL_SECONDS="6",
+            WALLET_MAX_CONVERT_PER_DAY_USD="80",
+        )
+        now = [100.0]
+        sleeps = []
+        timeouts = []
+
+        def fake_monotonic():
+            return now[0]
+
+        def fake_sleep(secs):
+            sleeps.append(secs)
+            now[0] += secs
+
+        def core(name, params=None, timeout=300.0):
+            if name == "wallet_tx_status":
+                timeouts.append(timeout)
+                now[0] += 1.0
+                return {"state": "pending"}
+            return hand.core(name, params, timeout=timeout)
+
+        c = convert.parse("bridge", BRIDGE, "mainnet")
+        conn = store.db()
+        try:
+            row_id = store.insert_row(
+                conn, "wallet_conversions", kind="bridge", from_chain="base", from_asset="USDC",
+                amount_raw=str(c.raw), usd_micro=c.raw, to_chain="solana", to_asset="USDC",
+            )
+            with mock.patch.object(convert.time, "monotonic", side_effect=fake_monotonic), \
+                    mock.patch.object(convert.time, "sleep", side_effect=fake_sleep), \
+                    self.assertRaises(hand.HandError) as caught:
+                convert._approve(conn, row_id, c, "lifi", "0x" + "11" * 20, core)
+        finally:
+            conn.close()
+        self.assertIn("did not confirm in time", str(caught.exception))
+        # First call at t=100->101 (sleep 6 -> 107), second call at t=107 (timeout bounded to 3.0 -> 108),
+        # second sleep bounded to 2.0 -> 110 (deadline), terminates without overshooting 110.
+        self.assertEqual(sleeps, [6.0, 2.0])
+        self.assertEqual(timeouts, [30.0, 3.0])
+
+    def test_zero_approval_wait_still_checks_status_once(self):
+        self.configure(
+            EVM_RPC_URL_BASE=self.chain.url,
+            WALLET_APPROVAL_WAIT_SECONDS="0",
+            WALLET_APPROVAL_POLL_SECONDS="6",
+            WALLET_MAX_CONVERT_PER_DAY_USD="80",
+        )
+        calls = []
+
+        def core(name, params=None, timeout=300.0):
+            if name == "wallet_tx_status":
+                calls.append(timeout)
+                return {"state": "confirmed"}
+            return hand.core(name, params, timeout=timeout)
+
+        out = convert.convert("bridge", BRIDGE, core=core)
+        self.assertEqual(out["sent"]["signature"], "0xbridge")
+        self.assertEqual(calls, [30.0])
+
+
 if __name__ == "__main__":
     unittest.main()
