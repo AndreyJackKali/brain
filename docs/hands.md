@@ -3783,6 +3783,9 @@ How an address travels:
    can say thanks. The mind gets an `x · dm-delivery` stimulus saying it
    arrived and how many lines it has. "cancel" closes the delivery instead.
    An answer that cannot be sealed (no key) is `held` and kept nowhere.
+   `deliveries.db` is created and enforced at mode `0600` (closing the handle
+   if schema setup fails); payload validation rejects malformed/oversized inputs
+   and invalid replay counters, and purge serializes under the vault lock.
 3. The mind ties it to the rent job with `link_delivery` `{delivery, job}`.
    The brief itself names a city only, as `rent` requires.
 4. Once someone is hired, the mind writes `{{delivery:N}}` in its

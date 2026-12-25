@@ -255,5 +255,42 @@ class PurgeLockAndBatchTest(VaultSafetyCase):
         self.assertEqual(errors, [])
 
 
+    def test_db_closes_connection_when_schema_init_fails(self):
+        import sqlite3
+        from unittest import mock
+
+        closed = []
+
+        class FailingConn:
+            def __init__(self, real):
+                self._real = real
+
+            def __setattr__(self, name, value):
+                if name == "_real":
+                    super().__setattr__(name, value)
+                else:
+                    setattr(self._real, name, value)
+
+            def execute(self, *args, **kwargs):
+                raise sqlite3.OperationalError("simulated schema init failure")
+
+            def executescript(self, *args, **kwargs):
+                raise sqlite3.OperationalError("simulated schema init failure")
+
+            def close(self):
+                closed.append(True)
+                self._real.close()
+
+        real_connect = sqlite3.connect
+
+        def fake_connect(*args, **kwargs):
+            return FailingConn(real_connect(*args, **kwargs))
+
+        with mock.patch("teeny_hands.deliveries.vault.sqlite3.connect", side_effect=fake_connect):
+            with self.assertRaises(sqlite3.OperationalError):
+                vault.db()
+        self.assertEqual(closed, [True])
+
+
 if __name__ == "__main__":
     unittest.main()
