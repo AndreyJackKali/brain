@@ -92,5 +92,23 @@ class BabysitLedgerSafetyTest(unittest.TestCase):
         self.assertEqual([r["findings"] for r in audits], [[], [], [], []])
 
 
+    def test_corrupt_deploy_bad_detail_preserves_rollback_global_hold(self) -> None:
+        from unittest import mock
+        from teeny_hands.babysit import policy, rollback
+        conn = ledger.connect()
+        try:
+            with hand.transaction(conn):
+                conn.execute(
+                    "INSERT INTO babysit_actions (at, verb, repo, number, head_sha, detail) VALUES (?, 'deploy_bad', 'tiny-terminal/brain', 10, 'abc', '{bad-json')",
+                    (T0,),
+                )
+        finally:
+            conn.close()
+        self.assertEqual(ledger.actions_since("deploy_bad", T0 - 10)[0]["detail"], {"paths_cut": True})
+        with mock.patch.object(policy, "self_merge_all_on", return_value=True), \
+             mock.patch("teeny_hands.hand.dry_run", return_value=False):
+            self.assertTrue(rollback.holds_everything())
+
+
 if __name__ == "__main__":
     unittest.main()

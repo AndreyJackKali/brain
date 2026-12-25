@@ -88,14 +88,14 @@ def _valid_i64(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and _MIN_I64 <= value <= _MAX_I64
 
 
-def _load_dict(raw: Any) -> dict[str, Any]:
+def _load_dict(raw: Any, fallback: dict[str, Any] | None = None) -> dict[str, Any]:
     if not isinstance(raw, str) or not raw:
-        return {}
+        return dict(fallback) if fallback else {}
     try:
         parsed = json.loads(raw)
-    except ValueError:
-        return {}
-    return parsed if isinstance(parsed, dict) else {}
+    except (TypeError, ValueError, RecursionError):
+        return dict(fallback) if fallback else {}
+    return dict(parsed) if isinstance(parsed, dict) else (dict(fallback) if fallback else {})
 
 
 def _load_list(raw: Any) -> list[Any]:
@@ -197,7 +197,7 @@ def sitter_rows(repo: str, number: int) -> list[dict[str, Any]]:
         rows = conn.execute(
             "SELECT at, verb, head_sha, detail FROM babysit_actions WHERE substr(verb, 1, 7) = 'sitter_'"
             " AND repo IN (?, ?) AND number = ? ORDER BY id DESC", (*recorded_slugs(repo), number)).fetchall()
-        return [{**dict(row), "detail": _load_dict(row["detail"])} for row in rows]
+        return [{**dict(row), "detail": _load_dict(row["detail"], {"paths_cut": True} if row["verb"] == "deploy_bad" else None)} for row in rows]
     finally:
         conn.close()
 
@@ -226,7 +226,7 @@ def actions_since(verbs: str | tuple[str, ...], since: float) -> list[dict[str, 
         marks = ", ".join("?" for _ in verbs)
         rows = conn.execute(f"SELECT id, at, verb, repo, number, head_sha, detail FROM babysit_actions"
                             f" WHERE verb IN ({marks}) AND at >= ? ORDER BY at DESC, id DESC", (*verbs, since)).fetchall()
-        return [{**dict(row), "repo": current_slug(row["repo"]), "detail": _load_dict(row["detail"])}
+        return [{**dict(row), "repo": current_slug(row["repo"]), "detail": _load_dict(row["detail"], {"paths_cut": True} if row["verb"] == "deploy_bad" else None)}
                 for row in rows]
     finally:
         conn.close()
