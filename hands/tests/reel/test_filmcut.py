@@ -104,6 +104,18 @@ class CaptionTest(unittest.TestCase):
         words = [{"text": "one", "start": 0.0, "end": 0.3}, {"text": "two", "start": 3.0, "end": 3.3}]
         self.assertEqual(len(filmcut.caption_chunks(words)), 2)
 
+    def test_minimum_duration_never_overrides_next_group_clamp(self):
+        words = [
+            {"text": "a", "start": 1.0, "end": 1.02},
+            {"text": "b", "start": 1.02, "end": 1.04},
+            {"text": "c", "start": 1.04, "end": 1.06},
+            {"text": "d", "start": 1.1, "end": 1.3},
+        ]
+        chunks = filmcut.caption_chunks(words)
+        self.assertEqual(len(chunks), 2)
+        self.assertLessEqual(chunks[0]["end"], chunks[1]["start"])
+        self.assertGreaterEqual(chunks[0]["end"], chunks[0]["start"])
+
 
 class ArgvTest(unittest.TestCase):
     def argv(self, job=None, stems=False):
