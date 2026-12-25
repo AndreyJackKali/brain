@@ -31,10 +31,16 @@ class MoltbookRetellSafetyTest(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_compare_handles_huge_numeric_strings_and_non_string_titles_without_overflow(self) -> None:
-        huge = "9" * 450
-        got = retell.compare(f"Count {huge} and 42", "alpha one two", f"Earlier {huge} and 42", "beta three four")
+        n_small_400 = "1" + "0" * 399
+        n_mid_400 = "1" + "0" * 398 + "7"
+        n_nine_400 = "9" * 400
+        n_401 = "1" + "0" * 400
+        n_450 = "9" * 450
+        t_a = f"Counts {n_450}, {n_nine_400}, {n_401}, 42, and {n_mid_400} vs {n_small_400}"
+        t_b = f"Earlier {n_small_400}, {n_mid_400}, 42, {n_401}, {n_nine_400}, and {n_450}"
+        got = retell.compare(t_a, "alpha one two", t_b, "beta three four")
         self.assertTrue(got["retold"])
-        self.assertEqual(got["counts"], ["42", huge])
+        self.assertEqual(got["counts"], ["42", n_small_400, n_mid_400, n_nine_400, n_401, n_450])
         non_str = retell.compare(None, "alpha beta gamma", 123, "delta epsilon zeta")  # type: ignore[arg-type]
         self.assertFalse(non_str["retold"])
 
