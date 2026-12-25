@@ -237,18 +237,19 @@ def _value(value: float) -> int | float:
 def report(days: int) -> Json:
     if isinstance(days, bool) or not isinstance(days, int) or days < 0:
         raise hand.HandError("days must be a non-negative integer")
-    try:
-        delta_window = timedelta(days=days)
-        _ = datetime(1970, 1, 1) - delta_window
-    except OverflowError as exc:
-        raise hand.HandError("days is out of range") from exc
+    if days > 365_000:
+        raise hand.HandError("days is out of range")
+    delta_window = timedelta(days=days)
     conn = db()
     try:
         metrics = []
         for row in _latest(conn):
             try:
                 row_day = datetime.strptime(row["date"], "%Y-%m-%d")
-                cutoff = (row_day - delta_window).strftime("%Y-%m-%d")
+                try:
+                    cutoff = (row_day - delta_window).strftime("%Y-%m-%d")
+                except OverflowError:
+                    cutoff = "0001-01-01"
                 cur_val = _value(row["value"])
             except (TypeError, ValueError, OverflowError, hand.HandError):
                 continue
