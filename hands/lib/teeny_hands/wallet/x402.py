@@ -81,7 +81,7 @@ def _atomic_amount(raw: Any) -> int:
         return -1
     if isinstance(raw, int):
         return raw
-    if isinstance(raw, str):
+    if isinstance(raw, str) and raw.isascii():
         text = raw.strip()
         if not _ATOMIC_DIGITS.fullmatch(text):
             return -1
@@ -127,7 +127,7 @@ def fetch(body: Any, core: Core = hand.core) -> dict[str, Any]:
     if the_caps.x402_request_micro is None or the_caps.x402_day_micro is None:
         raise hand.Refused(f"{caps.X402_PER_REQUEST} and {caps.X402_PER_DAY} are not set, so the wallet pays for no request", rule="caps")
     raw_url = body.get("url")
-    if not isinstance(raw_url, str):
+    if not isinstance(raw_url, str) or _has_control(raw_url):
         raise hand.Refused("url is an https URL", rule="url")
     url = raw_url.strip()
     host = host_of(url)

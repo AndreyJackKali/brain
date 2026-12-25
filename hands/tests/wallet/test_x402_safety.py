@@ -38,9 +38,15 @@ class WalletX402SafetyTest(support.Scratch):
                 self.assertEqual(ctx.exception.detail["rule"], "url")
 
     def test_fetch_rejects_non_string_url_falsy_non_string_method_and_bad_headers(self):
-        with self.assertRaises(hand.Refused) as ctx:
-            x402.fetch({"url": ["https://api.example.com/v1"]})
-        self.assertEqual(ctx.exception.detail["rule"], "url")
+        for bad_url in (
+            ["https://api.example.com/v1"],
+            "https://api.example.com/v1\n",
+            "https://api.example.com/v1\r\n",
+        ):
+            with self.subTest(url=bad_url):
+                with self.assertRaises(hand.Refused) as ctx:
+                    x402.fetch({"url": bad_url})
+                self.assertEqual(ctx.exception.detail["rule"], "url")
 
         for bad_method in ("", False, 0, ["GET"]):
             with self.subTest(method=bad_method):
@@ -62,7 +68,7 @@ class WalletX402SafetyTest(support.Scratch):
         self.assertEqual(rows[0]["status"], "in_doubt")
 
     def test_amount_atomic_rejects_bool_float_non_ascii_and_huge_digits(self):
-        for bad_amount in (True, False, 1.5, "١٠", "9" * 5000, "-1"):
+        for bad_amount in (True, False, 1.5, "١٠", "\u00a01", "9" * 5000, "-1"):
             with self.subTest(amount=bad_amount):
                 self.core.answers["openhuman.x402_fetch"] = {
                     "status": 200,
