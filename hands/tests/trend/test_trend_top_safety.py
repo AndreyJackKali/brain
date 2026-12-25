@@ -83,5 +83,23 @@ class TrendTopSafetyTest(unittest.TestCase):
         self.assertNotIn("link", got["story"])
 
 
+    def test_pre_upgrade_colon_slot_snapshot_replays_without_refetch(self) -> None:
+        import json as _json
+
+        legacy_file = top._cache_dir() / "2026-11-18_morning.json"
+        legacy_file.write_text(_json.dumps({
+            "key": "2026-11-18:morning",
+            "fetched_at": T0,
+            "topics": ["ai", "tech"],
+            "stories": [{"id": "s-legacy", "cluster": CLUSTER, "title": "Legacy slot", "score": 9}],
+            "unavailable": [],
+            "dropped_by_screen": 0,
+            "source": "digg",
+        }), encoding="utf-8")
+        with mock.patch("teeny_hands.trend.digg.top", side_effect=AssertionError("should not fetch")):
+            replayed = top.top("2026-11-18:morning", 5, 1, 1, fresh=False)
+        self.assertTrue(replayed["cached"])
+        self.assertEqual(replayed["stories"][0]["id"], "s-legacy")
+
 if __name__ == "__main__":
     unittest.main()

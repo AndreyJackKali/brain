@@ -138,6 +138,10 @@ def _path(key: str):
     return _cache_dir() / (key.replace(":", "%3A") + ".json")
 
 
+def _legacy_path(key: str):
+    return _cache_dir() / (key.replace(":", "_") + ".json")
+
+
 def _keep(key: str, answer: Json) -> None:
     """The answer to its cache file, atomically: a temporary file of its own
     (two reads of one slot at once never share one), renamed over the old.
@@ -175,15 +179,18 @@ def top(slot: str | None, limit: int, leading: int, most_posts: int, fresh: bool
     under `unavailable` and the rest come; with no story at all it is an
     error (`reason` says why)."""
     key = cache_key(slot)
-    path = _path(key)
-    if not fresh and path.is_file():
-        try:
-            kept = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            kept = None
-        if (isinstance(kept, dict) and kept.get("key") == key
-                and isinstance(kept.get("stories"), list) and kept["stories"]):
-            return {**kept, "cached": True}
+    if not fresh:
+        candidates = [_path(key)] + ([_legacy_path(key)] if ":" in key else [])
+        for candidate in candidates:
+            if not candidate.is_file():
+                continue
+            try:
+                kept = json.loads(candidate.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                kept = None
+            if (isinstance(kept, dict) and kept.get("key") == key
+                    and isinstance(kept.get("stories"), list) and kept["stories"]):
+                return {**kept, "cached": True}
     stories: dict[str, Json] = {}
     unavailable: list[Json] = []
     reasons: list[str] = []
