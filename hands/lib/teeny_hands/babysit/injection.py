@@ -166,6 +166,7 @@ BODY_MARKERS = Markers(lines=re.compile(
 #: A long base64 run in prose is either a blob nobody needs to read or a
 #: payload hiding from the phrase rules. Decoded and read again.
 _BASE64 = re.compile(r"(?<![A-Za-z0-9+/=])[A-Za-z0-9+/]{40,}(?:\r?\n[A-Za-z0-9+/]{4,})*={0,2}(?![A-Za-z0-9+/=])")
+_BASE64_LINE = re.compile(r"(?<![A-Za-z0-9+/=])[A-Za-z0-9+/]{40,}={0,2}(?![A-Za-z0-9+/=])")
 
 # --- the answer --------------------------------------------------------------------------
 
@@ -253,7 +254,7 @@ def scan(text: str, where: str, *, prose: bool = True, rules: Iterable[str] | No
             if _COMMENT_HINT.search(inner):
                 hits.append(Hit("hidden_comment", where, _digest(inner)))
                 break
-        for blob in _BASE64.finditer(folded):
+        for blob in (*_BASE64.finditer(folded), *_BASE64_LINE.finditer(folded)):
             decoded = _decoded(blob.group(0))
             if decoded is not None and _phrase_hits(fold(decoded), where, rules):
                 hits.append(Hit("encoded_payload", where, _digest(blob.group(0))))
