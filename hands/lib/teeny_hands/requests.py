@@ -774,18 +774,17 @@ def tell(request_id: int) -> bool:
 
     conn = _db()
     try:
-        row = conn.execute("SELECT * FROM build_requests WHERE id = ?", (request_id,)).fetchone()
-        event_row = None
-        if row is not None and row["status"] not in OPEN:
-            event_row = conn.execute(
-                "SELECT id FROM build_request_events WHERE request_id = ? AND status = ? ORDER BY id DESC LIMIT 1",
-                (request_id, row["status"]),
-            ).fetchone()
+        # One statement, so the outcome and the ledger event that names it are
+        # of the same moment: a newer outcome's key is never spent on these words.
+        row = conn.execute(
+            "SELECT r.*, (SELECT MAX(e.id) FROM build_request_events e WHERE e.request_id = r.id"
+            " AND e.status = r.status) AS outcome_id FROM build_requests r WHERE r.id = ?",
+            (request_id,),
+        ).fetchone()
     finally:
         conn.close()
     if row is None or row["status"] in OPEN:
         return False
-    outcome_id = event_row["id"] if event_row is not None else 0
     where = asker(row["source"])
     if where is not None:
         surface, kind = where
@@ -801,7 +800,7 @@ def tell(request_id: int) -> bool:
             stimuli.add(
                 surface,
                 kind,
-                f"request:{row['id']}:{row['status']}:{row['pr'] or 0}:{outcome_id}",
+                f"request:{row['id']}:{row['status']}:{row['pr'] or 0}:{row['outcome_id'] or 0}",
                 _told_text(row),
                 payload=payload,
             )

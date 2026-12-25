@@ -170,20 +170,72 @@ class ListingAndWindowValidationTest(RequestsSafetyBase):
                     requests.settled_since(bad_since)
 
 
-    def test_reset_and_redone_outcome_gets_distinct_notification_identity(self):
-        req_id = self.add_req("dm-77", "please add widget")
-        first = requests.outcome(req_id, "declined", "first reason", by="mind")
-        self.assertTrue(first["told"])
-        requests.outcome(req_id, "in_pr", "opened pr", pr=42, by="broker")
-        requests.reset(req_id, "try again")
-        second = requests.outcome(req_id, "declined", "revised reason after reset", by="mind")
-        self.assertTrue(second["told"])
-        rows = stimuli.pending()
-        declined = [r for r in rows if (r.get("payload") or {}).get("request") == req_id and (r.get("payload") or {}).get("status") == "declined"]
-        self.assertEqual(len(declined), 2, rows)
-        texts = [r.get("text") or r.get("summary") or "" for r in declined]
-        self.assertTrue(any("first reason" in t for t in texts), texts)
-        self.assertTrue(any("revised reason after reset" in t for t in texts), texts)
+class NotificationIdentityTest(RequestsSafetyBase):
+    def told(self, rid: int, status: str = "declined") -> list[dict]:
+        return [r for r in stimuli.pending() if r["payload"].get("request") == rid and r["payload"].get("status") == status]
+
+    def test_declined_again_after_a_reset_is_told_again(self):
+        rid = self.add_req("dm-77", "please add widget")
+        real_add, added = stimuli.add, []
+
+        def spy_add(*args, **kwargs):
+            added.append(real_add(*args, **kwargs))
+            return added[-1]
+
+        with mock.patch.object(stimuli, "add", side_effect=spy_add):
+            self.assertTrue(requests.outcome(rid, "declined", "first reason", by="mind")["told"])
+            requests.outcome(rid, "in_pr", "opened pr", pr=42, by="broker")
+            requests.reset(rid, "try again")
+            self.assertTrue(requests.outcome(rid, "declined", "revised reason after reset", by="mind")["told"])
+        self.assertEqual(added, [True, True, True])  # False is a key the inbox already had
+        first, second = self.told(rid)
+        self.assertNotEqual(first["ref"], second["ref"])
+        self.assertNotIn("pr", second["payload"])
+        self.assertIn("first reason", first["text"])
+        self.assertIn("revised reason after reset", second["text"])
+
+    def test_a_revised_reason_with_the_same_status_is_told(self):
+        rid = self.add_req("dm-78")
+        requests.outcome(rid, "declined", "first reason", by="mind")
+        requests.outcome(rid, "declined", "better reason", by="mind")
+        self.assertEqual(len({r["ref"] for r in self.told(rid)}), 2)
+
+    def test_a_retry_of_one_outcome_keeps_its_key(self):
+        rid = self.add_req("dm-79")
+        requests.outcome(rid, "declined", "the reason", by="mind")
+        self.assertTrue(requests.tell(rid))
+        self.assertEqual(len(self.told(rid)), 1)
+
+    def test_an_outcome_recorded_while_telling_the_last_one_is_still_told(self):
+        rid = self.add_req("dm-80")
+        requests._settle(rid, "declined", "older reason")
+        real_db, raced = requests._db, []
+
+        class RacingConn:
+            """Records a newer outcome right after tell()'s first read."""
+
+            def __init__(self, inner):
+                self.inner = inner
+
+            def execute(self, sql, *args):
+                got = self.inner.execute(sql, *args)
+                if raced:
+                    return got
+                raced.append(True)
+                row = got.fetchone()
+                os.environ["TEENY_NOW"] = str(T0 + 5)
+                requests._settle(rid, "declined", "newer reason")
+                return mock.Mock(fetchone=lambda: row)
+
+            def __getattr__(self, name):
+                return getattr(self.inner, name)
+
+        with mock.patch.object(requests, "_db", side_effect=lambda: real_db() if raced else RacingConn(real_db())):
+            self.assertFalse(requests.tell(rid))
+        self.assertEqual(requests.tell_owed(), [rid])
+        texts = [r["text"] for r in self.told(rid)]
+        self.assertEqual(len(texts), 2)
+        self.assertIn("newer reason", texts[1])
 
 
 if __name__ == "__main__":
