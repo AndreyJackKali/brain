@@ -54,11 +54,20 @@ class XCreditSafetyTest(unittest.TestCase):
         when, token = credit.enter()
         self.assertIsNone(when)
         self.assertIsInstance(token, str)
-        # Advance past PROBE_LEASE without another caller claiming a new probe yet.
-        expired_now = T0 + credit.FIRST_WAIT + 1 + credit.PROBE_LEASE + 5
-        os.environ["TEENY_NOW"] = str(expired_now)
-        got = credit.probed(token, 200)  # type: ignore[arg-type]
-        self.assertIsNotNone(got)
+        # Exact boundary (now == probe_until) and past expiry for 200, 402, and None must leave strikes/until intact.
+        boundary_now = T0 + credit.FIRST_WAIT + 1 + credit.PROBE_LEASE
+        for ts_now in (boundary_now, boundary_now + 5):
+            os.environ["TEENY_NOW"] = str(ts_now)
+            for st in (200, 402, None):
+                got = credit.probed(token, st)  # type: ignore[arg-type]
+                self.assertIsNotNone(got)
+        conn = credit.open_db(credit.SCHEMA)
+        try:
+            row = conn.execute("SELECT strikes, until FROM x_credit_pause WHERE id = 1").fetchone()
+            self.assertEqual(row["strikes"], 1)
+            self.assertEqual(row["until"], T0 + credit.FIRST_WAIT)
+        finally:
+            conn.close()
         # Pause row must remain intact so the next caller still probes freshly.
         when2, token2 = credit.enter()
         self.assertIsNone(when2)
