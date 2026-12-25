@@ -52,10 +52,18 @@ class ListenLedgerSafetyTest(unittest.TestCase):
                 "ref": "2",
                 "title": "huge score",
                 "score": 10**25,
-                "comments": 5,
+                "comments": -(10**25),
+            },
+            {
+                "source": "lobsters",
+                "ref": "id\ud800",
+                "title": "surrogate ref",
+                "score": 3,
+                "comments": 1,
             },
         ])
-        self.assertEqual(len(got), 2)
+        self.assertIn(("lobsters", "id\ud800"), got)
+        self.assertIn(("lobsters", "id?"), got)
         conn = ledger.db()
         try:
             conn.execute(
@@ -71,6 +79,9 @@ class ListenLedgerSafetyTest(unittest.TestCase):
         gh_item = dig["heard"]["github"][0]
         self.assertEqual(gh_item["score"], 0)
         self.assertEqual(gh_item["comments"], 0)
+        hn_top = dig["heard"]["hn"][0]
+        self.assertEqual(hn_top["score"], (1 << 63) - 1)
+        self.assertEqual(hn_top["comments"], -(1 << 63))
 
 
 if __name__ == "__main__":

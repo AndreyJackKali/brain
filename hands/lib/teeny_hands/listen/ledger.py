@@ -99,7 +99,10 @@ def record(items: Iterable[Mapping[str, Any]]) -> dict[tuple[str, str], float]:
                      _int(item.get("score")), _int(item.get("comments")), extra, now, now),
                 )
                 row = conn.execute("SELECT first_seen FROM listen_heard WHERE source = ? AND ref = ?", key).fetchone()
-                first[key] = float(row["first_seen"])
+                seen_at = float(row["first_seen"])
+                first[key] = seen_at
+                raw_key = (str(item["source"]), str(item["ref"]))
+                first[raw_key] = seen_at
     finally:
         conn.close()
     return first
