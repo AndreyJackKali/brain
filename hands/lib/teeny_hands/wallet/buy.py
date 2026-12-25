@@ -188,15 +188,18 @@ UNKNOWN_OWNER = "?"
 
 
 def _signers(tx: Mapping[str, Any]) -> set[str]:
-    """Who signed it. Every transaction has a signer, so one that shows none
-    was not read, and money the team sent would look earned."""
+    """Who signed it. Every transaction has a signer, and any unreadable
+    signer fails closed so money the team sent cannot look earned."""
     node: Any = tx
     for key in ("transaction", "message", "accountKeys"):
         node = node.get(key) if isinstance(node, Mapping) else None
     out = set()
     for key in node if isinstance(node, list) else []:
-        if isinstance(key, Mapping) and key.get("signer") is True and isinstance(key.get("pubkey"), str):
-            out.add(key["pubkey"])
+        if isinstance(key, Mapping) and key.get("signer") is True:
+            pubkey = key.get("pubkey")
+            if not isinstance(pubkey, str) or not pubkey:
+                raise hand.HandError("Solana RPC sent a transaction whose signers it could not read")
+            out.add(pubkey)
     if not out:
         raise hand.HandError("Solana RPC sent a transaction whose signers it could not read")
     return out
@@ -233,10 +236,13 @@ def earned_since(cluster: str, own: str, mint: str, since: float, team: frozense
     seen: set[str] = set()
     signatures: list[str] = []
     truncated = False
+    capped = False
     for account in sorted(solana.token_accounts(cluster, own, mint)):
+        if capped:
+            break
         before: str | None = None
         pages = 0
-        while not truncated:
+        while not capped:
             if pages >= MAX_PAGES:
                 truncated = True
                 break
@@ -258,10 +264,11 @@ def earned_since(cluster: str, own: str, mint: str, since: float, team: frozense
                 if entry.get("err") is None and entry["signature"] not in seen:
                     if len(signatures) >= MAX_INFLOW_TXS:
                         truncated = True
+                        capped = True
                         break
                     seen.add(entry["signature"])
                     signatures.append(entry["signature"])
-            if done or not page:
+            if done or capped or not page:
                 break
             before = page[-1]["signature"]
     earned = 0

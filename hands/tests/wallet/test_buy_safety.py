@@ -96,6 +96,36 @@ class EarnedTest(unittest.TestCase):
         got = self.earned(inflow("in-1", T0 - HOUR, 4 * 10**6))
         self.assertEqual((got["micro"], got["truncated"]), (4 * 10**6, False))
 
+    def test_a_transaction_with_any_unreadable_signer_is_rejected(self):
+        entry, tx = inflow("partial-signer", T0 - HOUR, 500 * 10**6, signers=(STRANGER,))
+        tx["transaction"]["message"]["accountKeys"].append({"pubkey": None, "signer": True})
+        with self.assertRaises(hand.HandError) as caught:
+            self.earned((entry, tx))
+        self.assertIn("signers it could not read", str(caught.exception))
+
+    def test_max_pages_caps_one_account_without_skipping_later_accounts(self):
+        acct_a, acct_b = f"{USDC_ACCOUNT}-a", f"{USDC_ACCOUNT}-b"
+        failed = [{"signature": f"failed-{i}", "err": {"InstructionError": [0, "Custom"]}, "blockTime": int(T0 - HOUR)} for i in range(buy.PAGE)]
+        good_entry, good_tx = inflow("in-b", T0 - HOUR, 4 * 10**6)
+        sig_calls: dict[str, int] = {acct_a: 0, acct_b: 0}
+
+        def rpc(cluster: str, method: str, params: list[Any]) -> Any:
+            if method == "getTokenAccountsByOwner":
+                return {"value": [
+                    {"pubkey": acct_a, "account": parsed(HELD, USDC_MAINNET)},
+                    {"pubkey": acct_b, "account": parsed(HELD, USDC_MAINNET)},
+                ]}
+            if method == "getSignaturesForAddress":
+                acct = params[0]
+                sig_calls[acct] += 1
+                return failed if acct == acct_a else [good_entry]
+            return good_tx
+
+        with mock.patch.object(solana, "rpc", rpc):
+            got = buy.earned_since("mainnet", OWN, USDC_MAINNET, T0 - DAY, frozenset({TEAM}))
+        self.assertEqual((got["micro"], got["transactions"], got["truncated"]), (4 * 10**6, 1, True))
+        self.assertEqual(sig_calls, {acct_a: buy.MAX_PAGES, acct_b: 1})
+
 
 class QuoteTest(unittest.TestCase):
     CONFIG = buy.BuyConfig(share=buy.SHARE_MAX, per_day_micro=1, per_buy_micro=1, min_micro=1, slippage_bps=50, impact_bps=50, team=frozenset())
