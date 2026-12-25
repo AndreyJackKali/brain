@@ -55,9 +55,10 @@ class GhCacheSafetyTest(unittest.TestCase):
         self.assertEqual(cache.cached("repo", ("r1",), lambda: bad), bad)
 
     def test_deeply_nested_corrupt_cache_row_degrades_to_miss(self) -> None:
-        with mock.patch("json.loads", side_effect=RecursionError("too deep")):
-            cache._write(cache._key("repo", ("r2",)), "repo", {"fresh": False})  # noqa: SLF001
+        cache._write(cache._key("repo", ("r2",)), "repo", {"fresh": False})  # noqa: SLF001
+        with mock.patch("teeny_hands.gh.cache.json.loads", side_effect=RecursionError("too deep")) as patched_loads:
             got = cache.cached("repo", ("r2",), lambda: {"fresh": True})
+        patched_loads.assert_called_once()
         self.assertEqual(got, {"fresh": True})
 
 
