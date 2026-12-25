@@ -3786,9 +3786,11 @@ How an address travels:
    So is one that is blank (`empty_address`) or over 1000 characters
    (`too_long`). An ask is over after 72 hours, whether or not `purge` has
    run: the vault seals nothing for it, and a DM after that is an ordinary
-   one. Each DM event is used once: a replay of an answer is never kept as a
-   message, and the vault refuses an event it already has
-   (`duplicate_event`), so it can never answer a later delivery.
+   one. Once an event is recorded, it is used once: a replay of an answer the
+   vault recorded is never kept as a message, and the vault refuses an event it
+   already has (`duplicate_event`), so it can never answer a later delivery (an
+   event whose seal and `x_dm_messages` insert both fail is recorded nowhere,
+   stays in the inbox, and may still be sealed on a later retry).
 3. The mind ties it to the rent job with `link_delivery` `{delivery, job}`.
    The brief itself names a city only, as `rent` requires.
 4. Once someone is hired, the mind writes `{{delivery:N}}` in its
