@@ -33,7 +33,7 @@ def _bounded(low: int, high: int, what: str):
         if not isinstance(value, str):
             raise argparse.ArgumentTypeError(f"{what} is {low}..{high}")
         digits = value[1:] if low < 0 and value.startswith("-") and value != "-0" else value
-        if not digits or not digits.isascii() or not digits.isdigit():
+        if not digits or not digits.isascii() or not digits.isdigit() or (len(digits) > 1 and digits.startswith("0")):
             raise argparse.ArgumentTypeError(f"{what} is {low}..{high}")
         try:
             number = int(value)

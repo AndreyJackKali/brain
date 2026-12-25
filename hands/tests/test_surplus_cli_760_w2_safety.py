@@ -35,13 +35,17 @@ class SurplusCliSafetyTest(unittest.TestCase):
         self.assertEqual(parse_max("20"), 20)
         self.assertEqual(parse_max("500"), 500)
 
-        for bad in ("\u0662\u0660", "\uff12\uff10", "2_0", "+20", " 20", "20\n", "0", "501", "-1", "", "abc", "9" * 5000, None, True):
+        for bad in ("020", "01", "001", "\u0662\u0660", "\uff12\uff10", "2_0", "+20", " 20", "20\n", "0", "501", "-1", "", "abc", "9" * 5000, None, True):
             with self.subTest(bad=repr(bad)[:40]):
                 with self.assertRaises(argparse.ArgumentTypeError):
                     parse_max(bad)  # type: ignore[arg-type]
 
-        with self.assertRaises(argparse.ArgumentTypeError):
-            cli._bounded(-5, 5, "offset")("-0")
+        signed = cli._bounded(-5, 5, "offset")
+        self.assertEqual(signed("0"), 0)
+        self.assertEqual(signed("-5"), -5)
+        for bad_signed in ("-0", "00", "05", "-05"):
+            with self.subTest(bad_signed=bad_signed), self.assertRaises(argparse.ArgumentTypeError):
+                signed(bad_signed)
 
     def test_main_dispatches_valid_verbs_and_rejects_non_ascii_max(self) -> None:
         with mock.patch.object(sweep, "runs", return_value=[{"id": 1}]) as m_runs, \
@@ -54,8 +58,9 @@ class SurplusCliSafetyTest(unittest.TestCase):
             self.assertEqual((code, payload["ok"], payload["on"]), (0, True, False))
             m_status.assert_called_once_with()
 
-            code, payload = self._run_main(["log", "--max", "\u0662\u0660"])
-            self.assertEqual((code, payload["ok"], payload["error"]), (1, False, "bad arguments to hands/surplus"))
+            for bad_max in ("\u0662\u0660", "020"):
+                code, payload = self._run_main(["log", "--max", bad_max])
+                self.assertEqual((code, payload["ok"], payload["error"]), (1, False, "bad arguments to hands/surplus"))
             self.assertEqual(m_runs.call_count, 1)
 
     def test_main_rejects_lone_surrogates_and_malformed_argv_under_strict_utf8_stderr(self) -> None:
