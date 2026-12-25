@@ -49,7 +49,7 @@ class ScreenMatch:
 # only one, because it turns "1488" and "ak47" into letters the digit-bearing
 # terms then cannot see; each term is tried against both readings.
 _UNLEET = str.maketrans({"0": "o", "1": "i", "!": "i", "3": "e", "4": "a", "@": "a", "5": "s", "$": "s", "7": "t"})
-_LOOKALIKE = str.maketrans("аеорсухіјѕԁαον", "aeopcyxijsdaov")
+_LOOKALIKE = str.maketrans("АВЕМКНОРСТУХІЈЅавемкнорстухіјѕԁΑΒΕΖΗΙΚΜΝΟΡΤΥΧαβεζηικμνορτυχ", "ABEMKHOPCTYXIJSabemkhopctyxijsdABEZHIKMNOPTYXabezhikmnoptyx")
 
 _ZERO_WIDTH = dict.fromkeys([
     *map(ord, "\u00ad\u034f\u061c\u180e\u200b\u200c\u200d\u200e\u200f\u2060\ufeff"),
@@ -124,7 +124,7 @@ _SHAPES = [(category, re.compile(pattern, re.IGNORECASE)) for category, pattern 
 def normalise_for_screen(text: str, idioms: bool) -> tuple[str, str]:
     """The text as the screen reads it: folded, unspaced, idioms removed.
     Returns the plain reading and the leetspeak one."""
-    plain = unicodedata.normalize("NFKC", text).lower().translate(_ZERO_WIDTH).translate(_LOOKALIKE)
+    plain = unicodedata.normalize("NFKC", text).translate(_ZERO_WIDTH).translate(_LOOKALIKE).lower()
     if idioms:
         for idiom in _IDIOM_PATTERNS:
             plain = idiom.sub(" ", plain)

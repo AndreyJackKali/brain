@@ -31,6 +31,9 @@ class ScreenSafetyTest(unittest.TestCase):
             ("what a r\u0435t\u0430rd", "hate", "retard"),
             ("r3t\u0430rd move", "hate", "retard"),
             ("what a f\u0430gg\u03bft", "hate", "faggot"),
+            ("\u039dAZI rally", "hate", "nazi"),
+            ("\u041a\u041a\u041a hood", "hate", "kkk"),
+            ("\u043a\u043a\u043a hood", "hate", "kkk"),
             ("fu\u0441k his d\u0430ughter", "sexual", SEXUAL_FAMILY_TERM),
         )
         for text, cat, term in cases:
