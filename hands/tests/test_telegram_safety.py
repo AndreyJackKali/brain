@@ -71,6 +71,27 @@ class TelegramSafetyTest(unittest.TestCase):
                  self.assertRaises(hand.Refused) as ctx:
                 actions.send({"chat_id": 1, "text": "hello there"}, bot=FakeBot(ra))
             self.assertEqual(ctx.exception.detail.get("rule"), "rate_limit")
+            self.assertNotIn("wait_seconds", ctx.exception.detail)
+
+        from teeny_hands.telegram import client
+
+        real_bot = client.Bot("tok", "https://api.telegram.org")
+
+        def fake_api_call(method, path, body=None, auth=False):
+            if path.endswith("/sendChatAction"):
+                return {"ok": True, "result": True}
+            raise RestError(
+                "HTTP 429",
+                429,
+                body={"ok": False, "description": "Too Many Requests", "parameters": {"retry_after": True}},
+            )
+
+        with unittest.mock.patch.object(real_bot._api, "call", side_effect=fake_api_call), \
+             unittest.mock.patch.object(actions, "guarded", side_effect=lambda t, *a, **k: t), \
+             self.assertRaises(hand.Refused) as ctx:
+            actions.send({"chat_id": 1, "text": "hello via Bot.call"}, bot=real_bot)
+        self.assertEqual(ctx.exception.detail.get("rule"), "rate_limit")
+        self.assertNotIn("wait_seconds", ctx.exception.detail)
 
     def test_inbox_rejects_boolean_owner_spoofing_and_survives_non_dict_from(self) -> None:
         updates = [

@@ -104,7 +104,10 @@ def send(body: Any, bot: client.Bot | None = None) -> Json:
         conn.close()
 
 
-def _retry_wait(retry_after: Any) -> dict[str, int]:
+def _retry_wait(retry_after: Any, body: Any = None) -> dict[str, int]:
+    params = body.get("parameters") if isinstance(body, Mapping) else None
+    if isinstance(params, Mapping) and isinstance(params.get("retry_after"), bool):
+        return {}
     if isinstance(retry_after, bool) or not isinstance(retry_after, (int, float)):
         return {}
     if not math.isfinite(retry_after) or retry_after < 0 or retry_after > 86400 * 30:
@@ -155,7 +158,7 @@ def _send_with_conn(conn: sqlite3.Connection, chat_id: int | None, reply_to: int
             got = bot.call("sendMessage", **params)
         except RestError as error:
             if error.status == 429:
-                detail = _retry_wait(error.retry_after)
+                detail = _retry_wait(error.retry_after, error.body)
                 raise hand.Refused("Telegram says slow down (429); nothing was retried", rule="rate_limit", **detail) from None
             raise
         raw_mid = got.get("message_id") if isinstance(got, Mapping) else None
