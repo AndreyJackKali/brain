@@ -112,7 +112,9 @@ def listing() -> Json:
     """Every first in the calendar, with what bin/proofs says of its proof."""
     try:
         text = calendar_path().read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+    except UnicodeDecodeError as exc:
+        raise hand.HandError("brain/narrative/FIRSTS.md is not valid UTF-8") from exc
+    except OSError:
         return {"firsts": [], "note": "no brain/narrative/FIRSTS.md"}
     firsts = parse(text)
     proofs = _proofs()

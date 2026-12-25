@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest import mock
 
 HERE = Path(__file__).resolve().parent
-LIB = HERE.parent / "lib"
+LIB = HERE.parents[1] / "lib"
 if str(LIB) not in sys.path:
     sys.path.insert(0, str(LIB))
 
@@ -99,8 +99,10 @@ class FirstsCalendarSafetyTest(unittest.TestCase):
         self.assertIn("duplicate", parsed[1].get("problem", ""))
 
         (self.root / "brain" / "narrative" / "FIRSTS.md").write_bytes(b"\xff\xfebad")
-        listed = calendar.listing()
-        self.assertEqual(listed["firsts"], [])
+        with self.assertRaises(hand.HandError):
+            calendar.listing()
+        with self.assertRaises(hand.HandError):
+            calendar.due()
 
 
 if __name__ == "__main__":
