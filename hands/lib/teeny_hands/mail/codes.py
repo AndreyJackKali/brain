@@ -11,6 +11,7 @@ verifying; every other link is counted as withheld, never shown, since a
 
 from __future__ import annotations
 
+import ipaddress
 import re
 from typing import Any
 
@@ -27,6 +28,22 @@ _CODE = re.compile(
 _YEAR = re.compile(r"^(?:19|20)\d\d$")
 CONTEXT = 80
 
+_IPV6_CANDIDATE = re.compile(r"[0-9A-Fa-f:.]+")
+
+
+def _ipv6_spans(text: str) -> list[tuple[int, int]]:
+    spans: list[tuple[int, int]] = []
+    for m in _IPV6_CANDIDATE.finditer(text):
+        tok = m.group(0).strip(".")
+        if tok.count(":") < 2:
+            continue
+        try:
+            if isinstance(ipaddress.ip_address(tok), ipaddress.IPv6Address):
+                spans.append(m.span())
+        except ValueError:
+            continue
+    return spans
+
 
 def find_codes(text: str) -> list[str]:
     """The codes in `text`, in order, without repeats."""
@@ -35,12 +52,15 @@ def find_codes(text: str) -> list[str]:
     keywords = [m.span() for m in _KEYWORD.finditer(text)]
     if not keywords:
         return []
+    ip6 = _ipv6_spans(text)
     found: list[str] = []
     for match in _CODE.finditer(text):
         raw = match.group(1)
         if _YEAR.match(raw):
             continue
         start, end = match.span(1)
+        if any(i_start <= start and end <= i_end for i_start, i_end in ip6):
+            continue
         if not any(k_start - CONTEXT <= end and start <= k_end + CONTEXT for k_start, k_end in keywords):
             continue
         code = raw.replace(" ", "").replace("-", "") if re.fullmatch(r"[0-9]{3}[- ][0-9]{3}", raw) else raw

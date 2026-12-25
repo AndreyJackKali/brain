@@ -36,3 +36,12 @@ class CodesSafetyTest(Scratch):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_compressed_ipv6_addresses_are_not_extracted_as_codes(self):
+        for msg in (
+            "New sign-in from IP fe80::1234",
+            "Security alert: login from 2001:db8::1234:5678",
+            "Verification attempt from ::1234",
+        ):
+            self.assertEqual(codes.find_codes(msg), [], msg)
+        self.assertEqual(codes.find_codes("Your verification code:482913"), ["482913"])
