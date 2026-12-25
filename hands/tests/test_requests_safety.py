@@ -170,5 +170,21 @@ class ListingAndWindowValidationTest(RequestsSafetyBase):
                     requests.settled_since(bad_since)
 
 
+    def test_reset_and_redone_outcome_gets_distinct_notification_identity(self):
+        req_id = self.add_req("dm-77", "please add widget")
+        first = requests.outcome(req_id, "declined", "first reason", by="mind")
+        self.assertTrue(first["told"])
+        requests.outcome(req_id, "in_pr", "opened pr", pr=42, by="broker")
+        requests.reset(req_id, "try again")
+        second = requests.outcome(req_id, "declined", "revised reason after reset", by="mind")
+        self.assertTrue(second["told"])
+        rows = stimuli.pending()
+        declined = [r for r in rows if (r.get("payload") or {}).get("request") == req_id and (r.get("payload") or {}).get("status") == "declined"]
+        self.assertEqual(len(declined), 2, rows)
+        texts = [r.get("text") or r.get("summary") or "" for r in declined]
+        self.assertTrue(any("first reason" in t for t in texts), texts)
+        self.assertTrue(any("revised reason after reset" in t for t in texts), texts)
+
+
 if __name__ == "__main__":
     unittest.main()
