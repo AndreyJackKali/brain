@@ -259,7 +259,9 @@ def report(days: int) -> Json:
             ).fetchone()
             item: Json = {"source": row["source"], "metric": row["metric"], "value": cur_val, "date": row["date"]}
             if before is not None and _number(before["value"]) is not None:
-                item.update({"was": _value(before["value"]), "since": before["date"], "delta": _value(row["value"] - before["value"])})
+                diff = float(row["value"]) - float(before["value"])
+                if math.isfinite(diff):
+                    item.update({"was": _value(before["value"]), "since": before["date"], "delta": _value(diff)})
             metrics.append(item)
         recorded = conn.execute("SELECT count(DISTINCT date) AS n, min(date) AS first FROM stats").fetchone()
     finally:

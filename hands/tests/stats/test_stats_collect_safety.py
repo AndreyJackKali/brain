@@ -93,6 +93,20 @@ class StatsCollectSafetyTest(unittest.TestCase):
         got = collect.report(7)
         self.assertEqual([m["source"] for m in got["metrics"]], ["github"])
 
+        conn = collect.db()
+        try:
+            conn.execute("INSERT INTO stats (date, source, metric, value, at) VALUES ('2026-09-07', 'github', 'stars', 5, ?)", (T0,))
+            conn.execute("INSERT INTO stats (date, source, metric, value, at) VALUES ('2026-09-07', 'moltbook', 'karma', -1e308, ?)", (T0,))
+            conn.execute("INSERT INTO stats (date, source, metric, value, at) VALUES ('2026-09-14', 'moltbook', 'karma', 1e308, ?)", (T0,))
+        finally:
+            conn.close()
+        got_overflow = collect.report(7)
+        by_source = {m["source"]: m for m in got_overflow["metrics"]}
+        self.assertEqual(by_source["github"]["delta"], 2)
+        self.assertIn("value", by_source["moltbook"])
+        self.assertNotIn("delta", by_source["moltbook"])
+        self.assertNotIn("was", by_source["moltbook"])
+
 
 if __name__ == "__main__":
     unittest.main()
