@@ -40,9 +40,42 @@ describe("parseStats", () => {
   it("is nothing at all without a valid date, or with no allowed metric", () => {
     expect(parseStats('{"date":"yesterday","x":{"followers":1}}')).toBeUndefined()
     expect(parseStats('{"date":"2026-13-45","x":{"followers":1}}')).toBeUndefined()
+    expect(parseStats('{"date":"2026-02-29","x":{"followers":1}}')).toBeUndefined()
+    expect(parseStats('{"date":"0000-01-01","x":{"followers":1}}')).toBeUndefined()
     expect(parseStats('{"date":"2026-11-12","evil":{"followers":1}}')).toBeUndefined()
     expect(parseStats("not json")).toBeUndefined()
     expect(parseStats("[1,2]")).toBeUndefined()
+  })
+
+  it("strips a leading UTF-8 BOM and normalizes negative zero to positive zero", () => {
+    const bom = parseStats(`\uFEFF${LATEST}`)
+    expect(bom?.date).toBe("2026-11-12")
+    expect(bom?.stats).toHaveLength(6)
+
+    const negZero = parseStats('{"date":"2026-11-12","x":{"followers":-0}}')
+    expect(negZero?.stats).toEqual([{ source: "x", metric: "followers", value: 0 }])
+    expect(Object.is(negZero?.stats[0].value, 0)).toBe(true)
+    expect(new Intl.NumberFormat("en-US").format(negZero!.stats[0].value)).toBe("0")
+  })
+
+  it("ignores inherited source and metric properties from Object.prototype", () => {
+    const proto = Object.prototype as Record<string, unknown>
+    Object.defineProperty(proto, "x", { value: { followers: 999 }, configurable: true })
+    try {
+      expect(parseStats('{"date":"2026-11-12"}')).toBeUndefined()
+    } finally {
+      delete proto.x
+    }
+
+    Object.defineProperty(proto, "karma", { value: 777, configurable: true })
+    try {
+      expect(parseStats('{"date":"2026-11-12","moltbook":{}}')).toBeUndefined()
+      expect(parseStats('{"date":"2026-11-12","moltbook":{"posts":3}}')?.stats).toEqual([
+        { source: "moltbook", metric: "posts", value: 3 },
+      ])
+    } finally {
+      delete proto.karma
+    }
   })
 })
 
@@ -61,6 +94,13 @@ describe("loadStats", () => {
 
   it("is live with the published snapshot", async () => {
     serve(200, LATEST)
+    const stats = await loadStats()
+    expect(stats.source).toBe("live")
+    expect(stats.source === "live" && stats.date).toBe("2026-11-12")
+  })
+
+  it("handles a literal UTF-8 BOM returned by response.text()", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, status: 200, text: async () => `\uFEFF${LATEST}` })))
     const stats = await loadStats()
     expect(stats.source).toBe("live")
     expect(stats.source === "live" && stats.date).toBe("2026-11-12")
