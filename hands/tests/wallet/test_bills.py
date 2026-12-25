@@ -180,6 +180,11 @@ class BillsTest(Scratch):
         row = next(r for r in self.rows() if r["invoice"] == "INV-TZ")
         expected = _dt.datetime(2026, 9, 15, 0, 0, tzinfo=_dt.timezone.utc).timestamp()
         self.assertEqual(row["due_at"], expected)
+        # Boundary offset datetime must not overflow when computing the UTC epoch.
+        boundary_due = "0001-01-01T00:00:00+01:00"
+        self.invoice(invoice="INV-TZ-BOUNDARY", due=boundary_due)
+        boundary_row = next(r for r in self.rows() if r["invoice"] == "INV-TZ-BOUNDARY")
+        self.assertEqual(boundary_row["due_at"], _dt.datetime.fromisoformat(boundary_due).timestamp())
         for kwargs in ({"invoice": 123}, {"due": None}, {"pay_to": None}):
             with self.assertRaises(hand.Refused):
                 self.invoice(**kwargs)

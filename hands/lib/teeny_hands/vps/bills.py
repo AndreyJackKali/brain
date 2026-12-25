@@ -105,7 +105,7 @@ def add(provider: str, invoice: str, usd: str, chain: str, pay_to: str, due: str
         micro = caps.dollars_to_micro(usd, "--usd")
         parsed_due = _dt.datetime.fromisoformat(due)
         when = (
-            parsed_due.astimezone(_dt.timezone.utc)
+            parsed_due
             if parsed_due.tzinfo is not None
             else parsed_due.replace(tzinfo=_dt.timezone.utc)
         ).timestamp()
