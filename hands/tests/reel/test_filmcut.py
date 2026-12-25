@@ -160,7 +160,19 @@ class ArgvTest(unittest.TestCase):
         g = graph(self.argv())
         self.assertIn("textfile='/c/label.txt'", g)
         self.assertIn("textfile='/c/caption-001.txt'", g)
-        self.assertIn("enable='between(t,1.100,1.600)'", g)
+        self.assertIn("enable='gte(t,1.100)*lt(t,1.600)'", g)
+
+
+    def test_adjacent_captions_use_half_open_windows_with_no_shared_boundary_frame(self):
+        words = [
+            {"text": "a", "start": 1.0, "end": 1.02},
+            {"text": "b", "start": 1.02, "end": 1.04},
+            {"text": "c", "start": 1.04, "end": 1.06},
+            {"text": "d", "start": 1.1, "end": 1.3},
+        ]
+        g = graph(self.argv({**JOB, "captions": words}))
+        self.assertIn("enable='gte(t,1.000)*lt(t,1.100)'", g)
+        self.assertIn("enable='gte(t,1.100)*lt(t,1.300)'", g)
 
     def test_stems_are_off_unless_asked_and_then_quiet_and_faded(self):
         g = graph(self.argv({**JOB, "stem_volume_pct": 15}, stems=True))
