@@ -95,5 +95,13 @@ class RunwaySafetyTest(unittest.TestCase):
                     runway.cap_candidates(bad_n)  # type: ignore[arg-type]
 
 
+        with mock.patch("teeny_hands.wallet.reads.balance", return_value={"usdc": {"raw": 1_000_000}}), \
+             mock.patch("teeny_hands.hand.core", return_value={"totals": {"cost_usd": "not-a-number"}}):
+            with self.assertRaises(hand.HandError):
+                runway.measure()
+            daily_out = runway.daily()
+            self.assertIs(daily_out["measured"], False)
+
+
 if __name__ == "__main__":
     unittest.main()

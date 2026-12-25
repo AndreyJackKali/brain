@@ -138,7 +138,10 @@ def measure() -> Json:
                     raise hand.HandError(f"wallet EVM network {net_name} is unreadable")
                 if isinstance(network.get("usdc"), Mapping):
                     micro += _raw_micro(network["usdc"].get("raw"), f"{net_name} USDC balance")
-    parts = reads.cost_parts(BURN_DAYS)
+    try:
+        parts = reads.cost_parts(BURN_DAYS)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise hand.HandError(f"cost parts unreadable: {exc}") from None
     if not isinstance(parts, Mapping) or not parts.get("complete"):
         raise hand.HandError("a cost source could not be read in full")
     try:
