@@ -2,12 +2,15 @@
 from __future__ import annotations
 
 import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-from teeny_hands import hand
-from teeny_hands.musings import said
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+
+from teeny_hands import hand  # noqa: E402
+from teeny_hands.musings import said  # noqa: E402
 
 
 class MusingsSaid761SafetyTest(unittest.TestCase):
