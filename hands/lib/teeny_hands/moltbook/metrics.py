@@ -69,12 +69,48 @@ def _status_str(value: Any) -> str | None:
     return value
 
 
+def _has_surrogate(text: str) -> bool:
+    return any(0xD800 <= ord(ch) <= 0xDFFF for ch in text)
+
+
+def _sanitize_for_cache(value: Any, key: str | None = None) -> Any:
+    if isinstance(value, str):
+        if not _has_surrogate(value):
+            return value
+        if key == "verification_status":
+            return None
+        return "".join("\ufffd" if 0xD800 <= ord(ch) <= 0xDFFF else ch for ch in value)
+    if isinstance(value, list):
+        return [_sanitize_for_cache(v) for v in value]
+    if isinstance(value, Mapping):
+        return {
+            _sanitize_for_cache(k) if isinstance(k, str) else k: _sanitize_for_cache(v, k if isinstance(k, str) else None)
+            for k, v in value.items()
+        }
+    return value
+
+
+class _CacheSafeApi:
+    def __init__(self, inner: RestApi) -> None:
+        self._inner = inner
+
+    def call(self, method: str, path: str, *args: Any, **kwargs: Any) -> Any:
+        return _sanitize_for_cache(self._inner.call(method, path, *args, **kwargs))
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+
+def _safe_api(api: RestApi | None) -> Any:
+    return _CacheSafeApi(reads._api(api))  # noqa: SLF001
+
+
 def _score(node: Mapping[str, Any]) -> int | None:
     score = _int(node.get("score"))
     if score is None:
         up, down = _int(node.get("upvotes")), _int(node.get("downvotes"))
         if up is not None:
-            score = up - (down or 0)
+            score = _int(up - (down or 0))
     return score
 
 
@@ -103,12 +139,12 @@ def _measure(target: Mapping[str, Any], api: RestApi | None) -> Json | None:
     """The target's numbers as Moltbook shows them now; None when it is not
     there to read (a comment beyond the latest COMMENTS_READ of a thread)."""
     if target["kind"] == "post":
-        got = reads.post(str(target["target_id"]), api).get("post")
+        got = reads.post(str(target["target_id"]), _safe_api(api)).get("post")
         if not isinstance(got, Mapping):
             return None
         return {"score": _score(got), "comment_count": _int(got.get("comment_count")),
                 "verification_status": _status_str(got.get("verification_status"))}
-    tree = reads.comments(str(target["post_id"]), "new", COMMENTS_READ, api).get("comments")
+    tree = reads.comments(str(target["post_id"]), "new", COMMENTS_READ, _safe_api(api)).get("comments")
     node = next((n for n, _ in _walk(tree) if str(n.get("id")) == str(target["target_id"])), None)
     if node is None:
         return None
