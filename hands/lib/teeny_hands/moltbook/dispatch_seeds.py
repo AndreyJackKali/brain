@@ -84,9 +84,11 @@ def freeze_seeds(raw_seeds: tuple[Mapping[str, str], ...]) -> tuple[Mapping[str,
         if not entry["why"].strip() or _has_bad_control(entry["why"], allow_newlines=False):
             raise ValueError(f"invalid seed reason for {key!r}")
         expires = entry["expires_at"]
-        if not expires.endswith("Z") or _has_bad_control(expires, allow_newlines=False):
+        if "T" not in expires or not expires.endswith("Z") or _has_bad_control(expires, allow_newlines=False):
             raise ValueError(f"seed expires_at must be an explicit UTC Z timestamp for {key!r}")
-        datetime.fromisoformat(expires.replace("Z", "+00:00"))
+        parsed_expires = datetime.fromisoformat(expires)
+        if parsed_expires.tzinfo is None:
+            raise ValueError(f"seed expires_at must be an explicit UTC Z timestamp for {key!r}")
         frozen.append(MappingProxyType(dict(entry)))
     return tuple(frozen)
 

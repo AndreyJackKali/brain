@@ -64,6 +64,7 @@ class MoltbookDispatchSeedsSafetyTest(unittest.TestCase):
             (_valid_comment(post_id=f"{UUID_A}\n"),),  # trailing newline UUID bypass
             (_valid_comment(parent_id="short-id"),),
             (_valid_comment(expires_at="2026-11-30T23:59:59"),),  # missing explicit Z
+            (_valid_comment(expires_at="2026-11-30Z"),),  # date-only without T time
             (_valid_comment(expires_at="not-a-dateZ"),),
             (_valid_comment(why="bad\nwhy"),),
             (_valid_comment(body="bad\x00body"),),
