@@ -43,7 +43,10 @@ def _whole(low: int, high: int):
     def parse(value: str) -> int:
         if not _ASCII_INT.fullmatch(value):
             raise argparse.ArgumentTypeError(f"{low}..{high}")
-        number = int(value)
+        try:
+            number = int(value)
+        except ValueError:
+            raise argparse.ArgumentTypeError(f"{low}..{high}") from None
         if not low <= number <= high:
             raise argparse.ArgumentTypeError(f"{low}..{high}")
         return number
@@ -75,12 +78,11 @@ def musings(instructions: str, n: int, temperature: float, tokens: int) -> dict:
         raise hand.HandError("instructions must be a string")
     if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= MOST:
         raise hand.HandError(f"n must be an integer in 1..{MOST}")
-    if (
-        isinstance(temperature, bool)
-        or not isinstance(temperature, (int, float))
-        or not math.isfinite(float(temperature))
-        or not 0 <= float(temperature) <= 2
-    ):
+    if isinstance(temperature, bool) or not isinstance(temperature, (int, float)):
+        raise hand.HandError("temperature must be a finite number in 0..2")
+    if isinstance(temperature, float) and not math.isfinite(temperature):
+        raise hand.HandError("temperature must be a finite number in 0..2")
+    if not 0 <= temperature <= 2:
         raise hand.HandError("temperature must be a finite number in 0..2")
     if isinstance(tokens, bool) or not isinstance(tokens, int) or not 1 <= tokens <= MAX_TOKENS:
         raise hand.HandError(f"tokens must be an integer in 1..{MAX_TOKENS}")

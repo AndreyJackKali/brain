@@ -30,11 +30,18 @@ class MusingsCliSafetyTest(unittest.TestCase):
         hand._ENV_CACHE = None
 
     def test_musings_rejects_negative_bool_and_invalid_bounds_without_corrupting_cap(self) -> None:
+        conn = hand.open_db(cli.SCHEMA)
+        try:
+            conn.execute("INSERT INTO musings (at, asked) VALUES (?, 1)", (hand.now(),))
+            conn.commit()
+        finally:
+            conn.close()
+
         for bad_n in (-5, 0, True, False, 33, 1.5, "2"):
             with self.subTest(n=bad_n), self.assertRaises(hand.HandError):
                 cli.musings("hello", bad_n, 0.9, 100)  # type: ignore[arg-type]
 
-        for bad_temp in (True, False, -0.1, 2.1, float("nan"), float("inf"), "0.9"):
+        for bad_temp in (True, False, -0.1, 2.1, 10**400, -(10**400), float("nan"), float("inf"), "0.9"):
             with self.subTest(temp=bad_temp), self.assertRaises(hand.HandError):
                 cli.musings("hello", 1, bad_temp, 100)  # type: ignore[arg-type]
 
@@ -44,6 +51,23 @@ class MusingsCliSafetyTest(unittest.TestCase):
 
         with self.assertRaises(hand.HandError):
             cli.musings(None, 1, 0.9, 100)  # type: ignore[arg-type]
+
+        # Saved usage rows remain completely untouched after every rejected call
+        check = hand.open_db(cli.SCHEMA)
+        try:
+            rows = check.execute("SELECT asked FROM musings").fetchall()
+        finally:
+            check.close()
+        self.assertEqual([r[0] for r in rows], [1])
+
+        # Valid integer boundary temperatures (0 and 2) are accepted
+        with (
+            mock.patch.object(cli.jobs, "complete", return_value="raw thought") as complete_mock,
+            mock.patch.object(cli.said, "keep"),
+        ):
+            got = cli.musings("hello", 1, 2, 100)
+        self.assertEqual(got["status"], "ok")
+        self.assertEqual(complete_mock.call_args[0][2], 2.0)
 
     def test_model_validation_rejects_dot_segments_and_unicode_identifiers(self) -> None:
         for bad_model in (
