@@ -66,6 +66,12 @@ class RentCliSafetyTest(unittest.TestCase):
             self.assertEqual((code, payload["ok"]), (0, True))
             m_humans.assert_called_once_with("photography", "London", "GB", 50)
 
+            code, payload = self._run_main(
+                ["humans", "--skill", " Übersetzung ", "--city", "München", "--country", "Deutschland", "--limit", "12"]
+            )
+            self.assertEqual((code, payload["ok"]), (0, True))
+            m_humans.assert_called_with("Übersetzung", "München", "Deutschland", 12)
+
         for bad_argv in (
             ["humans", "--limit", "\u0661\u0660"],
             ["humans", "--limit", "1_0"],
