@@ -337,9 +337,42 @@ def probe_adapter(sampler: str, run_id: int) -> list[Json]:
     return outputs
 
 
-def _checks_footer(row: Json, data_bytes: int, outputs: int) -> str:
-    raw_checks = json.loads(row["checks"] or "{}")
-    checks = raw_checks if isinstance(raw_checks, dict) else {}
+def _resolve_checks(staged: Path, raw: Any) -> Json:
+    parsed = None
+    if isinstance(raw, str) and raw.strip():
+        try:
+            parsed = json.loads(raw)
+        except ValueError:
+            parsed = None
+    if (
+        isinstance(parsed, dict)
+        and isinstance(parsed.get("data"), list)
+        and all(isinstance(x, str) for x in parsed["data"])
+    ):
+        return parsed
+    manifest_path = staged / bundle.DATA_DIR / bundle.MANIFEST
+    if not manifest_path.is_file():
+        raise hand.Refused(f"the bundle needs {bundle.DATA_DIR}/{bundle.MANIFEST}", rule="files")
+    manifest = bundle._json(manifest_path)  # noqa: SLF001
+    sources, data_files = bundle.check_manifest(manifest)
+    recovered: Json = {"data": data_files, "sources": [s["name"] for s in sources]}
+    card = staged / "README.md"
+    if card.is_file():
+        recovered["option"] = bundle.check_card(card.read_text(encoding="utf-8"))
+    adapter_cfg = staged / bundle.ADAPTER_CONFIG
+    if adapter_cfg.is_file():
+        adapter_of, run_id = bundle.check_adapter(bundle._json(adapter_cfg), manifest)  # noqa: SLF001
+        recovered["adapter_of"] = adapter_of
+        recovered["tinker_run"] = run_id
+    return recovered
+
+
+def _checks_footer(row: Json, data_bytes: int, outputs: int, resolved_checks: Json | None = None) -> str:
+    if resolved_checks is not None:
+        checks = resolved_checks
+    else:
+        raw_checks = json.loads(row["checks"] or "{}")
+        checks = raw_checks if isinstance(raw_checks, dict) else {}
     return ("\n\n## Release checks\n\n"
             "Filled in by the pipeline that published this version, not by me:\n\n"
             f"- Parameters: {row['params']}\n"
@@ -413,17 +446,15 @@ def release() -> Json:
             if uploads_per_day() == 0:
                 raise hand.Refused("publishing models is off (HF_UPLOADS_PER_DAY is 0)", rule="cap")
             _repo(row["repo"])
-            raw_checks = json.loads(row["checks"] or "{}")
-            checks = raw_checks if isinstance(raw_checks, dict) else {}
-            data_files = checks.get("data", [])
-            data_bytes = _data(data_files if isinstance(data_files, list) else [])
+            checks = _resolve_checks(staged, row["checks"])
+            data_bytes = _data(checks["data"])
             run_id = checks.get("tinker_run")
             outputs = probe_adapter(*adapter_run(staged, run_id)) if run_id else probe(staged)
             for out in outputs:
                 scan.scan_text(f"{out.get('prompt', '')}{out.get('text', '')}", "what the model said to the leak probe",
                                emails=True)
             card = staged / "README.md"
-            card.write_text(card.read_text(encoding="utf-8") + _checks_footer(row, data_bytes, len(outputs)),
+            card.write_text(card.read_text(encoding="utf-8") + _checks_footer(row, data_bytes, len(outputs), checks),
                             encoding="utf-8")
             if hand.dry_run():
                 _finish(row["id"], "dry_run", None)
