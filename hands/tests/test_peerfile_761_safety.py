@@ -43,18 +43,27 @@ class Peerfile761SafetyTest(unittest.TestCase):
         self.assertNotIn("\x1b", skipped[0])
         skipped[0].encode("utf-8")
 
-    def test_names_refuses_traversal_symlinks_and_directories_without_raising(self) -> None:
-        outside = Path(self.tmp.name).parent / f"peer_outside_{os.getpid()}.txt"
+    def test_names_refuses_traversal_symlinks_fifos_and_directories_without_raising_or_blocking(self) -> None:
+        outside_dir = Path(self.tmp.name).parent / f"peer_dir_{os.getpid()}"
+        outside_dir.mkdir(exist_ok=True)
+        outside = outside_dir / "outside.txt"
         outside.write_text("secret_user\n", encoding="utf-8")
         try:
             link = self.root / "brain" / "linked-peers.txt"
             link.symlink_to(outside)
+            dir_link = self.root / "linked_brain"
+            dir_link.symlink_to(outside_dir)
+            fifo = self.root / "brain" / "fifo-peers.txt"
+            os.mkfifo(fifo)
             self.assertEqual(peerfile.names("brain/linked-peers.txt", _parse_handle), ([], []))
-            self.assertEqual(peerfile.names("../" + outside.name, _parse_handle), ([], []))
+            self.assertEqual(peerfile.names("linked_brain/outside.txt", _parse_handle), ([], []))
+            self.assertEqual(peerfile.names("brain/fifo-peers.txt", _parse_handle), ([], []))
+            self.assertEqual(peerfile.names("../" + outside_dir.name + "/outside.txt", _parse_handle), ([], []))
             self.assertEqual(peerfile.names(str(outside), _parse_handle), ([], []))
             self.assertEqual(peerfile.names("brain", _parse_handle), ([], []))
         finally:
             outside.unlink(missing_ok=True)
+            outside_dir.rmdir()
 
 
 if __name__ == "__main__":
