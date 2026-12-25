@@ -101,6 +101,30 @@ def resolve_upload_path(path: str) -> Path:
     return resolved
 
 
+def _valid_ftyp_header(raw: bytes) -> bool:
+    if len(raw) < 16 or raw[4:8] != b"ftyp":
+        return False
+    (box_size,) = struct.unpack(">I", raw[:4])
+    if box_size == 1:
+        (large_size,) = struct.unpack(">Q", raw[8:16])
+        return large_size >= 24
+    return box_size == 0 or box_size >= 16
+
+
+def _valid_mp4_file(data: bytes) -> bool:
+    if not _valid_ftyp_header(data[:16]):
+        return False
+    (box_size,) = struct.unpack(">I", data[:4])
+    if box_size == 1:
+        if len(data) < 24:
+            return False
+        (large_size,) = struct.unpack(">Q", data[8:16])
+        return 24 <= large_size <= len(data)
+    if box_size == 0:
+        return len(data) >= 16
+    return 16 <= box_size <= len(data)
+
+
 def sniff(data: bytes) -> str | None:
     """The file's type from its first bytes, not its name: a name is
     whatever the writer chose."""
@@ -115,10 +139,8 @@ def sniff(data: bytes) -> str | None:
         return "image/gif"
     if len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
         return "image/webp"
-    if len(raw) >= 12 and raw[4:8] == b"ftyp":
-        box_size, = struct.unpack(">I", raw[:4])
-        if box_size == 1 or (box_size >= 12 and (len(data) >= box_size or len(data) > 32)):
-            return "video/mp4"
+    if _valid_ftyp_header(raw):
+        return "video/mp4"
     return None
 
 
@@ -156,7 +178,7 @@ def upload(path: str, x: XApi | None = None, alt: str | None = None) -> dict[str
     resolved = resolve_upload_path(path)
     data = resolved.read_bytes()
     mime = sniff(data)
-    if mime is None:
+    if mime is None or (mime == 'video/mp4' and not _valid_mp4_file(data)):
         raise hand.Refused("upload takes a PNG, JPEG, WebP, GIF or MP4 file", rule="type")
     if CATEGORIES[mime] == "tweet_image" and len(data) > IMAGE_MAX_BYTES:
         raise hand.Refused(f"X takes a still of at most {IMAGE_MAX_BYTES:,} bytes and this one is {len(data):,}",

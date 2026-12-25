@@ -36,12 +36,36 @@ class XMediaSafetyTest(unittest.TestCase):
                 media.resolve_upload_path(bad)  # type: ignore[arg-type]
             self.assertEqual(ctx.exception.detail["rule"], "path")
 
-    def test_sniff_rejects_truncated_ftyp_and_non_bytes(self) -> None:
+    def test_sniff_supports_16_byte_reel_headers_while_upload_rejects_truncated_mp4_boxes(self) -> None:
         self.assertIsNone(media.sniff(None))  # type: ignore[arg-type]
         self.assertIsNone(media.sniff(b"\x00\x00\x00\x08ftyp"))
-        self.assertIsNone(media.sniff(b"\x00\x00\x00\x04ftypisom0000"))
+        self.assertIsNone(media.sniff(b"\x00\x00\x00\x04ftypisom00000000"))
         self.assertIsNone(media.sniff(b"\x00\x00\x00\x18ftypisom"))
-        self.assertEqual(media.sniff(b"\x00\x00\x00\x14ftypisom\x00\x00\x02\x00isomiso2"), "video/mp4")
+        self.assertIsNone(media.sniff(b"\x00\x00\x00\x01ftypisom"))
+        self.assertIsNone(media.sniff(b"\x00\x00\x00\x01ftyp\x00\x00\x00\x00\x00\x00\x00\x10"))
+
+        full_24b_ftyp = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom"
+        self.assertEqual(media.sniff(full_24b_ftyp[:16]), "video/mp4")
+        self.assertEqual(media.sniff(full_24b_ftyp), "video/mp4")
+
+        trunc_gt32 = b"\x00\x00\x00\x40ftypisom\x00\x00\x02\x00" + (b"0" * 24)
+        self.assertGreater(len(trunc_gt32), 32)
+        trunc_path = self.root / "state" / "media" / "trunc.mp4"
+        trunc_path.write_bytes(trunc_gt32)
+        with self.assertRaises(hand.Refused) as ctx:
+            media.upload("state/media/trunc.mp4")
+        self.assertEqual(ctx.exception.detail["rule"], "type")
+
+        trunc_ext = b"\x00\x00\x00\x01ftyp\x00\x00\x00\x00\x00\x00\x00\x28isom0000"
+        trunc_path.write_bytes(trunc_ext)
+        with self.assertRaises(hand.Refused) as ctx2:
+            media.upload("state/media/trunc.mp4")
+        self.assertEqual(ctx2.exception.detail["rule"], "type")
+
+        valid_path = self.root / "state" / "media" / "ok.mp4"
+        valid_path.write_bytes(full_24b_ftyp)
+        uploaded = media.upload("state/media/ok.mp4")
+        self.assertEqual(uploaded["mime"], "video/mp4")
 
     def test_rendition_from_giphy_check_alt_and_poll_wait_guards(self) -> None:
         self.assertIsNone(media._rendition({"images": {"original": {"url": "https://media.giphy.com/a.gif", "size": True}}}))
