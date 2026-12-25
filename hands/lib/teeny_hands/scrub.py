@@ -9,6 +9,8 @@ import re
 
 MAX_CHARS = 300
 
+_ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+_CTRL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 _URL = re.compile(r"\b[a-z][a-z0-9+.-]*://\S+", re.IGNORECASE)
 _HOST = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b")
 #: An email is an address too; chan/reads already took these out locally,
@@ -32,11 +34,18 @@ _KEYISH = re.compile(r"\b(?:sk|pk|ghp|gho|github_pat|xox[a-z]?|AKIA)[-_A-Za-z0-9
 
 
 def scrub(text: str, max_chars: int = MAX_CHARS) -> str:
-    line = " ".join(str(text).split())
+    if isinstance(max_chars, bool) or not isinstance(max_chars, int):
+        raise TypeError("max_chars must be an integer")
+    cleaned = str(text).encode("utf-8", "replace").decode("utf-8")
+    cleaned = _ANSI.sub(" ", cleaned)
+    cleaned = _CTRL.sub(" ", cleaned)
+    line = " ".join(cleaned.split())
     line = _URL.sub("[url]", line)
     line = _EMAIL.sub("[address]", line)
     line = _IPV6_QUAD.sub("[host]", line)
     line = _IPV6.sub("[host]", line)
     line = _HOST.sub("[host]", line)
     line = _KEYISH.sub("[redacted]", line)
+    if max_chars <= 0:
+        return "..." if line else ""
     return line if len(line) <= max_chars else line[:max_chars].rstrip() + "..."
