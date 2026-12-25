@@ -32,11 +32,22 @@ class SettleTest(Scratch):
 
     def test_a_number_it_cannot_hold_never_loses_the_permalink(self):
         own = "https://old.reddit.com/r/AI_Agents/comments/abc123/_/def456/"
-        for bad in (float("inf"), float("nan"), 10**400, 2**63, "--5", "\u00b2"):
+        cases = (
+            (float("inf"), None, None),
+            (float("nan"), None, None),
+            (10**400, None, None),
+            (2**63, None, float(2**63)),
+            (-(2**63) - 1, None, None),
+            (-(2**63), -(2**63), None),
+            ("--5", None, None),
+            ("\u00b2", None, None),
+        )
+        for bad, expected_karma, expected_age in cases:
             with self.subTest(bad=str(bad)[:20]):
                 conn = rules.db()
                 try:
                     conn.execute("DELETE FROM reddit_actions")
+                    conn.execute("DELETE FROM reddit_account")
                     conn.commit()
                 finally:
                     conn.close()
@@ -51,8 +62,8 @@ class SettleTest(Scratch):
                                         " WHERE handle = 'teeny_test'").fetchone()
                 finally:
                     conn.close()
-                self.assertEqual((kept[0], kept[1]), (None, -12))
-                self.assertIn(kept[2], (None, float(2**63)))
+                self.assertEqual((kept[0], kept[1]), (expected_karma, -12))
+                self.assertEqual(kept[2], expected_age)
 
     def test_a_failed_task_marks_its_rows_failed(self):
         self.seen(THREAD)

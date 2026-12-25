@@ -1169,7 +1169,10 @@ its caps and the guard, honours `DRY_RUN` and keeps a ledger in
 of a `reddit_*` kind (`--source reddit`, a start page on reddit.com, the
 words to type as the task's `text`), and the desk's settling closes its row.
 The operator works on old.reddit.com and types `text` exactly (`tasks`
-RULES).
+RULES). When settling a completed task, unusable or out-of-range account
+metrics (`karma` outside signed 64-bit SQLite bounds, non-finite/negative
+`age_days`, or malformed strings) are omitted without rolling back the
+settled permalink or row status.
 
 | Verb | | Does |
 |---|---|---|

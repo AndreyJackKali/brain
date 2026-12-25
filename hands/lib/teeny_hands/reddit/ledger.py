@@ -59,7 +59,7 @@ def _int(value: Any) -> int | None:
         number = int(value)
     except (ValueError, OverflowError):
         return None
-    return number if abs(number) < 2**63 else None
+    return number if -(2**63) <= number < 2**63 else None
 
 
 def _days(value: Any) -> float | None:
