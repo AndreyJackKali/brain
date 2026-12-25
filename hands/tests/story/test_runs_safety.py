@@ -96,16 +96,34 @@ class StoryRunsSafetyTest(unittest.TestCase):
         self.assertIsNone(got["pick"])
         self.assertIsNone(got["record"])
 
-    def test_mark_slot_refuses_oversize_intent_without_truncating_json_and_scrubs_surrogates(self) -> None:
+    def test_mark_slot_allows_long_25k_posts_refuses_oversize_intent_and_preserves_slot_id_spelling(self) -> None:
+        spaced_claim = runs.claim_slot({"slot_id": "2026-12-25:legacy ", "run_id": "r0"})
+        self.assertTrue(spaced_claim["claimed"])
+        self.assertEqual(spaced_claim["slot_id"], "2026-12-25:legacy ")
+        self.assertTrue(runs.mark_slot({"slot_id": "2026-12-25:legacy ", "run_id": "r0", "status": "posted"})["marked"])
+        retry_claim = runs.claim_slot({"slot_id": "2026-12-25:legacy ", "run_id": "r0-retry"})
+        self.assertFalse(retry_claim["claimed"])
+        self.assertEqual(retry_claim["slot"]["status"], "posted")
+
         claimed = runs.claim_slot({"slot_id": "2026-12-25:morning", "run_id": "r1"})
         self.assertTrue(claimed["claimed"])
+
+        long_post = "x" * 25_000
+        self.assertTrue(
+            runs.mark_slot({
+                "slot_id": "2026-12-25:morning",
+                "run_id": "r1",
+                "status": "posting",
+                "intent": {"text": long_post},
+            })["marked"]
+        )
 
         with self.assertRaises(hand.HandError):
             runs.mark_slot({
                 "slot_id": "2026-12-25:morning",
                 "run_id": "r1",
                 "status": "posting",
-                "intent": {"text": "x" * 8500},
+                "intent": {"text": "x" * (runs.MAX_INTENT_BYTES + 100)},
             })
 
         marked = runs.mark_slot({

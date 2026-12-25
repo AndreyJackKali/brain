@@ -67,7 +67,7 @@ OUTCOMES = ("published", "picked", "empty", "vetoed", "skipped", "failed")
 COLUMNS = {"kind": "TEXT", "post_id": "TEXT"}
 #: The most a record may hold, as compact JSON.
 MAX_RECORD_BYTES = 512 * 1024
-MAX_INTENT_BYTES = 8000
+MAX_INTENT_BYTES = 256 * 1024
 LIMIT_DEFAULT = 10
 LIMIT_MAX = 1000
 MIN_I64 = -(1 << 63)
@@ -215,7 +215,7 @@ def _slot_body(body: Any, *required: str) -> Json:
         value = body.get(name)
         if not isinstance(value, str) or not value.strip() or len(value) > 120:
             raise hand.HandError(f"{name} is a string of at most 120 characters")
-        out[name] = _utf8(value.strip())
+        out[name] = _utf8(value)
     return out
 
 
