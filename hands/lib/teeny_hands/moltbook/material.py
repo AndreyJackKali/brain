@@ -75,7 +75,7 @@ def _ts(raw: Any) -> float | None:
         return None
     try:
         val = float(raw)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     if not math.isfinite(val):
         return None
@@ -221,8 +221,14 @@ def _positive_int(raw: Any) -> int:
         return raw if raw > 0 else 0
     if isinstance(raw, float):
         return int(raw) if math.isfinite(raw) and raw > 0 else 0
-    if isinstance(raw, str) and raw.strip().isascii() and raw.strip().isdigit():
-        return int(raw.strip())
+    if isinstance(raw, str):
+        s = raw.strip()
+        if s.isascii() and s.isdigit():
+            try:
+                val = int(s)
+            except ValueError:
+                return 0
+            return val if val > 0 else 0
     return 0
 
 

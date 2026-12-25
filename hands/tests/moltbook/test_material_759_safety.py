@@ -36,6 +36,19 @@ class MaterialSafety759Test(Scratch):
         self.assertEqual(len(lines), 1)
         self.assertIn("model alarm open", lines[0])
 
+        # 401-digit unquoted integer timestamps and 5000-digit quoted failure strings must degrade cleanly
+        huge_int = "9" * 401
+        huge_str = "9" * 5000
+        health_path.write_text(
+            '{"alarm": {"opened_at": ' + huge_int + '}, "last_failed_at": ' + huge_int + ', "failures": "' + huge_str + '"}'
+        )
+        self.assertEqual(material.material()["health"], [])
+
+        health_path.write_text(
+            '{"last_failed_at": ' + str(T0 - HOUR) + ', "failures": "' + huge_str + '"}'
+        )
+        self.assertEqual(material.material()["health"], [])
+
     def test_corrupt_hands_db_degrades_to_empty_sections_without_raising(self) -> None:
         db_path = self.root / "state" / "hands.db"
         db_path.parent.mkdir(parents=True, exist_ok=True)
