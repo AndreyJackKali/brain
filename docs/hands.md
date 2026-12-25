@@ -1624,9 +1624,14 @@ It reads my public receipts in `tiny-terminal/diary` (no key, through
 `$TEENY_CLI fetch` when boxed). Receipts are pushed at 09:00 and 21:00 UTC, so
 a day counts as `complete` only once a published receipt is newer than the
 day's end. Until then the day shows `originals: null` with `so_far`, never a
-zero that looks real. `total` and `zero_days` count complete days only. If a
-read fails, times out (30 s) or returns malformed data, it exits 3 with
-`source_ok: false` and no counts. Bad arguments exit 2.
+zero that looks real. `total` and `zero_days` count complete days only. The
+output also has `coverage_ok`: false when readable receipts do not completely
+cover even one requested day. That case preserves the partial rows but exits
+4 with an `error`, so a stalled receipts publisher cannot leave the cron job
+looking healthy while it measures nothing. At least one complete day keeps a
+partly covered window successful. If a read fails, times out (30 s) or returns
+malformed data, it exits 3 with `source_ok: false` and no counts. Bad
+arguments exit 2.
 
 A receipt line with a missing or invalid time or kind is skipped, not fatal. The
 output counts them in `skipped`, so a nonzero `skipped` means a count may be

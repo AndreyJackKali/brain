@@ -152,7 +152,10 @@ class CountTest(Base):
         self.diary.write("2026-12-03", [receipt(1, "2026-12-03T08:00:00Z", "x.post", id="1"),
                                         receipt(2, "2026-12-03T15:00:00Z", "github.comment", id=3)], head=2)
         code, out, _ = self.run_tool("days=2", "until=2026-12-04")
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 4)
+        self.assertTrue(out["source_ok"])
+        self.assertFalse(out["coverage_ok"])
+        self.assertEqual(out["error"], "receipts do not completely cover any requested day")
         self.assertEqual(out["days"][0], {"date": "2026-12-03", "complete": False, "originals": None,
                                           "so_far": 1, "quotes": 0, "ids": ["1"]})
         self.assertIsNone(out["days"][1]["originals"])
@@ -160,6 +163,30 @@ class CountTest(Base):
         self.assertEqual(out["zero_days"], 0)
         self.assertEqual(out["incomplete_days"], 2)
         self.assertEqual(out["receipts_through"], "2026-12-03T15:00:00Z")
+
+    def test_one_complete_day_keeps_partial_window_successful(self):
+        self.diary.write("2026-12-04", [
+            receipt(1, "2026-12-03T08:00:00Z", "x.post", id="1"),
+            receipt(2, "2026-12-04T08:00:00Z", "github.comment", id=1),
+        ], head=2)
+        code, out, _ = self.run_tool("days=2", "until=2026-12-04")
+        self.assertEqual(code, 0)
+        self.assertTrue(out["coverage_ok"])
+        self.assertNotIn("error", out)
+        self.assertEqual([day["complete"] for day in out["days"]], [True, False])
+        self.assertEqual(out["incomplete_days"], 1)
+
+    def test_no_receipts_at_all_is_a_coverage_failure_not_a_zero(self):
+        self.diary.write("2026-12-04", [], head=0)
+        code, out, _ = self.run_tool("days=7", "until=2026-12-03")
+        self.assertEqual(code, 4)
+        self.assertTrue(out["source_ok"])
+        self.assertFalse(out["coverage_ok"])
+        self.assertIsNone(out["receipts_through"])
+        self.assertEqual(out["total"], 0)
+        self.assertEqual(out["zero_days"], 0)
+        self.assertEqual(out["incomplete_days"], 7)
+        self.assertTrue(all(day["originals"] is None for day in out["days"]))
 
     def test_lines_past_the_published_head_do_not_extend_coverage(self):
         self.diary.write("2026-12-03", [receipt(1, "2026-12-03T08:00:00Z", "x.post", id="1"),
@@ -234,7 +261,8 @@ class CountTest(Base):
                                         receipt(2, "9999-12-31T23:59:59-14:00", "x.post", id="2")],
                          head=2)
         code, out, _ = self.run_tool("days=1", "until=2026-12-03")
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 4)
+        self.assertFalse(out["coverage_ok"])
         self.assertEqual(out["skipped"], 1)
         self.assertEqual(out["days"][0]["so_far"], 1)
         self.assertEqual(out["days"][0]["ids"], ["1"])

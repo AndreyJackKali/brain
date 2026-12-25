@@ -439,7 +439,17 @@ def main(argv: list[str], now: dt.datetime | None = None, read=None) -> int:
             lines += load(read, day, slack_end, skip=set(files))
             files += receipt_files(day, slack_end)
         out = count(head_seq, lines, start, end)
-        code = 0
+        # Readable receipts are not necessarily usable measurements. If the
+        # publication pipeline has stalled before this whole window, preserve
+        # the partial rows but make the scheduled run visibly fail instead of
+        # reporting a healthy zero-measurement day forever.
+        if not any(day["complete"] for day in out["days"]):
+            out["coverage_ok"] = False
+            out["error"] = "receipts do not completely cover any requested day"
+            code = 4
+        else:
+            out["coverage_ok"] = True
+            code = 0
     except SourceError as exc:
         out = {"source_ok": False, "error": str(exc)}
         code = 3

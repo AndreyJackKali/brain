@@ -95,14 +95,14 @@ class IntakeTest(unittest.TestCase):
         self.assertNotIn("bin/build-ship", cron_policy.BRAIN_SCRIPTS)
         self.assertNotIn("builder", cron_policy.AGENT_JOB_AGENTS)
 
-    def test_the_only_cron_posts_on_x_are_the_gm_and_the_night_one(self):
+    def test_the_only_cron_post_on_x_is_the_gm(self):
         """2026-11-27, the operator: "just one cron post on X which is the gm
         post where it combines its context (its history of actions), the news
         and a gm style message". Every enabled job, mine or pinned, that puts
         an original post on X is the gm or its catch-up, which skips once the gm is out (2026-12-03:
-        the evening, its catch-up and show-made had made it three), or since
-        2026-12-22 the night post ("get it to post 2 tweets a day"); replies are
-        not posts."""
+        the evening, its catch-up and show-made had made it three). The night
+        post ran from 2026-12-22 and is off since 2026-12-24: one post a day
+        again. Replies are not posts."""
         jobs = tomllib.loads((BRAIN / "cron.toml").read_text())["jobs"]
         pinned = tomllib.loads((REPO / "evals" / "cron.pinned.toml").read_text())["jobs"]
         on_x = []
@@ -118,7 +118,7 @@ class IntakeTest(unittest.TestCase):
                 surface = book.get("surface") or "x"
                 if surface == "x" and (output == "post" or output.startswith(("hand:x", "hand:brief", "hand:firsts"))):
                     on_x.append(name)
-        self.assertEqual(on_x, ["gm", "gm-catchup", "night"])
+        self.assertEqual(on_x, ["gm", "gm-catchup"])
 
         self.assertEqual((jobs["gm"]["schedule"], jobs["gm"].get("tz"), jobs["gm"]["command"]),
                          ("30 18 * * *", "Asia/Kolkata", "bin/act gm"))
@@ -143,11 +143,14 @@ class IntakeTest(unittest.TestCase):
         self.assertNotIn("material", names)
 
     def test_the_night_post_is_one_musing_a_utc_day_with_its_own_retry(self):
-        """2026-12-22, the operator: two posts a day, both hands/musings. The
-        job's second time is still the gm's UTC day and clears the five-hour
-        gap from gm-catchup, and bin/act counts only a post that went out, so
-        it retries a refused post and never makes a third."""
+        """2026-12-22: two posts a day, both hands/musings. The job's second
+        time is still the gm's UTC day and clears the five-hour gap from
+        gm-catchup, and bin/act counts only a post that went out, so it
+        retries a refused post and never makes a third. Switched off on
+        2026-12-24 (one post a day, the gm); the schedule stays sound for the
+        day it comes back."""
         jobs = tomllib.loads((BRAIN / "cron.toml").read_text())["jobs"]
+        self.assertIs(jobs["night"]["enabled"], False)
         utc = lambda name: [(m - 330) % 1440 for m in cron_policy.fire_minutes(jobs[name]["schedule"], name)]
         self.assertEqual(sorted(utc("night")), [19 * 60 + 30, 22 * 60 + 30])
         self.assertGreaterEqual(min(utc("night")) - utc("gm")[0], 5 * 60)
