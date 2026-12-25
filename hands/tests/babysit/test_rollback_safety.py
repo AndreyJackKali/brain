@@ -45,8 +45,15 @@ class RollbackSafetyTest(RollbackScratch):
             {"detail": "not-a-dict"},
             {"detail": {"paths": ["docs/ok.md"]}},
         ]
-        with mock.patch.object(rollback.ledger, "actions_since", return_value=fake_rows):
-            self.assertEqual(rollback.blocked_places(), {"docs/ok.md"})
+        from teeny_hands.babysit import injection
+
+        spaced_id = injection.place("docs/release notes.md")
+        self.assertRegex(spaced_id, r"^path#[0-9a-f]{16}$")
+        fake_rows_with_digest = [*fake_rows, {"detail": {"paths": [spaced_id]}}]
+        with mock.patch.object(rollback.ledger, "actions_since", return_value=fake_rows_with_digest):
+            self.assertEqual(rollback.blocked_places(), {"docs/ok.md", spaced_id})
+        body_with_digest = rollback.body({"number": 7, "head_sha": MERGE, "detail": {"paths": [spaced_id]}})
+        self.assertIn(f"`{spaced_id}`", body_with_digest)
 
         rendered = rollback.body({
             "number": 7,

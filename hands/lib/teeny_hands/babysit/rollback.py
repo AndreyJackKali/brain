@@ -73,6 +73,11 @@ LISTED_PATHS = 30
 #: A doctor check's name as the issue may say it (they are bin/doctor's own
 #: words; anything else is "a check").
 _CHECK_NAME = re.compile(r"[A-Za-z0-9 ._/:()+-]{1,80}")
+_PLACE_ID = re.compile(r"\Apath#[0-9a-f]{16}\Z")
+
+
+def _place_id(path: str) -> str:
+    return path if _PLACE_ID.fullmatch(path) else injection.place(path)
 
 
 def _valid_at(value: Any) -> float | None:
@@ -134,7 +139,7 @@ def blocked_places() -> set[str]:
         detail = row.get("detail") if isinstance(row.get("detail"), dict) else {}
         paths = detail.get("paths")
         if isinstance(paths, (list, tuple)):
-            out.update(injection.place(p) for p in paths if isinstance(p, str) and p)
+            out.update(_place_id(p) for p in paths if isinstance(p, str) and p)
     return out
 
 
@@ -427,7 +432,7 @@ def body(bad: Json) -> str:
     if detail.get("fallback"):
         lines.append("- bin/spine could not boot it and fell back to last-good (state/spine-fallback.json)")
     raw_paths = detail.get("paths")
-    paths = [injection.place(p) for p in raw_paths if isinstance(p, str) and p] if isinstance(raw_paths, (list, tuple)) else []
+    paths = [_place_id(p) for p in raw_paths if isinstance(p, str) and p] if isinstance(raw_paths, (list, tuple)) else []
     if detail.get("paths_cut"):
         lines.append("- the list of changed files was cut short, so the hold is on every self-merge, not on paths")
     listed = ", ".join(f"`{p}`" for p in paths[:LISTED_PATHS]) or "none read"
