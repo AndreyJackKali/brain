@@ -133,10 +133,20 @@ def source_fields(got: Json, url: str) -> Json:
 def magic(name: str, data: bytes) -> bool:
     if name.endswith(".jpg"):
         return len(data) >= 4 and data[:3] == b"\xff\xd8\xff"
-    if len(data) < 12 or data[4:8] != b"ftyp":
+    if len(data) < 16 or data[4:8] != b"ftyp":
         return False
-    box_size = int.from_bytes(data[:4], "big")
-    return box_size in (0, 1) or box_size >= 8
+    raw_size = int.from_bytes(data[:4], "big")
+    header = 8
+    if raw_size == 1:
+        if len(data) < 24:
+            return False
+        box_size = int.from_bytes(data[8:16], "big")
+        header = 16
+    elif raw_size == 0:
+        box_size = len(data)
+    else:
+        box_size = raw_size
+    return header + 8 <= box_size <= len(data)
 
 
 def pull(ingest: Any, got: Json, folder: Path) -> dict[str, bytes]:

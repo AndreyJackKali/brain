@@ -9,7 +9,7 @@ import time
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lib"))
 
 from teeny_hands import hand  # noqa: E402
 from teeny_hands.remake import source  # noqa: E402
@@ -101,10 +101,17 @@ class RemakeSourceSafetyTest(unittest.TestCase):
             ("shot-1.jpg", b"\xff\xd8\xff"),
             ("source.mp4", b"\x00\x00\x00\x08ftyp"),
             ("audio.m4a", b"\x00\x00\x00\x04ftypM4A "),
+            ("source.mp4", b"\x00\x00\x00\x18ftypisom"),
+            ("source.mp4", b"\x00\x00\x00\x18ftypisom\x00\x00\x00\x00"),
+            ("source.mp4", b"\x00\x00\x00\x0cftypisom\x00\x00\x00\x00"),
+            ("source.mp4", b"\x00\x00\x00\x01ftyp\x00\x00\x00\x00\x00\x00\x00\x14isom\x00\x00\x00\x00"),
+            ("source.mp4", b"\x00\x00\x00\x01ftyp\x00\x00\x00\x00\x00\x00\x00\x20isom\x00\x00\x00\x00"),
         ):
             with self.subTest(name=name, size=len(bad_bytes)):
                 self.assertFalse(source.magic(name, bad_bytes))
-        self.assertTrue(source.magic("source.mp4", b"\x00\x00\x00\x18ftypisom\x00\x00\x00\x00"))
+        self.assertTrue(source.magic("source.mp4", b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomiso2"))
+        self.assertTrue(source.magic("source.mp4", b"\x00\x00\x00\x01ftyp\x00\x00\x00\x00\x00\x00\x00\x18isom\x00\x00\x02\x00"))
+        self.assertTrue(source.magic("source.mp4", b"\x00\x00\x00\x00ftypisom\x00\x00\x02\x00"))
         self.assertTrue(source.magic("shot-1.jpg", b"\xff\xd8\xff\xe0jpeg"))
 
     def test_keep_does_not_leave_orphan_folder_on_nan_or_surrogate_and_sweep_handles_symlinks(self) -> None:
