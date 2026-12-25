@@ -11,12 +11,18 @@ MAX_CHARS = 300
 
 _ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 _CTRL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+# Whitespace-class C0/C1 controls other than standard text delimiters (\t, \n, \r)
+# would otherwise break \S+ inside URLs and expose query tails.
+_URL_CTRL_BREAK = re.compile(r"[\x0b\x0c\x1c-\x1f\x85]")
 _URL = re.compile(r"\b[a-z][a-z0-9+.-]*://\S+", re.IGNORECASE)
 _HOST = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b")
 #: An email is an address too; chan/reads already took these out locally,
 #: but every other scrub consumer (moltbook material, bin/health) left
 #: them standing.
 _EMAIL = re.compile(r"\b[\w.%+-]+@[\w.-]+\.[^\W\d_]{2,}\b")
+_EMAIL_MARKED = re.compile(
+    r"\b[\w.%+-](?:\x01*[\w.%+-])*@[\w.-](?:\x01*[\w.-])*\.[^\W\d_](?:\x01*[^\W\d_])+\b"
+)
 #: An IPv6 literal: full form is eight hex groups; the compressed form
 #: must hold "::" with hex on at least one side, so a clock time
 #: (12:34:56) or a scope separator (std::vector) never matches.
@@ -33,13 +39,14 @@ _IPV6_QUAD = re.compile(r"(?<![0-9A-Za-z_:])(?:(?:[0-9A-Fa-f]{1,4}:){6}"
 _KEYISH = re.compile(r"\b(?:sk|pk|ghp|gho|github_pat|xox[a-z]?|AKIA)[-_A-Za-z0-9]{6,}|[A-Za-z0-9_-]{32,}")
 _KEYISH_MARKED = re.compile(
     r"\b(?:sk|pk|ghp|gho|github_pat|xox[a-z]?|AKIA)(?:\x01*[-_A-Za-z0-9]){6,}"
-    r"|(?:[A-Za-z0-9_-]\x01*){31}[A-Za-z0-9_-]"
+    r"|[A-Za-z0-9_-](?:\x01*[A-Za-z0-9_-]){31,}"
 )
 
 
 def _redact(text: str, *, allow_ansi_markers: bool = False) -> str:
     text = _URL.sub("[url]", text)
-    text = _EMAIL.sub("[address]", text)
+    email_pattern = _EMAIL_MARKED if allow_ansi_markers else _EMAIL
+    text = email_pattern.sub("[address]", text)
     text = _IPV6_QUAD.sub("[host]", text)
     text = _IPV6.sub("[host]", text)
     text = _HOST.sub("[host]", text)
@@ -52,11 +59,12 @@ def scrub(text: str, max_chars: int = MAX_CHARS) -> str:
     if isinstance(max_chars, bool) or not isinstance(max_chars, int):
         raise TypeError("max_chars must be an integer")
     cleaned = str(text).encode("utf-8", "replace").decode("utf-8")
-    # Replace CSI sequences with a non-word, non-whitespace marker first so
-    # leading word boundaries survive (e.g. `1\x1b[Khttps://...` or
-    # `1\x1b[@sk-...`) while URLs and keys containing embedded CSI sequences
-    # still match whole; then collapse any leftover markers and re-redact.
+    # Replace CSI sequences with a non-word, non-whitespace marker (\x01) and
+    # non-delimiter whitespace controls (e.g. U+0085, \x0b, \x0c) with \x02
+    # so leading word boundaries survive while URLs, emails, and long keys with
+    # embedded escapes redact whole.
     marked = _ANSI.sub("\x01", cleaned)
+    marked = _URL_CTRL_BREAK.sub("\x02", marked)
     marked = _redact(marked, allow_ansi_markers=True)
     collapsed = marked.replace("\x01", "")
     collapsed = _redact(collapsed)

@@ -78,6 +78,28 @@ class ScrubTest(unittest.TestCase):
                 self.assertNotIn("\x1b", got)
                 self.assertIn(expected_marker, got)
 
+    def test_long_generic_keys_and_csi_split_emails_redact_whole(self):
+        for raw in (
+            "A" * 33,
+            "A" * 40,
+            "A" * 48,
+            "A" * 63,
+            "A" * 32 + "\x1b[31mshortsecret",
+            "A" * 20 + "\x1b[31m" + "B" * 25,
+        ):
+            with self.subTest(raw=repr(raw)):
+                self.assertEqual(scrub(raw), "[redacted]")
+
+        self.assertEqual(scrub("contact ab\x1b[mcd@example.com now"), "contact [address] now")
+        self.assertEqual(scrub("jane\x1b[1m.doe@example.com"), "[address]")
+        self.assertEqual(scrub("1\x1b[Kjane@example.com"), "[address]")
+
+    def test_c1_nel_control_inside_url_does_not_leak_query_tail(self):
+        got = scrub("fetch https://example.test/?token=abc\x85shortsecret failed")
+        self.assertEqual(got, "fetch [url] failed")
+        # Standard line breaks still separate URLs from following lines.
+        self.assertEqual(scrub("https://example.test/?token=abc\nerror"), "[url] error")
+
 
 if __name__ == "__main__":
     unittest.main()
