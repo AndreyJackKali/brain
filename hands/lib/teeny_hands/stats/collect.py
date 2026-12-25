@@ -239,6 +239,7 @@ def report(days: int) -> Json:
         raise hand.HandError("days must be a non-negative integer")
     try:
         delta_window = timedelta(days=days)
+        _ = datetime(1970, 1, 1) - delta_window
     except OverflowError as exc:
         raise hand.HandError("days is out of range") from exc
     conn = db()

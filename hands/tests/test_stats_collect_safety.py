@@ -80,7 +80,7 @@ class StatsCollectSafetyTest(unittest.TestCase):
         self.assertEqual(got, {"public_repos": 2.0, "stars": 10.0})
 
     def test_report_rejects_invalid_days_and_skips_corrupt_dates(self) -> None:
-        for bad in (True, False, -1, 10**9):
+        for bad in (True, False, -1, 1_000_000, 10**9):
             with self.subTest(bad=bad), self.assertRaises(hand.HandError):
                 collect.report(bad)  # type: ignore[arg-type]
 
