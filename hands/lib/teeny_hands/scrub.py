@@ -37,10 +37,10 @@ def scrub(text: str, max_chars: int = MAX_CHARS) -> str:
     if isinstance(max_chars, bool) or not isinstance(max_chars, int):
         raise TypeError("max_chars must be an integer")
     cleaned = str(text).encode("utf-8", "replace").decode("utf-8")
-    cleaned = _ANSI.sub(" ", cleaned)
+    cleaned = _ANSI.sub("", cleaned)
+    cleaned = _URL.sub("[url]", cleaned)
     cleaned = _CTRL.sub(" ", cleaned)
     line = " ".join(cleaned.split())
-    line = _URL.sub("[url]", line)
     line = _EMAIL.sub("[address]", line)
     line = _IPV6_QUAD.sub("[host]", line)
     line = _IPV6.sub("[host]", line)
