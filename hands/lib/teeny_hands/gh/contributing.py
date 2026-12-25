@@ -91,7 +91,7 @@ _REQ = re.compile(
     re.IGNORECASE,
 )
 # A pointer to where the rules live, not a rule itself.
-_TARGET_PATH = r"(?<![\w./-])(?:\./|\.[A-Za-z0-9_-]+/|[A-Za-z0-9_])[\w./-]*\.(?:md|txt)\b"
+_TARGET_PATH = r"(?<![\w.-])/?(?:\./|\.[A-Za-z0-9_-]+/|[A-Za-z0-9_])[\w./-]*\.(?:md|txt)\b"
 _PTR = re.compile(
     r"\b(?:see|see also|refer to|reference[sd]?|described in|defined in|documented in|"
     r"read|follow|details? in|rules? in|per)\b[^.!?]{0,200}?" + _TARGET_PATH,
@@ -189,8 +189,8 @@ def assess(files: dict[str, str]) -> dict:
     # and multi-hop pointer chains).
     def _match_paths(raw_name: str, source_file: str) -> list[str]:
         name = raw_name
-        while name.startswith("./"):
-            name = name[2:]
+        while name.startswith(("./", "/")):
+            name = name[2:] if name.startswith("./") else name[1:]
         low = name.lower()
         if not low:
             return []

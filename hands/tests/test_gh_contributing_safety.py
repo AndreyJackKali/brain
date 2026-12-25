@@ -15,9 +15,10 @@ from teeny_hands.gh import contributing  # noqa: E402
 
 
 class ContributingPointerSafetyTest(unittest.TestCase):
+    def _pointer_reads(self, got: dict, file_name: str) -> list[str]:
+        return [e["reads"] for e in got["evidence"] if e["file"] == file_name]
+
     def test_pointer_to_dotfile_directory_resolves_forbids(self):
-        # `.lstrip("./")` previously stripped the leading dot of `.github/AI_POLICY.md`,
-        # turning it into `github/AI_POLICY.md` and missing the forbidding file.
         files = {
             "CONTRIBUTING.md": "For AI agent rules, see .github/AI_POLICY.md.",
             ".github/AI_POLICY.md": "AI-generated pull requests are strictly forbidden.",
@@ -25,6 +26,7 @@ class ContributingPointerSafetyTest(unittest.TestCase):
         got = contributing.assess(files)
         self.assertTrue(got["forbids_ai"], got)
         self.assertEqual(got["verdict"], "forbids")
+        self.assertEqual(self._pointer_reads(got, "CONTRIBUTING.md"), ["forbids"])
 
     def test_pointer_with_leading_dot_slash_to_dot_github_resolves_forbids(self):
         files = {
@@ -34,11 +36,28 @@ class ContributingPointerSafetyTest(unittest.TestCase):
         got = contributing.assess(files)
         self.assertTrue(got["forbids_ai"], got)
         self.assertEqual(got["verdict"], "forbids")
+        self.assertEqual(self._pointer_reads(got, "CONTRIBUTING.md"), ["forbids"])
+
+    def test_root_relative_markdown_link_pointer_resolves_both_allows_and_forbids(self):
+        allow_files = {
+            "CONTRIBUTING.md": "For AI rules, see [policy](/AI_POLICY.md) and [details](/.github/AI_POLICY.md).",
+            "AI_POLICY.md": "AI-assisted pull requests are welcome if disclosed.",
+            ".github/AI_POLICY.md": "AI-assisted pull requests are welcome.",
+        }
+        allow_got = contributing.assess(allow_files)
+        self.assertFalse(allow_got["forbids_ai"], allow_got)
+        self.assertEqual(allow_got["verdict"], "allows")
+        self.assertEqual(self._pointer_reads(allow_got, "CONTRIBUTING.md"), ["pointer"])
+
+        forbid_files = {
+            "CONTRIBUTING.md": "For AI rules, see [policy](/AI_POLICY.md).",
+            "AI_POLICY.md": "AI-generated pull requests are banned.",
+        }
+        forbid_got = contributing.assess(forbid_files)
+        self.assertTrue(forbid_got["forbids_ai"], forbid_got)
+        self.assertEqual(self._pointer_reads(forbid_got, "CONTRIBUTING.md"), ["forbids"])
 
     def test_multiple_pointers_in_one_sentence_check_all_targets(self):
-        # `re.search` previously checked only the first filename (`CONTRIBUTING.md`,
-        # skipped because `path == item["file"]` or silent `CODE_OF_CONDUCT.md`),
-        # ignoring a second target (`AI_POLICY.md`) that forbids AI.
         files = {
             "CONTRIBUTING.md": "In CONTRIBUTING.md, for AI rules see CODE_OF_CONDUCT.md and AI_POLICY.md.",
             "CODE_OF_CONDUCT.md": "Be kind to everyone.",
@@ -46,7 +65,7 @@ class ContributingPointerSafetyTest(unittest.TestCase):
         }
         got = contributing.assess(files)
         self.assertTrue(got["forbids_ai"], got)
-        self.assertEqual(got["verdict"], "forbids")
+        self.assertEqual(self._pointer_reads(got, "CONTRIBUTING.md"), ["forbids"])
 
     def test_case_insensitive_pointer_target_resolves_forbids(self):
         files = {
@@ -55,7 +74,7 @@ class ContributingPointerSafetyTest(unittest.TestCase):
         }
         got = contributing.assess(files)
         self.assertTrue(got["forbids_ai"], got)
-        self.assertEqual(got["verdict"], "forbids")
+        self.assertEqual(self._pointer_reads(got, "CONTRIBUTING.md"), ["forbids"])
 
     def test_transitive_pointer_chain_propagates_forbids(self):
         files = {
@@ -65,16 +84,8 @@ class ContributingPointerSafetyTest(unittest.TestCase):
         }
         got = contributing.assess(files)
         self.assertTrue(got["forbids_ai"], got)
-        self.assertEqual(got["verdict"], "forbids")
-
-    def test_pointer_to_allowing_dot_github_policy_still_allows(self):
-        files = {
-            "CONTRIBUTING.md": "For AI agent rules, see .github/AI_POLICY.md.",
-            ".github/AI_POLICY.md": "AI-assisted pull requests are welcome if disclosed.",
-        }
-        got = contributing.assess(files)
-        self.assertFalse(got["forbids_ai"], got)
-        self.assertEqual(got["verdict"], "allows")
+        self.assertEqual(self._pointer_reads(got, "CONTRIBUTING.md"), ["forbids"])
+        self.assertEqual(self._pointer_reads(got, ".github/CONTRIBUTING.md"), ["forbids"])
 
 
 if __name__ == "__main__":
