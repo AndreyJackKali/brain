@@ -131,7 +131,7 @@ def config(root: Path | None = None) -> dict[str, Any]:
         return {"releasable": (), "sample": 1.0, "max_age_hours": 6.0}
     sample = _finite_number(raw.get("sample", 0.1))
     max_age = _finite_number(raw.get("max_age_hours", 6.0))
-    if sample is None or max_age is None or max_age <= 0:
+    if sample is None or not 0 < sample <= 1 or max_age is None or max_age <= 0:
         return {"releasable": (), "sample": 1.0, "max_age_hours": 6.0}
     releasable = tuple(c for c in raw_rel if isinstance(c, str) and c not in NEVER_RELEASE)
     return {"releasable": releasable, "sample": min(1.0, max(0.0, sample)), "max_age_hours": max_age}
