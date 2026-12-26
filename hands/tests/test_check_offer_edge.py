@@ -55,6 +55,36 @@ class CheckOfferEdgeTest(unittest.TestCase):
         self.assertFalse(ok)
         self.assertTrue(any("README" in m for m in missing))
 
+    def test_commented_out_requirements_do_not_count(self) -> None:
+        page = self.dir / "offer.md"
+        readme = self.dir / "README.md"
+        hidden = VALID_PAGE.replace("## Price", "   <!-- old terms\n\n## Price\n-->")
+        page.write_text(hidden.replace("[order]", "<!-- [order] -->"), encoding="utf-8")
+        readme.write_text("\ufeff<!-- [offer](docs/offer.md) -->\n", encoding="utf-8")
+        ok, missing = self.co.check_offer(page, readme)
+        self.assertFalse(ok)
+        self.assertEqual(missing, ["offer page is missing '## Price'",
+                                   "offer page is missing '[order]'",
+                                   "README does not link to docs/offer.md"])
+
+    def test_comments_and_fences_cannot_open_inside_each_other(self) -> None:
+        page = self.dir / "offer.md"
+        readme = self.dir / "README.md"
+        readme.write_text("[offer](docs/offer.md)\n", encoding="utf-8")
+        examples = "<!--\n~~~\n-->\n\n```html\n<!--\n```\n\n"
+        page.write_text(examples + VALID_PAGE, encoding="utf-8")
+        self.assertEqual(self.co.check_offer(page, readme), (True, []))
+
+    def test_an_unclosed_comment_hides_the_rest_of_the_page(self) -> None:
+        page = self.dir / "offer.md"
+        readme = self.dir / "README.md"
+        page.write_text(VALID_PAGE.replace("## How to order", "<!--\n## How to order"), encoding="utf-8")
+        readme.write_text("[offer](docs/offer.md)\n", encoding="utf-8")
+        ok, missing = self.co.check_offer(page, readme)
+        self.assertFalse(ok)
+        self.assertEqual(missing, ["offer page is missing '## How to order'",
+                                   "offer page is missing '[order]'"])
+
     def test_indented_code_block_heading_is_not_counted_as_section(self) -> None:
         page = self.dir / "offer.md"
         readme = self.dir / "README.md"
