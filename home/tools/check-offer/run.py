@@ -32,8 +32,7 @@ REQUIRED_SECTIONS = (
 
 
 def _visible_lines(page):
-    """Lines outside fenced code blocks: a line inside a ``` or ~~~ block
-    is an example, not a section of the page.
+    """Lines outside fenced code blocks and HTML comment blocks.
 
     Fence rules follow CommonMark 0.31.2 section 4.5: an opening fence is
     indented 0-3 spaces with a run of at least three backticks or tildes,
@@ -45,12 +44,21 @@ def _visible_lines(page):
     lines = []
     fence_char = None
     fence_len = 0
+    in_comment = False
     for idx, line in enumerate(page.splitlines()):
         if idx == 0:
             line = line.removeprefix("\ufeff")
+        if in_comment:
+            in_comment = "-->" not in line
+            continue
         lead = len(line) - len(line.lstrip(" "))
         candidate = line[lead:].rstrip(" \t") if lead <= 3 else ""
         if fence_char is None:
+            # A comment block can span blank lines and contain example fences.
+            # Inside a fence the same marker is literal text.
+            if candidate.startswith("<!--"):
+                in_comment = "-->" not in candidate[4:]
+                continue
             if candidate and candidate[0] in "`~":
                 run = len(candidate) - len(candidate.lstrip(candidate[0]))
                 if run >= 3 and not (candidate[0] == "`" and "`" in candidate[run:]):
