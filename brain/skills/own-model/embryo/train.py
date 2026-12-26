@@ -54,6 +54,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from clean import CHAT_PROMPTS, SYSTEM, keep, lr_at, with_system  # noqa: E402
 
 VOICE_TASKS = ("rewrite", "summarize", "post", "reply", "news")
+#: The most of an answer a chat row trains on.
+ANSWER_TOKENS = 300
 
 
 def unfrozen_layers(layers, unfrozen: int) -> list:
@@ -94,6 +96,12 @@ def parse_chat_lines(lines) -> tuple[list[dict], int]:
             continue
         rows.append(r)
     return rows, dropped
+
+
+def answer_ids(ids: list[int], eos: int) -> list[int]:
+    """An answer's training tokens: EOS follows its real end, never a cut.
+    One cut at ANSWER_TOKENS stops mid-sentence, and an EOS there would teach me to."""
+    return ids + [eos] if len(ids) <= ANSWER_TOKENS else ids[:ANSWER_TOKENS]
 
 
 def book_window_max_start(length: int, seq: int) -> int:
@@ -189,7 +197,7 @@ def main() -> None:
     def encode(r):
         prompt = tok.apply_chat_template([{"role": "user", "content": r["prompt"]}], tokenize=False, add_generation_prompt=True)
         p = tok(prompt, add_special_tokens=False).input_ids
-        a = tok(r["response"], add_special_tokens=False).input_ids[:300] + [EOS]
+        a = answer_ids(tok(r["response"], add_special_tokens=False).input_ids, EOS)
         p = p[-(384 - len(a)):]
         return p + a, [-100] * len(p) + a
 

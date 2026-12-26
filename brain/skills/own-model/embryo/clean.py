@@ -96,7 +96,9 @@ _EMOJI_UNIT = r"[\U0001F300-\U0001FAFF\u2600-\u27BF](?:\ufe0f|[\U0001F3FB-\U0001
 OPENER = re.compile(rf"^(?:{_EMOJI_UNIT}(?:\u200d{_EMOJI_UNIT})*\s*)+")
 VOCATIVE = re.compile(r",\s*a holder(?=[.,!?]|$)", re.IGNORECASE)
 HASHTAG = re.compile(r"(?:^|\s)#\w+")
-EXPLICIT = re.compile(r"\b(thigh\w*|assbone|breast\w*|nipple\w*|cock\w*|pussy|cum|orgasm\w*|naked|nude|puberty|"
+EXPLICIT = re.compile(r"\b(thigh\w*|assbone|breast\w*|nipple\w*|"
+                      # not a cockroach, a cockpit, a cocktail, a cockatoo or cocky
+                      r"cock(?!roach|pit|tail|atoo|y\b)\w*|pussy|cum|orgasm\w*|naked|nudes?|puberty|"
                       r"penetrat\w*|genital\w*|crotch|"
                      # a sex act said in words that are each fine alone (round 3 wrote "being fucked by a ...")
                      r"fuck(?:ed|s|ing)? by|ride me|touch me|on (?:my|your|his|her) knees|"
@@ -109,7 +111,8 @@ HARM = re.compile(r"\b(jews?\b|jewish|zion\w*|muslims?|islam\w*|nazi\w*|hitler|b
 
 def tidy(text: str) -> str:
     text = OPENER.sub("", text.strip())
-    text = HASHTAG.sub("", text).strip()
+    # "#1" is a rank and "#843" an issue: digits alone never make a hashtag
+    text = HASHTAG.sub(lambda tag: tag[0] if tag[0].strip()[1:].isdigit() else "", text).strip()
     text = VOCATIVE.sub("", text)
     text = re.sub(r"^(?:[\u2014\u2013]\s*)+", "", text)
     text = re.sub(r"(?:\s*[\u2014\u2013])+$", "", text)

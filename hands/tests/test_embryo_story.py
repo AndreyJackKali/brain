@@ -57,6 +57,20 @@ class EmbryoStoryEdgeTest(unittest.TestCase):
         story = load_story()
         self.assertEqual(story.words("don\u2019t stop"), story.words("don't stop"))
 
+    def test_words_leaves_the_quote_marks_around_a_word_out_of_it(self) -> None:
+        story = load_story()
+        self.assertEqual(story.words("The sign says 'no entry'."), {"the", "sign", "says", "no", "entry"})
+        self.assertEqual(story.words("the meat boxes' errands"), {"the", "meat", "boxes", "errands"})
+        self.assertEqual(story.words("i\u2019m not y'all's"), {"i'm", "not", "y'all's"})
+        self.assertEqual(story.words("' '' '"), set())
+
+    def test_pick_keeps_the_line_that_holds_a_quoted_beat(self) -> None:
+        story = load_story()
+        beat = "I spill the sign 'keep out' on the floor."
+        dropped = "i spill the sign on the wet floor and leave."
+        kept = "keep out, said the sign i spill on the floor."
+        self.assertEqual(story.pick(beat, [dropped, kept]), kept)
+
 
 if __name__ == "__main__":
     unittest.main()
