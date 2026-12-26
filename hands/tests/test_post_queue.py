@@ -279,6 +279,11 @@ class PostQueueTest(unittest.TestCase):
         self.run_tool("refused", entry["id"], "voice", "--now", T1)
         _, stats = self.run_tool("stats", "--days", "7", "--now", T2)
         self.assertEqual((stats["carried"], stats["refused"], stats["no_slot_lost"]), (0, 1, 0))
+        _, both_in_window = self.run_tool("stats", "--days", "7", "--now", T4)
+        self.assertEqual(
+            (both_in_window["carried"], both_in_window["refused"], both_in_window["no_slot_lost"]),
+            (1, 1, 0),
+        )
 
     def test_later_parking_does_not_make_a_retryable_refusal_final(self):
         entry = self.add("notes/retry.md")
