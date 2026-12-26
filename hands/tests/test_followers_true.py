@@ -114,6 +114,27 @@ class FollowersTrueTest(unittest.TestCase):
         self.assertEqual(out["verdict"], "unchanged")
         self.assertEqual(len(self.lines()), 1)
 
+    def test_a_replayed_drop_cannot_confirm_a_new_drop(self):
+        self.series(333, 334, 333, 333, 335, 19)
+        old = (self.dir / "pulse.json").read_text()
+        self.series(336, 19)
+        before = self.lines()
+        self.pulse(old)
+        code, out = self.run_tool("record")
+        self.assertEqual((code, out["verdict"], out["accepted"]), (0, "unchanged", 336))
+        self.assertEqual(self.lines(), before)
+        # A genuinely new snapshot at the same level can still confirm it.
+        self.assertEqual(self.record(19)["verdict"], "confirmed")
+
+    def test_a_replayed_normal_reading_does_not_clear_a_pending_drop(self):
+        self.series(333, 334, 333, 333, 335)
+        old = (self.dir / "pulse.json").read_text()
+        self.record(240)
+        self.pulse(old)
+        self.assertEqual(self.run_tool("record")[1]["verdict"], "unchanged")
+        self.assertEqual(self.record(241)["verdict"], "confirmed")
+        self.assertEqual(len(self.lines()), 7)
+
     # --- stats ------------------------------------------------------------------------
 
     def test_stats_over_a_series(self):

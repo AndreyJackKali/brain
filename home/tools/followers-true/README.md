@@ -8,8 +8,8 @@ number that does not flip between two readings (issue #921).
 The daily stats snapshot (`hands/stats snapshot`, 00:15 UTC) reads my X
 profile. This tool reads that number through `"$TEENY_CLI" pulse` (audience,
 `x.followers`, with its `read_at`). A tool has no X key, so it can't read X
-more often than the snapshot does. When `read_at` matches the last line, the
-run appends nothing and says `unchanged`.
+more often than the snapshot does. When `read_at` matches any reading in the
+series, the run appends nothing and says `unchanged`.
 
 ## The rule
 

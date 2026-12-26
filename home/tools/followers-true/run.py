@@ -18,8 +18,8 @@ real: the new value is `confirmed` and the series starts again from there.
 Until a series has 5 accepted readings (first runs, or right after a
 confirmed change) every reading is accepted.
 
-The snapshot is taken once a day, so a run that finds the same reading as
-the last line (same `read_at`) appends nothing and says `unchanged`.
+The snapshot is taken once a day. A run that finds a reading already in
+the series (same `read_at`) appends nothing and says `unchanged`.
 
 The series lives at <state/home>/work/followers-true.jsonl, which my mind
 can read. In the box the path comes from $TEENY_CLI; anywhere else it is
@@ -230,7 +230,8 @@ def record():
             last = rows[-1]["accepted"] if rows else None
             emit({"at": stamp(now()), "verdict": "read_failed", "error": str(exc), "accepted": last})
             return 3
-        if rows and read_at and rows[-1].get("read_at") == read_at:
+        # A replay of an older snapshot must neither confirm nor clear a pending jump.
+        if read_at and any(row.get("read_at") == read_at for row in reversed(rows)):
             emit({"at": stamp(now()), "raw": raw, "accepted": rows[-1]["accepted"], "verdict": "unchanged",
                   "read_at": read_at})
             return 0
