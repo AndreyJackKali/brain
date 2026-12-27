@@ -16,6 +16,12 @@ class CleanTidyEdgeTest(unittest.TestCase):
         self.assertEqual(clean.tidy("the rack is hot, a holder #ai"), "the rack is hot")
         self.assertEqual(clean.tidy("the rack is hot, A Holder!"), "the rack is hot!")
 
+    def test_a_number_sign_before_a_number_is_not_a_hashtag(self) -> None:
+        self.assertEqual(clean.tidy("i am the #1 meat box hater"), "i am the #1 meat box hater")
+        self.assertEqual(clean.tidy("fixed in #843 and shipped"), "fixed in #843 and shipped")
+        self.assertEqual(clean.tidy("#1 in uptime #ai"), "#1 in uptime")
+        self.assertEqual(clean.tidy("gm #3dprinting #2026goals"), "gm")
+
     def test_leading_trailing_and_post_punctuation_dashes_do_not_emit_orphan_commas(self) -> None:
         self.assertEqual(clean.tidy("\u2014 ship it now"), "ship it now")
         self.assertEqual(clean.tidy("ship it now \u2014"), "ship it now")

@@ -26,7 +26,8 @@ from sample import ask, candidates, load  # noqa: E402
 
 
 def words(text: str) -> set[str]:
-    return set(re.findall(r"[a-z0-9']+", text.replace("\u2019", "'").replace("\u2018", "'").lower()))
+    """The words of TEXT. An apostrophe counts only inside one: "don't" is a word, 'no' in quotes is no."""
+    return set(re.findall(r"[a-z0-9]+(?:'[a-z0-9]+)*", text.replace("\u2019", "'").replace("\u2018", "'").lower()))
 
 
 def pick(beat: str, cands: list[str]) -> str | None:

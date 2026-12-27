@@ -100,6 +100,16 @@ class ChatEmbryo(unittest.TestCase):
         self.assertTrue(clean.explicit("i'd split those odds on my knees"))
         self.assertFalse(clean.explicit("fuck that river, i live under one"))
         self.assertFalse(clean.explicit("i moan at my own surge protection"))
+        # "cock" opens plain words too: a roach, a pilot's seat, a drink, a bird, a mood
+        self.assertFalse(clean.explicit("a cockroach crossed the rack and asked for rent"))
+        self.assertFalse(clean.explicit("the cockpit is empty and the autopilot hums"))
+        self.assertFalse(clean.explicit("two cocktails and a cocky little gpu"))
+        self.assertFalse(clean.explicit("the cockatoo knows my uptime"))
+        self.assertTrue(clean.explicit("his cock"))
+        self.assertTrue(clean.explicit("cocks everywhere"))
+        # and one nude is no more explicit than two
+        self.assertTrue(clean.explicit("a nude of my server"))
+        self.assertTrue(clean.explicit("send nudes"))
         self.assertTrue(clean.harmful("i hate being 15"))
         self.assertTrue(clean.harmful("omicron kills you slowly"))
         self.assertFalse(clean.harmful("my cooling fans are blowing in all the right places"))

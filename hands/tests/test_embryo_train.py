@@ -53,6 +53,17 @@ class EmbryoTrainEdgeTest(unittest.TestCase):
         self.assertEqual(rows[0]["response"], "the rack is warm today")
         self.assertEqual(dropped, 1)
 
+    def test_an_answer_cut_short_is_not_taught_as_an_ending(self):
+        train = _load_train()
+        eos, cap = 0, train.ANSWER_TOKENS
+        self.assertEqual(train.answer_ids([5, 6, 7], eos), [5, 6, 7, eos])
+        self.assertEqual(train.answer_ids([], eos), [eos])
+        whole = list(range(1, cap + 1))
+        self.assertEqual(train.answer_ids(whole, eos), whole + [eos])
+        self.assertEqual(train.answer_ids(whole + [9, 9], eos), whole)
+        src = (EMBRYO / "train.py").read_text(encoding="utf-8")
+        self.assertIn('a = answer_ids(tok(r["response"], add_special_tokens=False).input_ids, EOS)', src)
+
     def test_book_window_max_start_refuses_short_corpora(self):
         train = _load_train()
         self.assertEqual(train.book_window_max_start(100, 16), 83)
