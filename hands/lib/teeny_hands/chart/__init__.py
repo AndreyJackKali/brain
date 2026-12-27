@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 import itertools
 import os
+import stat
 import sys
 from pathlib import Path
 from typing import Any
@@ -15,6 +16,7 @@ DEFAULT_COIN = "tiny-humans-ai"
 DAYS = (1, 7, 14, 30, 90, 180, 365)
 _MAX_COIN_LEN = 64
 _MAX_ARGV_LEN = 32
+_MAX_PATH_LEN = 4096
 _INVISIBLE_FILLERS = frozenset(
     {"\u115f", "\u1160", "\u17b4", "\u17b5", "\u180e", "\u2800", "\u3164", "\uffa0"}
 )
@@ -39,7 +41,17 @@ def _has_control_or_invisible(value: str) -> bool:
     return False
 
 
-def _has_any_symlink(target: Path) -> bool:
+def _has_trailing_dir_syntax(raw_path: str) -> bool:
+    seps = ("/", os.sep) + ((os.altsep,) if os.altsep else ())
+    if any(raw_path.endswith(sep) for sep in seps):
+        return True
+    stripped = raw_path.strip()
+    if stripped in (".", ".."):
+        return True
+    return any(raw_path.endswith(f"{sep}.") or raw_path.endswith(f"{sep}..") for sep in seps)
+
+
+def _has_any_symlink(target: Path, raw_path: str = "") -> bool:
     current = target
     seen: set[Path] = set()
     while current not in seen:
@@ -53,6 +65,22 @@ def _has_any_symlink(target: Path) -> bool:
         if parent == current:
             break
         current = parent
+    if raw_path and not target.is_absolute():
+        try:
+            anchor = Path.cwd()
+        except OSError:
+            return True
+        walk = anchor
+        normalized = raw_path.replace(os.altsep, "/") if os.altsep else raw_path
+        for part in normalized.replace(os.sep, "/").split("/"):
+            if not part or part == ".":
+                continue
+            walk = walk / part
+            try:
+                if walk.is_symlink():
+                    return True
+            except OSError:
+                return True
     return False
 
 
@@ -106,16 +134,25 @@ def draw(candles_data: Any, path: str | os.PathLike[str]) -> dict[str, Any]:
         raw_path = os.fspath(path)
     except (TypeError, ValueError):
         raise hand.Refused("chart: invalid output path") from None
-    if not isinstance(raw_path, str) or not raw_path.strip() or _has_control_or_invisible(raw_path):
+    if (
+        not isinstance(raw_path, str)
+        or not raw_path.strip()
+        or len(raw_path) > _MAX_PATH_LEN
+        or _has_control_or_invisible(raw_path)
+        or _has_trailing_dir_syntax(raw_path)
+    ):
         raise hand.Refused("chart: invalid output path")
     target = Path(raw_path)
-    if _has_any_symlink(target):
+    if _has_any_symlink(target, raw_path):
         raise hand.Refused("chart: invalid output path")
     try:
-        if target.exists() and target.is_dir():
-            raise hand.Refused("chart: invalid output path")
+        st = os.lstat(target)
+    except FileNotFoundError:
+        st = None
     except OSError:
         raise hand.Refused("chart: invalid output path") from None
+    if st is not None and not stat.S_ISREG(st.st_mode):
+        raise hand.Refused("chart: invalid output path")
     return _render.render(candles_data, target)
 
 
@@ -130,11 +167,16 @@ def read(coin: str = DEFAULT_COIN, days: int = 7) -> dict[str, Any]:
 def main(argv: Sequence[str] | None = None) -> int:
     from . import cli
 
-    if argv is None:
-        return cli.main(sys.argv[1:])
-    if isinstance(argv, (str, bytes, bytearray, memoryview, range)) or not isinstance(argv, Sequence):
+    raw_args: Any = sys.argv[1:] if argv is None else argv
+    if isinstance(raw_args, (str, bytes, bytearray, memoryview, range)) or not isinstance(raw_args, Sequence):
         return cli.main(None)  # type: ignore[arg-type]
-    bounded = list(itertools.islice(argv, _MAX_ARGV_LEN + 1))
-    if len(bounded) > _MAX_ARGV_LEN:
+    try:
+        bounded = list(itertools.islice(iter(raw_args), _MAX_ARGV_LEN + 1))
+    except Exception:
+        return cli.main(None)  # type: ignore[arg-type]
+    if (
+        len(bounded) > _MAX_ARGV_LEN
+        or any(not isinstance(item, str) or _has_control_or_invisible(item) for item in bounded)
+    ):
         return cli.main(None)  # type: ignore[arg-type]
     return cli.main(bounded)
