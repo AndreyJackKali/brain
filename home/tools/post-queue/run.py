@@ -118,6 +118,10 @@ def _is_entry(row):
     for key in ("id", "ref", "kind", "status"):
         if key in row and not isinstance(row[key], str):
             return False
+    if "id" in row and not row["id"].strip():
+        return False
+    if "ref" in row and not row["ref"].strip():
+        return False
     for key in ("added", "ready", "expires", "next_try"):
         if key in row and row[key] is not None and not isinstance(row[key], str):
             return False
@@ -125,11 +129,30 @@ def _is_entry(row):
         if key in row and (not isinstance(row[key], int)
                            or isinstance(row[key], bool)):
             return False
-    for key in ("events", "refusals"):
-        if key in row and (not isinstance(row[key], list)
-                           or any(not isinstance(item, dict)
-                                  for item in row[key])):
+    if "refusal_count" in row and row["refusal_count"] < 0:
+        return False
+    if "events" in row:
+        if not isinstance(row["events"], list):
             return False
+        for item in row["events"]:
+            if not isinstance(item, dict):
+                return False
+            if "result" in item and not isinstance(item["result"], str):
+                return False
+            if "at" in item and item["at"] is not None and not isinstance(item["at"], str):
+                return False
+            if "reason" in item and item["reason"] is not None and not isinstance(item["reason"], str):
+                return False
+    if "refusals" in row:
+        if not isinstance(row["refusals"], list):
+            return False
+        for item in row["refusals"]:
+            if not isinstance(item, dict):
+                return False
+            if "reason" in item and item["reason"] is not None and not isinstance(item["reason"], str):
+                return False
+            if "at" in item and item["at"] is not None and not isinstance(item["at"], str):
+                return False
     return True
 
 
@@ -231,11 +254,16 @@ def split_flags(argv):
     i = 0
     while i < len(argv):
         arg = argv[i]
+        if arg == "--":
+            positional.extend(argv[i + 1:])
+            break
         if arg in _VALUE_FLAGS:
             if i + 1 >= len(argv) or argv[i + 1] in _VALUE_FLAGS:
                 raise ValueError(f"{arg} requires a value")
             flags[arg[2:]] = argv[i + 1]
             i += 2
+        elif arg.startswith("--"):
+            raise ValueError(f"unknown flag {arg}")
         else:
             positional.append(arg)
             i += 1
@@ -295,9 +323,11 @@ def next_score(entry, at):
 
 
 def cmd_add(flags, pos, at):
-    if not pos:
+    if not pos or len(pos) > 3:
         return fail("usage: add <ref> [priority] [expiry] [--kind KIND] [--ready TIME]")
     ref = pos[0]
+    if not ref.strip() or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in ref):
+        return fail(f"ref must be a non-empty printable string, got {ref!r}")
     try:
         priority = int(pos[1]) if len(pos) > 1 else 0
     except ValueError:
@@ -331,6 +361,8 @@ def cmd_add(flags, pos, at):
 
 
 def cmd_next(flags, pos, at):
+    if len(pos) > 1 or ("now" in flags and pos):
+        return fail("usage: next [--now <time>]")
     when = parse_time(flags.get("now") or (pos[0] if pos else None)) or at
     if pos and parse_time(pos[0]) is None and not flags.get("now"):
         return fail(f"bad time {pos[0]!r}")
@@ -359,7 +391,7 @@ def cmd_next(flags, pos, at):
 
 
 def cmd_refused(flags, pos, at):
-    if not pos:
+    if not pos or len(pos) > 2 or ("reason" in flags and len(pos) > 1):
         return fail("usage: refused <id> [--reason gap|cap|voice|other]")
     entry_id = pos[0]
     reason = flags.get("reason") or (pos[1] if len(pos) > 1 else None)
@@ -407,7 +439,7 @@ def cmd_refused(flags, pos, at):
 
 
 def cmd_sent(flags, pos, at):
-    if not pos:
+    if len(pos) != 1:
         return fail("usage: sent <id>")
     entry_id = pos[0]
     path = flags.get("queue") or os.environ.get("POST_QUEUE_FILE") or default_queue_path()
@@ -428,6 +460,8 @@ def cmd_sent(flags, pos, at):
 
 
 def cmd_stats(flags, pos, at):
+    if len(pos) > 1 or ("since" in flags and pos):
+        return fail("usage: stats [--since <time> | --days N]")
     since_text = flags["since"] if "since" in flags else (pos[0] if pos else None)
     if since_text is not None and "days" in flags:
         return fail("give --since or --days, not both")
