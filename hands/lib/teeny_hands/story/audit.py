@@ -37,7 +37,7 @@ Json = dict[str, Any]
 #: A GitHub ref's form: gh:<owner/repo>#<n>, n a positive issue/PR number.
 GH_REF = re.compile(
     r"[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}/"
-    r"(?!\.{1,2}#)(?![.][gG][iI][tT]#)[A-Za-z0-9._-]{1,100}(?<![.][gG][iI][tT])#[1-9][0-9]*"
+    r"(?!\.{1,2}#)(?![.][gG][iI][tT]#)[A-Za-z0-9._-]{1,100}(?<![.][gG][iI][tT])#[1-9][0-9]{0,11}"
 )
 _DRIVE_PREFIX = re.compile(r"\A[A-Za-z]:")
 _FORBIDDEN_FILE_ROOTS = frozenset({".git", "secrets"})
@@ -69,10 +69,21 @@ def _encodable(text: str) -> bool:
     return True
 
 
+def _json_fallback(value: Any) -> str:
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return bytes(value).decode("utf-8", "backslashreplace")
+    return repr(value)
+
+
 def _shown(ref: Any) -> str:
     """REF as the report names it: always a string that prints as valid JSON,
-    whatever a damaged row held (NaN, a list, a lone surrogate)."""
-    text = ref if isinstance(ref, str) else json.dumps(ref)
+    whatever a damaged row held (NaN, bytes, a list, a lone surrogate)."""
+    if isinstance(ref, str):
+        text = ref
+    elif isinstance(ref, (bytes, bytearray, memoryview)):
+        text = bytes(ref).decode("utf-8", "backslashreplace")
+    else:
+        text = json.dumps(ref, default=_json_fallback)
     return text.encode("utf-8", "backslashreplace").decode("utf-8")
 
 
@@ -156,8 +167,13 @@ class Resolver:
         if kind == "gh":
             return "unchecked" if GH_REF.fullmatch(key) else "a gh ref is gh:<owner/repo>#<n>"
         if kind == "evolve":
+            if _has_control(key) or not _encodable(key):
+                return "no such evolve entry"
             if self._archive is None:
-                self._archive = lore.archive()
+                try:
+                    self._archive = lore.archive()
+                except (OSError, ValueError):
+                    self._archive = {}
             return None if key in self._archive else "no such evolve entry"
         if kind == "file":
             if not _encodable(key) or _has_control(key):
@@ -184,6 +200,8 @@ class Resolver:
             parts = key.split(":")
             if len(parts) != 3 or any(not part for part in parts):
                 return "a stats ref is stats:<date>:<source>:<metric>"
+            if any(_has_control(part) or part != part.strip() for part in parts):
+                return "no such stats row"
             found = self._row(
                 "stats",
                 "date = ? AND source = ? AND metric = ?"
@@ -192,6 +210,8 @@ class Resolver:
             )
             return None if found else "no such stats row"
         if kind in TABLES:
+            if _has_control(key) or key != key.strip():
+                return f"no such {kind} row"
             # An INTEGER id column turns "1.0", " 1" and "1e0" into 1: the
             # key must also be the id as it is written.
             column = TABLES[kind]
@@ -242,14 +262,14 @@ def audit(key: str | None = None) -> Json:
                         unsourced.append({"beat_id": beat_id, "ref": _shown(f"x_posts:{post_id}"),
                                           "why": "the post is not in the X ledger"})
                 cited = beat.get("refs")
-                if isinstance(cited, (bool, int, float, str)):
-                    unsourced.append({"beat_id": beat_id, "ref": None, "why": "the beat's refs are not a list"})
-                    continue
-                if not cited:
+                if cited is None or (isinstance(cited, dict) and not cited):
                     unsourced.append({"beat_id": beat_id, "ref": None, "why": "the beat cites nothing"})
                     continue
                 if not isinstance(cited, list):
                     unsourced.append({"beat_id": beat_id, "ref": None, "why": "the beat's refs are not a list"})
+                    continue
+                if not cited:
+                    unsourced.append({"beat_id": beat_id, "ref": None, "why": "the beat cites nothing"})
                     continue
                 for ref in cited:
                     refs += 1
