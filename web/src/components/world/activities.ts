@@ -39,10 +39,12 @@ export const EMPTY_PURSE: Purse = { sparks: 0, owned: [], wearing: null }
 
 /** Buys a hat and puts it on. One already owned goes on or comes off. Too few sparks changes nothing. */
 export function pickHat(purse: Purse, id: HatId): Purse {
-  if (purse.owned.includes(id)) return { ...purse, wearing: purse.wearing === id ? null : id }
   const hat = HATS.find((h) => h.id === id)
-  if (!hat || purse.sparks < hat.cost) return purse
-  return { sparks: purse.sparks - hat.cost, owned: [...purse.owned, id], wearing: id }
+  if (!hat) return purse
+  if (purse.owned.includes(id)) return { ...purse, wearing: purse.wearing === id ? null : id }
+  if (!Number.isFinite(purse.sparks) || purse.sparks < hat.cost) return purse
+  const sparks = Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.floor(purse.sparks - hat.cost)))
+  return { sparks, owned: [...purse.owned, id], wearing: id }
 }
 
 /** Reads a purse back from storage, dropping anything that isn't one. */
@@ -105,14 +107,30 @@ export function newJam(random: () => number): Jam {
   return { tune, round: 0, at: 0 }
 }
 
-export const jamNotes = (jam: Jam) => jam.tune.slice(0, JAM_LENGTHS[jam.round])
+export const jamNotes = (jam: Jam) =>
+  Number.isInteger(jam.round) && jam.round >= 0 && jam.round < JAM_LENGTHS.length
+    ? jam.tune.slice(0, JAM_LENGTHS[jam.round])
+    : []
 
 export function pressPad(jam: Jam, pad: number): { jam: Jam; result: 'right' | 'wrong' | 'round' | 'won' } {
-  if (jam.tune[jam.at] !== pad) return { jam: { ...jam, at: 0 }, result: 'wrong' }
+  const round = Number.isInteger(jam.round) && jam.round >= 0 && jam.round < JAM_LENGTHS.length ? jam.round : 0
+  const len = JAM_LENGTHS[round]
+  if (
+    !Number.isInteger(pad)
+    || pad < 0
+    || pad >= PADS.length
+    || !Number.isInteger(jam.at)
+    || jam.at < 0
+    || jam.at >= len
+    || jam.at >= jam.tune.length
+    || jam.tune[jam.at] !== pad
+  ) {
+    return { jam: { ...jam, round, at: 0 }, result: 'wrong' }
+  }
   const at = jam.at + 1
-  if (at < JAM_LENGTHS[jam.round]) return { jam: { ...jam, at }, result: 'right' }
-  if (jam.round === JAM_LENGTHS.length - 1) return { jam: { ...jam, at }, result: 'won' }
-  return { jam: { ...jam, round: jam.round + 1, at: 0 }, result: 'round' }
+  if (at < len) return { jam: { ...jam, round, at }, result: 'right' }
+  if (round === JAM_LENGTHS.length - 1) return { jam: { ...jam, round, at }, result: 'won' }
+  return { jam: { ...jam, round: round + 1, at: 0 }, result: 'round' }
 }
 
 // --- SHIP
@@ -185,6 +203,20 @@ export function stranded(b: Ball): boolean {
 
 /** Knocks the ball away from a body it is touching. True if it did. */
 export function kick(b: Ball, x: number, z: number, reach: number, power: number): boolean {
+  if (
+    !Number.isFinite(b.x)
+    || !Number.isFinite(b.z)
+    || !Number.isFinite(b.vx)
+    || !Number.isFinite(b.vz)
+    || !Number.isFinite(x)
+    || !Number.isFinite(z)
+    || !Number.isFinite(reach)
+    || reach < 0
+    || !Number.isFinite(power)
+    || power < 0
+  ) {
+    return false
+  }
   const dx = b.x - x
   const dz = b.z - z
   const dist = Math.hypot(dx, dz)
