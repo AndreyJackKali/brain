@@ -71,7 +71,8 @@
   padding: 10px 0;
 }
 .actions .button {
-  padding: 14px 24px;
+  padding: 12px 22px;
+  border: 2px solid transparent;
   background: var(--ink);
   color: #fff;
   text-decoration: none;
@@ -141,6 +142,9 @@
 .job {
   background: var(--stone);
   color: #fff;
+}
+.job a:focus-visible {
+  outline-color: #fff;
 }
 
 .ballot {
