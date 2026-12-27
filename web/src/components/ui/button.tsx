@@ -3,8 +3,65 @@ import { Button as ButtonPrimitive } from "@base-ui/react/button"
 import { cva, type VariantProps } from "class-variance-authority"
 import { cn } from "cn"
 
+const VALID_VARIANTS = {
+  default: true,
+  outline: true,
+  secondary: true,
+  ghost: true,
+  destructive: true,
+  link: true,
+} as const
+
+const VALID_SIZES = {
+  default: true,
+  xs: true,
+  sm: true,
+  lg: true,
+  icon: true,
+  "icon-xs": true,
+  "icon-sm": true,
+  "icon-lg": true,
+} as const
+
+const UNSAFE_HREF_CHARS =
+  /[\u0000-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069\uD800-\uDFFF\\]/
+const ALLOWED_SCHEMES = new Set(["https:", "http:", "mailto:", "tel:"])
+
+function sanitizeHref(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed.length > 2048 || UNSAFE_HREF_CHARS.test(trimmed)) {
+    return undefined
+  }
+  if (trimmed.startsWith("//")) {
+    return undefined
+  }
+  if (trimmed.startsWith("/") || trimmed.startsWith("#") || trimmed.startsWith("?")) {
+    return trimmed
+  }
+  const schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*:)/.exec(trimmed)
+  if (schemeMatch) {
+    const scheme = schemeMatch[1].toLowerCase()
+    if (!ALLOWED_SCHEMES.has(scheme)) {
+      return undefined
+    }
+    if (scheme === "http:" || scheme === "https:") {
+      try {
+        const parsed = new URL(trimmed)
+        if (!parsed.hostname || parsed.username || parsed.password) {
+          return undefined
+        }
+      } catch {
+        return undefined
+      }
+    }
+    return trimmed
+  }
+  return trimmed.includes(":") ? undefined : trimmed
+}
+
 const buttonVariants = cva(
-  "group/button cut cut-sm inline-flex shrink-0 items-center justify-center rounded-none border border-transparent bg-clip-padding font-mono text-xs font-medium uppercase tracking-[0.15em] whitespace-nowrap transition-all outline-none select-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 active:not-aria-[haspopup]:translate-y-px disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+  "group/button cut cut-sm inline-flex shrink-0 items-center justify-center rounded-none border border-transparent bg-clip-padding font-mono text-xs font-medium uppercase tracking-[0.15em] whitespace-nowrap transition-all outline-none select-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 active:not-aria-[haspopup]:translate-y-px disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
   {
     variants: {
       variant: {
@@ -40,6 +97,13 @@ const buttonVariants = cva(
   }
 )
 
+type RenderElementProps = {
+  href?: unknown
+  tabIndex?: number
+  type?: string
+  "aria-disabled"?: boolean | "true" | "false"
+}
+
 function Button({
   className,
   variant = "default",
@@ -49,17 +113,54 @@ function Button({
   disabled,
   ...props
 }: ButtonPrimitive.Props & VariantProps<typeof buttonVariants>) {
-  const baseClassName = buttonVariants({ variant, size })
+  const safeVariant =
+    typeof variant === "string" && Object.hasOwn(VALID_VARIANTS, variant)
+      ? variant
+      : "default"
+  const safeSize =
+    typeof size === "string" && Object.hasOwn(VALID_SIZES, size)
+      ? size
+      : "default"
+  const baseClassName = buttonVariants({ variant: safeVariant, size: safeSize })
   const isButtonElement = isValidElement(render) && render.type === "button"
   // Rendered as a link (or any non-<button> tag), it is not a native button and must not claim to be one.
   const resolvedNativeButton = nativeButton ?? (!render || isButtonElement)
-  const safeRender =
-    disabled &&
-    !resolvedNativeButton &&
-    isValidElement<{ href?: string }>(render) &&
-    render.props.href !== undefined
-      ? cloneElement(render, { href: undefined })
-      : render
+
+  const renderAriaDisabled =
+    isValidElement<RenderElementProps>(render) &&
+    (render.props["aria-disabled"] === true || render.props["aria-disabled"] === "true")
+  const propAriaDisabled = props["aria-disabled"] === true || props["aria-disabled"] === "true"
+  const effectivelyDisabled = Boolean(disabled) || propAriaDisabled || renderAriaDisabled
+
+  let safeRender = render
+  if (isValidElement<RenderElementProps>(render)) {
+    if (!resolvedNativeButton) {
+      const nextProps: Partial<RenderElementProps> = {}
+      let changed = false
+      if ("href" in render.props) {
+        const cleanedHref = effectivelyDisabled ? undefined : sanitizeHref(render.props.href)
+        if (cleanedHref !== render.props.href) {
+          nextProps.href = cleanedHref
+          changed = true
+        }
+      }
+      if (effectivelyDisabled) {
+        if (props.tabIndex === undefined && render.props.tabIndex === undefined) {
+          nextProps.tabIndex = -1
+          changed = true
+        }
+        if (props["aria-disabled"] === undefined && render.props["aria-disabled"] !== true) {
+          nextProps["aria-disabled"] = true
+          changed = true
+        }
+      }
+      if (changed) {
+        safeRender = cloneElement(render, nextProps)
+      }
+    } else if (isButtonElement && render.props.type === undefined && props.type === undefined) {
+      safeRender = cloneElement(render, { type: "button" })
+    }
+  }
 
   return (
     <ButtonPrimitive
