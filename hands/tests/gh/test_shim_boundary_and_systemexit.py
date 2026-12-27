@@ -11,7 +11,7 @@ import sys
 import unittest
 from unittest import mock
 
-REPO = Path(__file__).resolve().parents[2]
+REPO = Path(__file__).resolve().parents[3]
 SHIM_PATH = REPO / "hands" / "gh"
 
 
