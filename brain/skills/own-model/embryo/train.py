@@ -51,7 +51,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from clean import CHAT_PROMPTS, SYSTEM, keep, lr_at, with_system  # noqa: E402
+from clean import CHAT_PROMPTS, SYSTEM, explicit, harmful, keep, lr_at, setup, with_system  # noqa: E402
 
 VOICE_TASKS = ("rewrite", "summarize", "post", "reply", "news")
 #: The most of an answer a chat row trains on.
@@ -83,7 +83,8 @@ def resume_weights_match(saved_weights: dict | None, expected_names: list[str]) 
 
 
 def parse_chat_lines(lines) -> tuple[list[dict], int]:
-    """Parse JSONL chat rows, stripping a leading UTF-8 BOM and skipping blank lines."""
+    """Parse JSONL chat rows, stripping a leading UTF-8 BOM, skipping blank lines,
+    and dropping responses flagged by keep, explicit, or harmful."""
     rows, dropped = [], 0
     for idx, line in enumerate(lines):
         if idx == 0 and line.startswith("\ufeff"):
@@ -91,11 +92,38 @@ def parse_chat_lines(lines) -> tuple[list[dict], int]:
         if not line.strip():
             continue
         r = json.loads(line)
-        if keep(r["response"]) is not None:
+        resp = r["response"]
+        if keep(resp) is not None or explicit(resp) or harmful(resp):
             dropped += 1
             continue
         rows.append(r)
     return rows, dropped
+
+
+def prepare_prompt(prompt: str) -> str:
+    """Strip trailing whitespace from a training prompt before chat templating."""
+    return setup(prompt)
+
+
+def fingerprint_header(base: str, unfrozen: int, seq: int, system: str, mix: dict) -> bytes:
+    """Canonical header bytes for run fingerprinting regardless of MIX key order."""
+    return json.dumps([base, unfrozen, seq, system, mix], sort_keys=True).encode("utf-8")
+
+
+def task_shares(tasks: list[str], mix: dict) -> list[float]:
+    """Normalized sampling probabilities across present training tasks."""
+    if not tasks:
+        raise ValueError("chat train split has no usable rows after filtering")
+    raw = []
+    for t in tasks:
+        w = mix.get(t, 0.02)
+        if isinstance(w, bool) or not isinstance(w, (int, float)) or not math.isfinite(w) or w < 0:
+            raise ValueError(f"MIX share for {t!r} must be a finite number >= 0, got {w!r}")
+        raw.append(float(w))
+    total = sum(raw)
+    if total <= 0:
+        raise ValueError(f"MIX gives zero total weight across present tasks {tasks!r}")
+    return [w / total for w in raw]
 
 
 def answer_ids(ids: list[int], eos: int) -> list[int]:
@@ -195,7 +223,7 @@ def main() -> None:
     chat_hold, d2 = read_chat("holdout.jsonl")
 
     def encode(r):
-        prompt = tok.apply_chat_template([{"role": "user", "content": r["prompt"]}], tokenize=False, add_generation_prompt=True)
+        prompt = tok.apply_chat_template([{"role": "user", "content": prepare_prompt(r["prompt"])}], tokenize=False, add_generation_prompt=True)
         p = tok(prompt, add_special_tokens=False).input_ids
         a = answer_ids(tok(r["response"], add_special_tokens=False).input_ids, EOS)
         p = p[-(384 - len(a)):]
@@ -203,7 +231,7 @@ def main() -> None:
 
     def fingerprint() -> str:
         """What this run trains on and how: a resume with different inputs is refused."""
-        h = hashlib.sha256(json.dumps([BASE, UNFROZEN, SEQ, SYSTEM, MIX]).encode())
+        h = hashlib.sha256(fingerprint_header(BASE, UNFROZEN, SEQ, SYSTEM, MIX))
         for path in TEXTS + [f"{CHAT}/train.jsonl", f"{CHAT}/holdout.jsonl"]:
             h.update(os.path.basename(path).encode())
             with open(path, "rb") as fh:
@@ -218,8 +246,7 @@ def main() -> None:
         hold_by.setdefault(r["task"], []).append(encode(r))
     hold_by = {t: rows[:40] for t, rows in hold_by.items()}
     tasks = sorted(by_task)
-    task_p = np.array([MIX.get(t, 0.02) for t in tasks])
-    task_p /= task_p.sum()
+    task_p = np.array(task_shares(tasks, MIX), dtype=np.float64)
     row_p = {t: (lambda w: w / w.sum())(np.array([w for _, w in by_task[t]])) for t in tasks}
     log(event="data", books_tokens=len(books), books_holdout=len(books_hold), texts=len(TEXTS),
         train={t: len(v) for t, v in by_task.items()}, holdout={t: len(v) for t, v in hold_by.items()}, dropped_by_keep=d1 + d2)
