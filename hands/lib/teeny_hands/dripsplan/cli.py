@@ -10,6 +10,7 @@ This hand holds no key, opens no socket and signs nothing, ever.
 from __future__ import annotations
 
 import itertools
+import os
 import sys
 import unicodedata
 
@@ -19,6 +20,7 @@ from teeny_hands.dripsplan import config
 _HELP_FLAGS = ("-h", "--help")
 _VERBS = ("validate", "emit")
 _USAGE = "usage: dripsplan validate <config.yaml|json> | dripsplan emit <config.yaml|json>"
+_MAX_PATH_LEN = 4096
 _INVISIBLE_FILLERS = frozenset(
     {"\u115f", "\u1160", "\u17b4", "\u17b5", "\u180e", "\u2800", "\u3164", "\uffa0"}
 )
@@ -29,7 +31,7 @@ def _is_variation_selector(code: int) -> bool:
 
 
 def _has_bad_path_char(path: str) -> bool:
-    if not path.strip() or not path.isprintable():
+    if len(path) > _MAX_PATH_LEN or not path.strip() or not path.isprintable():
         return True
     has_visible_base = False
     for ch in path:
@@ -49,19 +51,45 @@ def _has_bad_path_char(path: str) -> bool:
     return not has_visible_base
 
 
-def _print_stderr(message: str) -> None:
+def _silence_broken_stdout(stream) -> None:
     try:
-        print(message, file=sys.stderr)
-        sys.stderr.flush()
-    except (OSError, UnicodeEncodeError, ValueError):
+        fd = stream.fileno()
+    except (AttributeError, OSError, ValueError):
+        return
+    devnull = -1
+    try:
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, fd)
+    except OSError:
+        pass
+    finally:
+        if devnull >= 0:
+            try:
+                os.close(devnull)
+            except OSError:
+                pass
+
+
+def _print_stderr(message: str) -> None:
+    err = sys.stderr
+    if err is None or getattr(err, "closed", False):
+        return
+    try:
+        print(message, file=err)
+        err.flush()
+    except (AttributeError, OSError, UnicodeEncodeError, ValueError):
         pass
 
 
 def _print_stdout(message: str) -> bool:
+    out = sys.stdout
+    if out is None or getattr(out, "closed", False):
+        return False
     try:
-        print(message)
-        sys.stdout.flush()
-    except (OSError, UnicodeEncodeError, ValueError):
+        print(message, file=out)
+        out.flush()
+    except (AttributeError, OSError, UnicodeEncodeError, ValueError):
+        _silence_broken_stdout(out)
         return False
     return True
 
@@ -100,11 +128,15 @@ def main(argv):
     if not args[1] or _has_bad_path_char(args[1]):
         _print_stderr("error: invalid config path")
         return 1
+    out = sys.stdout
+    if out is None or getattr(out, "closed", False):
+        return 1
     try:
         code = config.main(args)
-        sys.stdout.flush()
+        out.flush()
         return code
-    except (OSError, UnicodeEncodeError, ValueError):
+    except (AttributeError, OSError, UnicodeEncodeError, ValueError):
+        _silence_broken_stdout(out)
         return 1
 
 
