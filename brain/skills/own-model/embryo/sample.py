@@ -18,8 +18,11 @@ to ~/work/hf first.
 from __future__ import annotations
 
 import argparse
+from collections.abc import Sequence
+import itertools
 import os
 import sys
+import unicodedata
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -33,16 +36,96 @@ ASKS = {
     "ask": "{}",
 }
 
-_INVISIBLE_EDGE = " \t\r\n\v\f\u00a0\u00ad\x85\ufeff\u200b\u200c\u200d\u200e\u200f\u2028\u2029\u2060"
+_INVISIBLE_FILLERS = "\u115f\u1160\u17b4\u17b5\u180e\u2800\u3164\uffa0"
+_INVISIBLE_EDGE = " \t\r\n\v\f\u00a0\u00ad\x85\ufeff\u200b\u200c\u200d\u200e\u200f\u2028\u2029\u2060" + _INVISIBLE_FILLERS
 _LINE_BREAKS = ("\r\n", "\r", "\u2028", "\u2029", "\x85")
 _MAX_THREADS = 1024
+_MAX_ARGV = 128
+
+
+def _is_variation_selector(code: int) -> bool:
+    return 0xFE00 <= code <= 0xFE0F or 0xE0100 <= code <= 0xE01EF
+
+
+def _strip_edge_invisibles(text: str) -> str:
+    start = 0
+    end = len(text)
+    while start < end:
+        ch = text[start]
+        code = ord(ch)
+        if ch in _INVISIBLE_EDGE or _is_variation_selector(code) or unicodedata.category(ch) == "Cf":
+            start += 1
+        else:
+            break
+    while end > start:
+        ch = text[end - 1]
+        code = ord(ch)
+        if ch in _INVISIBLE_EDGE or _is_variation_selector(code) or unicodedata.category(ch) == "Cf":
+            end -= 1
+        else:
+            break
+    return text[start:end]
+
+
+def _has_control_or_surrogate(text: str) -> bool:
+    for ch in text:
+        code = ord(ch)
+        if code < 0x20 or 0x7F <= code <= 0x9F or 0xD800 <= code <= 0xDFFF:
+            return True
+    return False
+
+
+def _has_visible_content(text: str) -> bool:
+    for ch in text:
+        code = ord(ch)
+        cat = unicodedata.category(ch)
+        if (
+            ch.isspace()
+            or ch in _INVISIBLE_EDGE
+            or _is_variation_selector(code)
+            or cat in ("Cf", "Cc", "Cs", "Zl", "Zp", "Mn", "Mc", "Me")
+        ):
+            continue
+        return True
+    return False
+
+
+def _clean_prompt_text(text: str) -> str:
+    cleaned = _strip_edge_invisibles(setup(_strip_edge_invisibles(text)))
+    if not cleaned or _has_control_or_surrogate(cleaned) or not _has_visible_content(cleaned):
+        return ""
+    return cleaned
+
+
+def _silence_broken_stdout(stream) -> None:
+    try:
+        fd = stream.fileno()
+    except (AttributeError, OSError, ValueError):
+        return
+    devnull = -1
+    try:
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, fd)
+    except OSError:
+        pass
+    finally:
+        if devnull >= 0:
+            try:
+                os.close(devnull)
+            except OSError:
+                pass
 
 
 def _split_lines(text: str) -> list[str]:
     normalized = text
     for sep in _LINE_BREAKS:
         normalized = normalized.replace(sep, "\n")
-    return [line.strip(_INVISIBLE_EDGE) for line in normalized.split("\n") if line.strip(_INVISIBLE_EDGE)]
+    out: list[str] = []
+    for raw_line in normalized.split("\n"):
+        trimmed = _strip_edge_invisibles(raw_line)
+        if trimmed and _has_visible_content(trimmed):
+            out.append(trimmed)
+    return out
 
 
 def _positive_int(value: str) -> int:
@@ -62,7 +145,10 @@ def ask(mode: str, text: str) -> str:
         raise ValueError(f"{mode} text must be a string")
     if "{}" not in template:
         return template
-    cleaned = setup(text.strip(_INVISIBLE_EDGE)).strip(_INVISIBLE_EDGE)
+    normalized = text
+    for sep in _LINE_BREAKS:
+        normalized = normalized.replace(sep, " ")
+    cleaned = _clean_prompt_text(normalized)
     if not cleaned:
         raise ValueError(f"{mode} needs a text that is not blank")
     return template.format(cleaned)
@@ -93,10 +179,26 @@ def _pad_token_id(tok) -> int | None:
     return None
 
 
+def _prompt_token_length(x) -> int:
+    shape = getattr(x, "shape", None)
+    if isinstance(shape, (tuple, list)) and len(shape) >= 2:
+        return int(shape[1])
+    if isinstance(shape, (tuple, list)) and len(shape) == 1:
+        return int(shape[0])
+    if isinstance(x, Sequence) and not isinstance(x, (str, bytes, bytearray)):
+        if len(x) > 0 and isinstance(x[0], Sequence) and not isinstance(x[0], (str, bytes, bytearray)):
+            return len(x[0])
+        return len(x)
+    return len(x)
+
+
 def candidates(model, tok, user: str, n: int, max_new_tokens: int = 90) -> list[str]:
     if not isinstance(user, str):
         raise ValueError("user prompt must not be blank")
-    clean_user = setup(user.strip(_INVISIBLE_EDGE)).strip(_INVISIBLE_EDGE)
+    normalized_user = user
+    for sep in _LINE_BREAKS:
+        normalized_user = normalized_user.replace(sep, " ")
+    clean_user = _clean_prompt_text(normalized_user)
     if not clean_user:
         raise ValueError("user prompt must not be blank")
     if isinstance(n, bool) or not isinstance(n, int) or n < 1:
@@ -118,8 +220,7 @@ def candidates(model, tok, user: str, n: int, max_new_tokens: int = 90) -> list[
     with torch.no_grad():
         out = model.generate(x, do_sample=True, temperature=0.8, top_p=0.9, repetition_penalty=1.1, no_repeat_ngram_size=4,
                              max_new_tokens=max_new_tokens, num_return_sequences=n, pad_token_id=pad_id, **masked)
-    shape = getattr(x, "shape", ())
-    prompt_len = shape[1] if len(shape) >= 2 else (shape[0] if len(shape) == 1 else len(x))
+    prompt_len = _prompt_token_length(x)
     results: list[str] = []
     for o in out:
         decoded = tok.decode(o[prompt_len:], skip_special_tokens=True)
@@ -132,11 +233,24 @@ def unique(lines: list[str]) -> list[str]:
     for line in lines:
         if not isinstance(line, str):
             continue
-        cleaned = setup(line.strip(_INVISIBLE_EDGE)).strip(_INVISIBLE_EDGE)
+        cleaned = _clean_prompt_text(line)
         if cleaned and cleaned not in seen:
             seen.add(cleaned)
             out.append(cleaned)
     return out
+
+
+def _is_bad_model_char(ch: str) -> bool:
+    code = ord(ch)
+    cat = unicodedata.category(ch)
+    return (
+        code < 0x20
+        or 0x7F <= code <= 0x9F
+        or 0xD800 <= code <= 0xDFFF
+        or ch in _INVISIBLE_FILLERS
+        or _is_variation_selector(code)
+        or cat in ("Cf", "Cc", "Cs", "Zl", "Zp")
+    )
 
 
 def load():
@@ -152,10 +266,10 @@ def load():
         raise ValueError(f"THREADS must be between 1 and {_MAX_THREADS}, got {raw_threads!r}")
     torch.set_num_threads(threads)
     raw_name = os.environ.get("MODEL", "teenydroid/embryo")
-    if any(ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F for ch in raw_name):
+    if any(_is_bad_model_char(ch) for ch in raw_name):
         raise ValueError("MODEL must be a non-blank printable identifier")
     name = raw_name.strip()
-    if not name:
+    if not name or name.startswith("-") or not _has_visible_content(name):
         raise ValueError("MODEL must be a non-blank printable identifier")
     tok = AutoTokenizer.from_pretrained(name)
     if isinstance(getattr(tok, "chat_template", None), str):
@@ -168,7 +282,12 @@ def main(argv: list[str]) -> int:
     ap.add_argument("mode", choices=sorted(ASKS))
     ap.add_argument("text", nargs="*")
     ap.add_argument("-n", type=_positive_int, default=8)
-    args = ap.parse_args(argv)
+    if argv is None or isinstance(argv, (str, bytes, bytearray, memoryview, range)) or not isinstance(argv, Sequence):
+        ap.error("argv must be a sequence of strings")
+    bounded = list(itertools.islice(iter(argv), _MAX_ARGV + 1))
+    if len(bounded) > _MAX_ARGV or not all(isinstance(item, str) for item in bounded):
+        ap.error("argv must be a bounded sequence of strings")
+    args = ap.parse_args(bounded)
     # Asked to rewrite nothing, the model still answers, with something it made up.
     if "{}" in ASKS[args.mode] and not args.text:
         ap.error(f"{args.mode} needs a text that is not blank")
@@ -181,10 +300,18 @@ def main(argv: list[str]) -> int:
         except ValueError as exc:
             ap.error(str(exc))
     model, tok = load()
-    for user in prompts:
-        print(f"=== {user}")
-        for line in unique(candidates(model, tok, user, args.n)):
-            print(f"  - {line}")
+    out = sys.stdout
+    if out is None or getattr(out, "closed", False):
+        return 1
+    try:
+        for user in prompts:
+            print(f"=== {user}", file=out)
+            for line in unique(candidates(model, tok, user, args.n)):
+                print(f"  - {line}", file=out)
+        out.flush()
+    except (BrokenPipeError, OSError, ValueError):
+        _silence_broken_stdout(out)
+        return 1
     return 0
 
 
