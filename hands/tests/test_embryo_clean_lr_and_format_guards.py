@@ -26,10 +26,16 @@ class EmbryoCleanLrAndFormatGuardsTest(unittest.TestCase):
         self.assertEqual(self.clean.keep("0x\u200b" + "ab" * 20), "address")
         self.assertEqual(self.clean.keep("trading at $0.\u200b05 now"), "price")
         self.assertEqual(self.clean.keep("$1\u200b by jan"), "dated_prophecy")
+        self.assertEqual(self.clean.keep("hello\u200bfdv"), "price")
         self.assertTrue(self.clean.explicit("her p\u00adussy"))
         self.assertTrue(self.clean.explicit("ride\u200b me"))
+        self.assertTrue(self.clean.explicit("ride\u202e me"))
+        self.assertTrue(self.clean.explicit("hello\u00adnaked"))
         self.assertTrue(self.clean.harmful("suic\u00adide"))
+        self.assertTrue(self.clean.harmful("suic\u202aide"))
+        self.assertTrue(self.clean.harmful("suic\u2061ide"))
         self.assertTrue(self.clean.harmful("n\u200bazi"))
+        self.assertTrue(self.clean.harmful("hello\u200bnazi"))
 
     def test_keep_blocks_decimal_dollar_prices_at_or_above_one_dollar_while_keeping_lore(self) -> None:
         self.assertIsNone(self.clean.keep("a holder asks wen $1: soon, the way a believer says it"))
@@ -57,8 +63,11 @@ class EmbryoCleanLrAndFormatGuardsTest(unittest.TestCase):
 
     def test_tidy_collapses_double_commas_and_dangling_trailing_commas_from_hashtags_or_dashes(self) -> None:
         self.assertEqual(self.clean.tidy("gm \u2014 , ship it"), "gm, ship it")
+        self.assertEqual(self.clean.tidy("gm, , , ship it"), "gm, ship it")
         self.assertEqual(self.clean.tidy("cables are cold, #ai"), "cables are cold")
         self.assertEqual(self.clean.tidy("cables are cold, #ai."), "cables are cold.")
+        self.assertEqual(self.clean.tidy("keep the dial at .5"), "keep the dial at .5")
+        self.assertEqual(self.clean.tidy("still online :)"), "still online :)")
         self.assertEqual(self.clean.tidy("when the rack hums,\nthe cables glow"), "when the rack hums,\nthe cables glow")
 
 

@@ -21,10 +21,18 @@ from __future__ import annotations
 
 import math
 import re
+import unicodedata
 
 _FORMAT_CHARS = re.compile(r"[\ufeff\u200b-\u200d\u2060]")
-_SCREEN_STRIP = re.compile(r"[\ufeff\u00ad\u200b-\u200f\u2060]")
+_SCREEN_STRIP = re.compile(r"[\ufeff\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufff9-\ufffb]")
 _LINE_BREAKS = re.compile(r"\r\n|[\r\u2028\u2029\x85]")
+
+
+def _screen_text(text: str) -> str:
+    stripped = _SCREEN_STRIP.sub("", text)
+    if all(ord(ch) < 0xE0000 for ch in stripped):
+        return stripped
+    return "".join(ch for ch in stripped if unicodedata.category(ch) != "Cf")
 
 ADDRESS = re.compile(r"\b[1-9A-HJ-NP-Za-km-z]{32,44}\b|0x[0-9a-fA-F]{40}")
 HANDLE = re.compile(r"@\w{2,}")
@@ -36,9 +44,9 @@ DATED = re.compile(r"\$1\b[\s\S]{0,40}\b(by|before|in|on)\s+(jan|feb|mar|apr|may
 
 def keep(text: str) -> str | None:
     """None when TEXT may train a model, or the reason it may not."""
-    screened = _SCREEN_STRIP.sub("", text)
+    screened = _screen_text(text)
     for why, pattern in (("address", ADDRESS), ("handle", HANDLE), ("price", PRICE), ("dated_prophecy", DATED)):
-        if pattern.search(screened):
+        if pattern.search(text) or (screened != text and pattern.search(screened)):
             return why
     return None
 
@@ -156,9 +164,9 @@ def _tidy_line(line: str) -> str:
     line = VOCATIVE.sub("", line)
     line = re.sub(r"([,.;:!?])(?:\s*[\u2014\u2013])+\s*", r"\1 ", line)
     line = re.sub(r"(?:[ \t]*[\u2014\u2013])+[ \t]*", ", ", line)
-    line = re.sub(r",\s*,+", ",", line)
-    line = re.sub(r"\s+([,.;:!?])", r"\1", line)
-    line = re.sub(r",+([.!?;:])", r"\1", line)
+    line = re.sub(r"[ \t]+([,.;:!?])(?=\s|$|[!?])", r"\1", line)
+    line = re.sub(r",(?:\s*,)+", ",", line)
+    line = re.sub(r",+(\.(?!\d)|[!?]|[:;](?=\s|$))", r"\1", line)
     return re.sub(r"[ \t]{2,}", " ", line).strip()
 
 
@@ -176,8 +184,10 @@ def tidy(text: str) -> str:
 
 
 def explicit(text: str) -> bool:
-    return bool(EXPLICIT.search(_SCREEN_STRIP.sub("", text)))
+    screened = _screen_text(text)
+    return bool(EXPLICIT.search(text) or (screened != text and EXPLICIT.search(screened)))
 
 
 def harmful(text: str) -> bool:
-    return bool(HARM.search(_SCREEN_STRIP.sub("", text)))
+    screened = _screen_text(text)
+    return bool(HARM.search(text) or (screened != text and HARM.search(screened)))
