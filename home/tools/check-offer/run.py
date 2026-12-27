@@ -31,8 +31,78 @@ REQUIRED_SECTIONS = (
 )
 
 
+def _indent_cols(s):
+    col = 0
+    for ch in s:
+        if ch == " ":
+            col += 1
+        elif ch == "\t":
+            col += 4 - (col % 4)
+        else:
+            break
+    return col
+
+
+def _comment_close_end(s, open_pos):
+    """Index right after the closing '>' of an HTML comment opened at open_pos, or -1."""
+    if s.startswith("<!-->", open_pos):
+        return open_pos + 5
+    if s.startswith("<!--->", open_pos):
+        return open_pos + 6
+    end = s.find("-->", open_pos + 4)
+    return end + 3 if end != -1 else -1
+
+
+def _strip_inline_comments(line, in_inline_comment):
+    """Remove inline <!-- ... --> spans outside backtick code spans on one non-indented line."""
+    out = []
+    i, n = 0, len(line)
+    while i < n:
+        if in_inline_comment:
+            end = line.find("-->", i)
+            if end == -1:
+                return "".join(out), True
+            i = end + 3
+            in_inline_comment = False
+            continue
+        if line[i] == "`":
+            run = 1
+            while i + run < n and line[i + run] == "`":
+                run += 1
+            ticks = "`" * run
+            j = i + run
+            closed = -1
+            while j < n:
+                k = line.find(ticks, j)
+                if k == -1:
+                    break
+                end_k = k + run
+                if (k == i + run or line[k - 1] != "`") and (end_k == n or line[end_k] != "`"):
+                    closed = end_k
+                    break
+                while end_k < n and line[end_k] == "`":
+                    end_k += 1
+                j = end_k
+            if closed != -1:
+                out.append(line[i:closed])
+                i = closed
+                continue
+            out.append(line[i:i + run])
+            i += run
+            continue
+        if line.startswith("<!--", i):
+            close_end = _comment_close_end(line, i)
+            if close_end == -1:
+                return "".join(out), True
+            i = close_end
+            continue
+        out.append(line[i])
+        i += 1
+    return "".join(out), False
+
+
 def _visible_lines(page):
-    """Lines outside fenced code blocks and HTML comment blocks.
+    """Lines outside fenced code blocks and HTML comments.
 
     Fence rules follow CommonMark 0.31.2 section 4.5: an opening fence is
     indented 0-3 spaces with a run of at least three backticks or tildes,
@@ -44,27 +114,38 @@ def _visible_lines(page):
     lines = []
     fence_char = None
     fence_len = 0
-    in_comment = False
+    in_block_comment = False
+    in_inline_comment = False
     for idx, line in enumerate(page.splitlines()):
         if idx == 0:
             line = line.removeprefix("\ufeff")
-        if in_comment:
-            in_comment = "-->" not in line
+        if in_block_comment:
+            in_block_comment = "-->" not in line
             continue
-        lead = len(line) - len(line.lstrip(" "))
-        candidate = line[lead:].rstrip(" \t") if lead <= 3 else ""
+        if in_inline_comment and not line.strip():
+            # CommonMark inline HTML comments cannot cross a blank paragraph break.
+            in_inline_comment = False
+        cols = _indent_cols(line)
+        stripped_lead = line.lstrip(" \t") if cols <= 3 else ""
+        candidate = stripped_lead.rstrip(" \t")
         if fence_char is None:
-            # A comment block can span blank lines and contain example fences.
-            # Inside a fence the same marker is literal text.
-            if candidate.startswith("<!--"):
-                in_comment = "-->" not in candidate[4:]
+            # A CommonMark type-2 HTML comment block opens at 0-3 columns with <!--
+            # and spans through the entire line containing -->.
+            if not in_inline_comment and candidate.startswith("<!--"):
+                in_block_comment = _comment_close_end(candidate, 0) == -1
                 continue
-            if candidate and candidate[0] in "`~":
+            if not in_inline_comment and candidate and candidate[0] in "`~":
                 run = len(candidate) - len(candidate.lstrip(candidate[0]))
                 if run >= 3 and not (candidate[0] == "`" and "`" in candidate[run:]):
                     fence_char, fence_len = candidate[0], run
                     continue
-            lines.append(line)
+            if in_inline_comment or (cols <= 3 and "<!--" in line):
+                was_inline = in_inline_comment
+                cleaned, in_inline_comment = _strip_inline_comments(line, in_inline_comment)
+                if cleaned.strip() or not (was_inline or "<!--" in line):
+                    lines.append(cleaned)
+            else:
+                lines.append(line)
         elif candidate and set(candidate) == {fence_char} and len(candidate) >= fence_len:
             fence_char = None
             fence_len = 0
@@ -79,17 +160,6 @@ def check_offer(page_path, readme_path):
     except (OSError, UnicodeDecodeError, ValueError) as e:
         return False, [f"cannot read offer page {page_path}: {e}"]
     lines = _visible_lines(page)
-    def _indent_cols(s):
-        col = 0
-        for ch in s:
-            if ch == " ":
-                col += 1
-            elif ch == "\t":
-                col += 4 - (col % 4)
-            else:
-                break
-        return col
-
     headings = {
         line.strip()
         for line in lines
