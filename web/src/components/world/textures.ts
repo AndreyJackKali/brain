@@ -150,6 +150,11 @@ export function vinyl(): Surface {
 
 /** 64 made-up letters, eight by eight, white on black. */
 export function glyphs(): THREE.Texture {
+  if (typeof document === 'undefined') {
+    const fallback = new THREE.DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1)
+    fallback.needsUpdate = true
+    return fallback
+  }
   const random = seeded(1999)
   const cell = 64
   const canvas = document.createElement('canvas')
@@ -191,6 +196,16 @@ export interface Fonts { display: string; mono: string }
 function board(w: number, h: number, paint: (g: CanvasRenderingContext2D, w: number, h: number) => void) {
   const cw = Number.isFinite(w) && w > 0 ? Math.max(1, Math.floor(w)) : 1
   const ch = Number.isFinite(h) && h > 0 ? Math.max(1, Math.floor(h)) : 1
+  if (typeof document === 'undefined') {
+    const texture = new THREE.DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1) as unknown as THREE.CanvasTexture
+    texture.colorSpace = THREE.SRGBColorSpace
+    texture.needsUpdate = true
+    return {
+      texture,
+      repaint: (next = paint) => { void next },
+      dispose: () => { texture.dispose() },
+    }
+  }
   const canvas = document.createElement('canvas')
   canvas.width = cw
   canvas.height = ch
@@ -198,8 +213,9 @@ function board(w: number, h: number, paint: (g: CanvasRenderingContext2D, w: num
   texture.colorSpace = THREE.SRGBColorSpace
   texture.anisotropy = 8
   const g = canvas.getContext('2d')
+  let disposed = false
   const repaint = (next = paint) => {
-    if (!g) return
+    if (!g || disposed) return
     g.clearRect(0, 0, cw, ch)
     g.save()
     try {
@@ -209,8 +225,15 @@ function board(w: number, h: number, paint: (g: CanvasRenderingContext2D, w: num
     }
     texture.needsUpdate = true
   }
+  const dispose = () => {
+    if (disposed) return
+    disposed = true
+    texture.dispose()
+    canvas.width = 0
+    canvas.height = 0
+  }
   repaint()
-  return { texture, repaint }
+  return { texture, repaint, dispose }
 }
 
 export type Board = ReturnType<typeof board>
@@ -229,7 +252,7 @@ export function signBoard(text: string, color: string, f: Fonts): Board {
     g.textAlign = 'center'
     g.textBaseline = 'middle'
     g.fillStyle = '#fff'
-    g.fillText(text, w / 2, h / 2 + 8, w - 90)
+    g.fillText(typeof text === 'string' ? text : '', w / 2, h / 2 + 8, w - 90)
   })
 }
 
@@ -251,13 +274,19 @@ export function textBoard(lines: [string, string][], f: Fonts, back = '#071512')
 
 export const writing = (lines: [string, string][], f: Fonts, back = '#071512') =>
   (g: CanvasRenderingContext2D, w: number, h: number) => {
-    shell(g, w, h, back, '#7dffb0')
+    shell(g, w, h, typeof back === 'string' && back ? back : '#071512', '#7dffb0')
+    if (!Array.isArray(lines)) return
+    const valid = lines.filter(
+      (item): item is [string, string] =>
+        Array.isArray(item) && typeof item[0] === 'string' && typeof item[1] === 'string',
+    )
+    if (!valid.length) return
     g.font = `600 76px ${f.mono}`
     g.textAlign = 'left'
     g.textBaseline = 'middle'
-    lines.forEach(([text, color], i) => {
-      g.fillStyle = color
-      g.fillText(text, 70, h / 2 + (i - (lines.length - 1) / 2) * 128, w - 130)
+    valid.forEach(([text, color], i) => {
+      g.fillStyle = color || '#ffffff'
+      g.fillText(text, 70, h / 2 + (i - (valid.length - 1) / 2) * 128, w - 130)
     })
   }
 
@@ -373,7 +402,8 @@ export function ringBoard(text: string, f: Fonts): Board {
     g.font = `700 84px ${f.display}`
     g.textAlign = 'center'
     g.textBaseline = 'middle'
-    g.fillText(text, w / 4, h / 2 + 5, w / 2 - 60)
-    g.fillText(text, (w * 3) / 4, h / 2 + 5, w / 2 - 60)
+    const safe = typeof text === 'string' ? text : ''
+    g.fillText(safe, w / 4, h / 2 + 5, w / 2 - 60)
+    g.fillText(safe, (w * 3) / 4, h / 2 + 5, w / 2 - 60)
   })
 }
