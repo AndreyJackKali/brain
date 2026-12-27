@@ -15,18 +15,49 @@
 from __future__ import annotations
 
 import argparse
-from typing import Any
+import sys
+from typing import Any, NoReturn
 
 from .. import hand
 from . import audit, desk, runs, store
+
+
+class _StoryParser(argparse.ArgumentParser):
+    """ArgumentParser that disables flag abbreviations, routes help/usage text
+    away from stdout so stdout stays single-line JSON, and tolerates broken stderr."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        kwargs.setdefault("allow_abbrev", False)
+        super().__init__(*args, **kwargs)
+
+    def _print_message(self, message: str, file: Any = None) -> None:
+        if not message:
+            return
+        target = sys.stderr if file is None or file is sys.stdout else file
+        if target is None:
+            return
+        try:
+            target.write(message)
+        except (OSError, UnicodeEncodeError):
+            pass
+
+    def exit(self, status: int = 0, message: str | None = None) -> NoReturn:
+        if message:
+            self._print_message(message, sys.stderr)
+        raise SystemExit(status or 2)
 
 
 def _bounded(low: int, high: int, name: str):
     def parse(value: str) -> int:
         if not isinstance(value, str):
             raise argparse.ArgumentTypeError(f"{name} is {low}..{high}")
-        digits = value[1:] if low < 0 and value.startswith("-") and value != "-0" else value
-        if not digits or not digits.isascii() or not digits.isdigit():
+        neg = low < 0 and value.startswith("-")
+        digits = value[1:] if neg else value
+        if not digits or len(digits) > 16 or not digits.isascii() or not digits.isdigit():
+            raise argparse.ArgumentTypeError(f"{name} is {low}..{high}")
+        if neg and all(ch == "0" for ch in digits):
+            raise argparse.ArgumentTypeError(f"{name} is {low}..{high}")
+        if len(digits) > 1 and digits.startswith("0"):
             raise argparse.ArgumentTypeError(f"{name} is {low}..{high}")
         try:
             number = int(value)
@@ -39,8 +70,8 @@ def _bounded(low: int, high: int, name: str):
 
 
 def parser() -> argparse.ArgumentParser:
-    root = argparse.ArgumentParser(prog="hands/story", description="The story so far, and the studio's desk.")
-    verbs = root.add_subparsers(dest="verb")
+    root = _StoryParser(prog="hands/story", description="The story so far, and the studio's desk.")
+    verbs = root.add_subparsers(dest="verb", parser_class=_StoryParser)
 
     def verb(name: str, handler: Any, help: str, takes_body: bool = False) -> argparse.ArgumentParser:
         sub = verbs.add_parser(name, help=help)
