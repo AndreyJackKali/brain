@@ -45,19 +45,28 @@ class _BoundaryStdout:
         return getattr(self._stream, name)
 
 
+def _is_closed(stream: object) -> bool:
+    try:
+        return bool(getattr(stream, "closed", False))
+    except ValueError:
+        return True
+
+
 def _emit_stderr(message: object) -> None:
     err = sys.stderr
-    if err is None or getattr(err, "closed", False):
+    if err is None:
         return
     try:
+        if getattr(err, "closed", False):
+            return
         err.write(f"{message}\n")
         err.flush()
-    except (AttributeError, OSError, ValueError):
+    except (AttributeError, OSError, UnicodeEncodeError, ValueError):
         pass
 
 
 def _stdout_fd_broken(stream: object) -> bool:
-    if stream is None or getattr(stream, "closed", False):
+    if stream is None or _is_closed(stream):
         return True
     try:
         fd = stream.fileno()  # type: ignore[attr-defined]
@@ -85,7 +94,7 @@ def _silence_broken_stdout(stream: object) -> None:
         fd = stream.fileno()  # type: ignore[attr-defined]
     except (AttributeError, OSError, ValueError):
         return
-    if not isinstance(fd, int) or fd < 0:
+    if not isinstance(fd, int) or isinstance(fd, bool) or fd < 0:
         return
     devnull = -1
     try:
@@ -105,7 +114,7 @@ def run(argv: Sequence[str] | None = None) -> int:
     """Execute hands/image safely with import, SIGINT, and broken-pipe guards."""
     try:
         out = sys.stdout
-        if out is None or getattr(out, "closed", False):
+        if out is None or _is_closed(out):
             return 1
         if _stdout_fd_broken(out):
             _silence_broken_stdout(out)
@@ -122,8 +131,8 @@ def run(argv: Sequence[str] | None = None) -> int:
             args = list(argv)
 
         boundary = _BoundaryStdout(out)
-        sys.stdout = boundary  # type: ignore[assignment]
         try:
+            sys.stdout = boundary  # type: ignore[assignment]
             raw_ret = main("image", args)
             code = raw_ret if isinstance(raw_ret, int) and not isinstance(raw_ret, bool) else 0
         except SystemExit as exc:
@@ -142,7 +151,7 @@ def run(argv: Sequence[str] | None = None) -> int:
                 _silence_broken_stdout(out)
             return 1
         except (BrokenPipeError, OSError):
-            if getattr(out, "closed", False) or _stdout_fd_broken(out):
+            if _is_closed(out) or _stdout_fd_broken(out):
                 _silence_broken_stdout(out)
                 return 1
             raise
@@ -150,7 +159,7 @@ def run(argv: Sequence[str] | None = None) -> int:
             if sys.stdout is boundary:
                 sys.stdout = out
 
-        if getattr(out, "closed", False):
+        if _is_closed(out):
             return 1
         try:
             out.flush()

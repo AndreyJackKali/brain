@@ -44,6 +44,22 @@ class _SigintOnFlushStdout(io.StringIO):
         raise KeyboardInterrupt
 
 
+class _BoolFilenoStdout:
+    closed = False
+
+    def __init__(self, fd_val: bool) -> None:
+        self._fd_val = fd_val
+
+    def fileno(self) -> bool:
+        return self._fd_val
+
+    def write(self, s: str) -> int:
+        return len(s)
+
+    def flush(self) -> None:
+        return None
+
+
 def _load_shim():
     loader = importlib.machinery.SourceFileLoader("hands_image_shim_test", str(SHIM_PATH))
     spec = importlib.util.spec_from_loader(loader.name, loader)
@@ -122,6 +138,56 @@ class ImageShimFdAndBoundaryTest(unittest.TestCase):
         )
         proc = subprocess.run([sys.executable, "-c", code], stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
         self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))
+
+    def test_real_detached_wrappers_boolean_fileno_and_interrupt_restore_stdout(self) -> None:
+        mod = _load_shim()
+
+        real_stdout = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+        real_stdout.detach()
+        with contextlib.redirect_stdout(real_stdout), mock.patch.object(mod, "main", return_value=0) as m_main:
+            self.assertEqual(mod.run(["probe"]), 1)
+            m_main.assert_not_called()
+
+        real_stderr = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+        real_stderr.detach()
+        with (
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(real_stderr),
+            mock.patch.object(mod, "main", side_effect=SystemExit("fatal image error")),
+        ):
+            self.assertEqual(mod.run(["probe"]), 1)
+
+        mid_stdout = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+        with contextlib.redirect_stdout(mid_stdout), mock.patch.object(
+            mod, "main", side_effect=lambda _k, _a: (mid_stdout.detach(), 0)[1]
+        ):
+            self.assertEqual(mod.run(["probe"]), 1)
+
+        err_mid_stdout = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+
+        def _detach_and_raise(_k: str, _a: list[str]) -> int:
+            err_mid_stdout.detach()
+            raise BrokenPipeError("pipe closed after detach")
+
+        with contextlib.redirect_stdout(err_mid_stdout), mock.patch.object(mod, "main", side_effect=_detach_and_raise):
+            self.assertEqual(mod.run(["probe"]), 1)
+
+        for bool_fd in (False, True):
+            with (
+                contextlib.redirect_stdout(_BoolFilenoStdout(bool_fd)),  # type: ignore[arg-type]
+                mock.patch("os.dup2") as m_dup2,
+                mock.patch.object(mod, "main", return_value=0) as m_main,
+            ):
+                self.assertEqual(mod.run(["probe"]), 1)
+                m_dup2.assert_not_called()
+                m_main.assert_not_called()
+
+        caller_out = io.StringIO()
+        with contextlib.redirect_stdout(caller_out), mock.patch.object(
+            mod, "main", side_effect=KeyboardInterrupt
+        ):
+            self.assertEqual(mod.run(["probe"]), 130)
+            self.assertIs(sys.stdout, caller_out)
 
 
 if __name__ == "__main__":
