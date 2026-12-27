@@ -3,8 +3,10 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 import os
+import select
 import sys
 from typing import Any
+import unicodedata
 
 from . import cli
 
@@ -32,10 +34,43 @@ class _MissingStdout:
         raise OSError("stdout is unavailable")
 
 
+def _valid_arg(item: Any) -> bool:
+    if not isinstance(item, str):
+        return False
+    if "\x00" in item or any(0xD800 <= ord(ch) <= 0xDFFF for ch in item):
+        return False
+    if any(unicodedata.category(ch) == "Cf" for ch in item):
+        if not any(not ch.isspace() and unicodedata.category(ch) != "Cf" for ch in item):
+            return False
+    return True
+
+
+def _stdout_fd_broken(stream: Any) -> bool:
+    try:
+        fd = stream.fileno()
+    except (AttributeError, OSError, ValueError):
+        return False
+    if not isinstance(fd, int) or fd < 0:
+        return True
+    try:
+        os.fstat(fd)
+    except OSError:
+        return True
+    if hasattr(select, "poll"):
+        poller = select.poll()
+        poller.register(fd, select.POLLOUT)
+        for _, event in poller.poll(0):
+            if event & (select.POLLERR | select.POLLNVAL):
+                return True
+    return False
+
+
 def _silence_broken_stdout(stream: Any) -> None:
     try:
         fd = stream.fileno()
     except (AttributeError, OSError, ValueError):
+        return
+    if not isinstance(fd, int) or fd < 0 or not _stdout_fd_broken(stream):
         return
     devnull = -1
     try:
@@ -44,7 +79,7 @@ def _silence_broken_stdout(stream: Any) -> None:
     except OSError:
         pass
     finally:
-        if devnull >= 0:
+        if devnull >= 0 and devnull != fd:
             try:
                 os.close(devnull)
             except OSError:
@@ -69,7 +104,7 @@ def run(argv: Sequence[str] | None = None) -> int:
         not isinstance(raw_args, Sequence)
         or isinstance(raw_args, (str, bytes, bytearray, memoryview, range))
         or len(raw_args) > _MAX_ARGV_LEN
-        or not all(isinstance(item, str) for item in raw_args)
+        or not all(_valid_arg(item) for item in raw_args)
     ):
         _safe_stderr(_USAGE)
         return 2
@@ -79,6 +114,9 @@ def run(argv: Sequence[str] | None = None) -> int:
     replace_out = orig_out is None
     replace_err = orig_err is None or bool(getattr(orig_err, "closed", False))
     try:
+        if not replace_out and _stdout_fd_broken(orig_out):
+            _silence_broken_stdout(orig_out)
+            return 1
         if replace_out:
             sys.stdout = _MissingStdout()  # type: ignore[assignment]
         if replace_err:
@@ -89,6 +127,9 @@ def run(argv: Sequence[str] | None = None) -> int:
         if getattr(orig_out, "closed", False):
             return code
         orig_out.flush()
+        if _stdout_fd_broken(orig_out):
+            _silence_broken_stdout(orig_out)
+            return 1
         return code
     except KeyboardInterrupt:
         return 130
