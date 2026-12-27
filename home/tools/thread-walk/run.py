@@ -320,8 +320,15 @@ def main():
         threads = threads or cfg_threads
         targets = targets + [tuple(x) for x in cfg_find]
         out = out or config_out(c.get("json"))
-        if out and os.path.abspath(out) == os.path.abspath(cfg):
+        if out and os.path.realpath(out) == os.path.realpath(cfg):
             sys.exit(f"config {cfg}: json output must not overwrite the config itself")
+        if out:
+            try:
+                same_target = os.path.samefile(out, cfg)
+            except OSError:
+                same_target = False
+            if same_target:
+                sys.exit(f"config {cfg}: json output must not overwrite the config itself")
         quiet = quiet or c.get("quiet", False)
         if not sort_set:
             sort = c.get("sort", sort)

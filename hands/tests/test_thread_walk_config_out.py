@@ -54,6 +54,26 @@ class ConfigOutTest(unittest.TestCase):
         self.assertNotEqual(proc.returncode, 0)
         self.assertEqual(cfg_path.read_text(encoding="utf-8"), raw)
 
+        cfg_path.unlink()
+        saved_path = self.home / "work" / "saved.json"
+        saved_raw = json.dumps({"threads": [UUID], "json": "work/saved.json", "quiet": True})
+        saved_path.write_text(saved_raw, encoding="utf-8")
+        cfg_path.symlink_to("saved.json")
+        proc_sym = subprocess.run([sys.executable, "-I", str(TOOL)], cwd=self.folder, capture_output=True,
+                                  text=True, env={"PATH": os.defpath, "TEENY_CLI": str(self.cli)}, timeout=60)
+        self.assertNotEqual(proc_sym.returncode, 0)
+        self.assertTrue(cfg_path.is_symlink())
+        self.assertEqual(saved_path.read_text(encoding="utf-8"), saved_raw)
+
+        alias_out = self.home / "work" / "alias.json"
+        alias_out.symlink_to("saved.json")
+        alias_raw = json.dumps({"threads": [UUID], "json": "work/alias.json", "quiet": True})
+        saved_path.write_text(alias_raw, encoding="utf-8")
+        proc_out_sym = subprocess.run([sys.executable, "-I", str(TOOL)], cwd=self.folder, capture_output=True,
+                                      text=True, env={"PATH": os.defpath, "TEENY_CLI": str(self.cli)}, timeout=60)
+        self.assertNotEqual(proc_out_sym.returncode, 0)
+        self.assertEqual(saved_path.read_text(encoding="utf-8"), alias_raw)
+
     def test_a_path_outside_work_and_the_flag_are_kept_as_given(self) -> None:
         self.boxed("last.json")
         self.assertTrue((self.folder / "last.json").is_file())
