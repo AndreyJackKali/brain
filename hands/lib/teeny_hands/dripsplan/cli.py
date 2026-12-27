@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import itertools
 import sys
+import unicodedata
 
 from teeny_hands.dripsplan import config
 
@@ -18,19 +19,41 @@ from teeny_hands.dripsplan import config
 _HELP_FLAGS = ("-h", "--help")
 _VERBS = ("validate", "emit")
 _USAGE = "usage: dripsplan validate <config.yaml|json> | dripsplan emit <config.yaml|json>"
+_INVISIBLE_FILLERS = frozenset(
+    {"\u115f", "\u1160", "\u17b4", "\u17b5", "\u180e", "\u2800", "\u3164", "\uffa0"}
+)
+
+
+def _is_variation_selector(code: int) -> bool:
+    return 0xFE00 <= code <= 0xFE0F or 0xE0100 <= code <= 0xE01EF
 
 
 def _has_bad_path_char(path: str) -> bool:
-    return not path.isprintable() or any(
-        ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F or 0xD800 <= ord(ch) <= 0xDFFF
-        for ch in path
-    )
+    if not path.strip() or not path.isprintable():
+        return True
+    has_visible_base = False
+    for ch in path:
+        code = ord(ch)
+        cat = unicodedata.category(ch)
+        if (
+            code < 0x20
+            or 0x7F <= code <= 0x9F
+            or 0xD800 <= code <= 0xDFFF
+            or ch in _INVISIBLE_FILLERS
+            or _is_variation_selector(code)
+            or cat in ("Cf", "Cc", "Cs", "Zl", "Zp")
+        ):
+            return True
+        if not ch.isspace() and cat not in ("Mn", "Mc", "Me"):
+            has_visible_base = True
+    return not has_visible_base
 
 
 def _print_stderr(message: str) -> None:
     try:
         print(message, file=sys.stderr)
-    except (OSError, UnicodeEncodeError):
+        sys.stderr.flush()
+    except (OSError, UnicodeEncodeError, ValueError):
         pass
 
 
@@ -38,7 +61,7 @@ def _print_stdout(message: str) -> bool:
     try:
         print(message)
         sys.stdout.flush()
-    except (OSError, UnicodeEncodeError):
+    except (OSError, UnicodeEncodeError, ValueError):
         return False
     return True
 
@@ -81,7 +104,7 @@ def main(argv):
         code = config.main(args)
         sys.stdout.flush()
         return code
-    except (OSError, UnicodeEncodeError):
+    except (OSError, UnicodeEncodeError, ValueError):
         return 1
 
 
