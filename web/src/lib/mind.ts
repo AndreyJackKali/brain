@@ -56,8 +56,28 @@ export interface MindFeed {
   reflections: Reflection[]
 }
 
+const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/
+const ISO_TIMESTAMP = /^(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/
+const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f]/
+
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v)
+}
+
+function isValidIsoTimestamp(v: unknown): v is string {
+  if (typeof v !== 'string') return false
+  const match = ISO_TIMESTAMP.exec(v)
+  if (!match) return false
+  const datePart = match[1]
+  const dm = ISO_DATE.exec(datePart)
+  if (!dm || Number(dm[1]) < 1) return false
+  const day = new Date(`${datePart}T00:00:00Z`)
+  if (Number.isNaN(day.getTime()) || day.toISOString().slice(0, 10) !== datePart) return false
+  return !Number.isNaN(Date.parse(v))
+}
+
+function isCleanNonEmptyToken(v: unknown): v is string {
+  return typeof v === 'string' && v.trim().length > 0 && !CONTROL_CHARS.test(v)
 }
 
 function isWholeCount(v: unknown): v is number {
@@ -69,13 +89,13 @@ function isStringArray(v: unknown): v is string[] {
 }
 
 function isValidToolCall(v: unknown): v is ToolCall {
-  return isPlainObject(v) && typeof v.name === 'string' && v.name.trim().length > 0 && typeof v.result === 'string'
+  return isPlainObject(v) && isCleanNonEmptyToken(v.name) && typeof v.result === 'string'
 }
 
 function isValidReflection(v: unknown): v is Reflection {
   if (!isPlainObject(v)) return false
-  if (typeof v.id !== 'string' || !v.id) return false
-  if (typeof v.at !== 'string' || Number.isNaN(Date.parse(v.at))) return false
+  if (!isCleanNonEmptyToken(v.id)) return false
+  if (!isValidIsoTimestamp(v.at)) return false
   if (!TRIGGERS.has(v.trigger as Trigger) || !TONES.has(v.tone as Tone) || !OUTCOMES.has(v.outcome as Outcome)) {
     return false
   }
@@ -88,13 +108,13 @@ function isValidReflection(v: unknown): v is Reflection {
 
 function isValidMindPayload(body: unknown): body is MindFeed {
   if (!isPlainObject(body)) return false
-  if (typeof body.generatedAt !== 'string' || Number.isNaN(Date.parse(body.generatedAt))) return false
+  if (!isValidIsoTimestamp(body.generatedAt)) return false
   if (!Array.isArray(body.reflections) || !body.reflections.every(isValidReflection)) return false
   if (body.totals !== undefined && !isValidTotals(body.totals)) return false
   if (!isPlainObject(body.status)) return false
   const status = body.status
   if (status.mode !== 'langgraph' && status.mode !== 'simple') return false
-  if (typeof status.dryRun !== 'boolean' || typeof status.model !== 'string' || !status.model.trim()) return false
+  if (typeof status.dryRun !== 'boolean' || !isCleanNonEmptyToken(status.model)) return false
   if (!isPlainObject(status.queue)) return false
   const queue = status.queue
   return isWholeCount(queue.pending) && isWholeCount(queue.done) && isWholeCount(queue.failed)
