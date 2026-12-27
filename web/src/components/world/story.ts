@@ -32,19 +32,31 @@ export const START: Progress = { found: [] }
 
 const TEAR_IDS = new Set(TEARS.map((t) => t.id))
 
-const idsOf = (found: readonly string[] | null | undefined): string[] =>
-  Array.isArray(found) ? found.filter((id): id is string => typeof id === 'string') : []
+const idsOf = (found: readonly string[] | null | undefined): string[] => {
+  if (!Array.isArray(found)) return []
+  const seen = new Set<string>()
+  const clean: string[] = []
+  for (const id of found) {
+    if (typeof id === 'string' && TEAR_IDS.has(id) && !seen.has(id)) {
+      seen.add(id)
+      clean.push(id)
+    }
+  }
+  return clean
+}
 
 /** Records a tear once. Touching it again changes nothing. */
 export function find(progress: Progress, id: string): Progress {
   const current = idsOf(progress?.found)
+  const raw = progress?.found
+  const alreadyClean = Array.isArray(raw) && raw.length === current.length && raw.every((v, i) => v === current[i])
   if (current.includes(id) || !TEAR_IDS.has(id)) {
-    return progress && Array.isArray(progress.found) ? progress : { found: current }
+    return progress && alreadyClean ? progress : { found: current }
   }
   return { found: [...current, id] }
 }
 
-const foundCount = (p: Progress) => new Set(idsOf(p?.found).filter((id) => TEAR_IDS.has(id))).size
+const foundCount = (p: Progress) => idsOf(p?.found).length
 
 export const gateOpen = (p: Progress) => foundCount(p) >= NEEDED
 export const hunted = (p: Progress) => foundCount(p) >= WARDENS_WAKE
@@ -83,7 +95,9 @@ const mod = (n: number, m: number) => ((n % m) + m) % m
 const at = <T,>(list: readonly T[], pick: number): T =>
   list.length ? list[Number.isFinite(pick) ? mod(Math.floor(pick), list.length) : 0] : ('' as unknown as T)
 
-const stage = (found: number) => (found >= 4 ? 2 : found >= 2 ? 1 : 0)
+const safeFound = (found: number) => (Number.isFinite(found) ? Math.max(0, Math.floor(found)) : 0)
+
+const stage = (found: number) => { const n = safeFound(found); return n >= 4 ? 2 : n >= 2 ? 1 : 0 }
 
 export const chatter = (found: number, pick: number): string => at(CHATTER[stage(found)], pick)
 
@@ -149,7 +163,7 @@ export const MAKER = {
   ],
 }
 
-export const maker = (found: number, pick: number) => at(found >= NEEDED ? MAKER.after : MAKER.before, pick)
+export const maker = (found: number, pick: number) => at(safeFound(found) >= NEEDED ? MAKER.after : MAKER.before, pick)
 
 const WEATHER = [
   'Light drizzle, then a door. I only do weather, dear, but that one was very clear.',
@@ -188,7 +202,7 @@ export const FIXTURES: Fixture[] = [
   { on: 'home', x: -0.6, z: 6.3, reach: 1.2, prompt: 'check under the cushions', lines: ['three sparks and a biscuit. put the biscuit back.', "patch isn't allowed up here. patch has a favourite end."] },
 ]
 
-export const fixtureLine = (f: Fixture, pick: number) => at(Array.isArray(f?.lines) ? f.lines : [], pick)
+export const fixtureLine = (f: Fixture, pick: number) => at(Array.isArray(f?.lines) ? f.lines.filter((s): s is string => typeof s === 'string') : [], pick)
 
 export const NAMES = [
   'Pip', 'Dot', 'Bolt', 'Mox', 'Nib', 'Olly', 'Tock', 'Fizz', 'Bean', 'Lug', 'Wren', 'Zip', 'Moss', 'Quill', 'Hob', 'Peck',
