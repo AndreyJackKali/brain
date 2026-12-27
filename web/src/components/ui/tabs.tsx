@@ -13,6 +13,12 @@ function mergeClassName<S>(
     : cn(base, className)
 }
 
+function resolveOrientation(
+  orientation: TabsPrimitive.Root.Props["orientation"]
+): "horizontal" | "vertical" {
+  return orientation === "vertical" ? "vertical" : "horizontal"
+}
+
 function Tabs({
   className,
   orientation = "horizontal",
@@ -20,13 +26,13 @@ function Tabs({
 }: TabsPrimitive.Root.Props) {
   return (
     <TabsPrimitive.Root
+      {...props}
       data-slot="tabs"
-      orientation={orientation}
+      orientation={resolveOrientation(orientation)}
       className={mergeClassName(
         "group/tabs flex gap-2 data-horizontal:flex-col",
         className
       )}
-      {...props}
     />
   )
 }
@@ -46,17 +52,24 @@ const tabsListVariants = cva(
   }
 )
 
+type TabsListVariant = NonNullable<VariantProps<typeof tabsListVariants>["variant"]>
+
+function resolveVariant(variant: unknown): TabsListVariant {
+  return variant === "line" ? "line" : "default"
+}
+
 function TabsList({
   className,
   variant = "default",
   ...props
 }: TabsPrimitive.List.Props & VariantProps<typeof tabsListVariants>) {
+  const resolvedVariant = resolveVariant(variant)
   return (
     <TabsPrimitive.List
-      data-slot="tabs-list"
-      data-variant={variant}
-      className={mergeClassName(tabsListVariants({ variant }), className)}
       {...props}
+      data-slot="tabs-list"
+      data-variant={resolvedVariant}
+      className={mergeClassName(tabsListVariants({ variant: resolvedVariant }), className)}
     />
   )
 }
@@ -64,6 +77,7 @@ function TabsList({
 function TabsTrigger({ className, ...props }: TabsPrimitive.Tab.Props) {
   return (
     <TabsPrimitive.Tab
+      {...props}
       data-slot="tabs-trigger"
       className={mergeClassName(
         cn(
@@ -74,7 +88,6 @@ function TabsTrigger({ className, ...props }: TabsPrimitive.Tab.Props) {
         ),
         className
       )}
-      {...props}
     />
   )
 }
@@ -82,9 +95,9 @@ function TabsTrigger({ className, ...props }: TabsPrimitive.Tab.Props) {
 function TabsContent({ className, ...props }: TabsPrimitive.Panel.Props) {
   return (
     <TabsPrimitive.Panel
+      {...props}
       data-slot="tabs-content"
       className={mergeClassName("flex-1 text-sm outline-none", className)}
-      {...props}
     />
   )
 }
