@@ -46,12 +46,16 @@ import json
 import math
 import os
 import random
+import re
 import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from clean import CHAT_PROMPTS, SYSTEM, explicit, harmful, keep, lr_at, setup, with_system  # noqa: E402
+
+_INVISIBLE = re.compile(r"[\ufeff\u200b-\u200d\u2060]")
+_FALSEY_SPICY = frozenset({"", "0", "0.0", "false", "no", "off", "none", "null"})
 
 VOICE_TASKS = ("rewrite", "summarize", "post", "reply", "news")
 #: The most of an answer a chat row trains on.
@@ -83,7 +87,14 @@ def row_weight(row: dict) -> float:
         if math.isfinite(parsed) and parsed > 0:
             likes = int(parsed)
     spicy = row.get("spicy")
-    is_spicy = spicy if isinstance(spicy, bool) else (spicy not in (None, 0, 0.0, "", "0", "false", "False"))
+    if isinstance(spicy, bool):
+        is_spicy = spicy
+    elif isinstance(spicy, (int, float)):
+        is_spicy = math.isfinite(spicy) and spicy > 0
+    elif isinstance(spicy, str):
+        is_spicy = spicy.strip().lower() not in _FALSEY_SPICY
+    else:
+        is_spicy = bool(spicy)
     return math.sqrt(1 + likes) * (2.0 if is_spicy else 1.0)
 
 
@@ -92,29 +103,38 @@ def resume_weights_match(saved_weights: dict | None, expected_names: list[str]) 
     return isinstance(saved_weights, dict) and set(saved_weights.keys()) == set(expected_names)
 
 
+def _clean_text(value: object) -> str:
+    return _INVISIBLE.sub("", value).strip() if isinstance(value, str) else ""
+
+
 def parse_chat_lines(lines) -> tuple[list[dict], int]:
-    """Parse JSONL chat rows, stripping a leading UTF-8 BOM, skipping blank lines,
+    """Parse JSONL chat rows, stripping UTF-8 BOMs, skipping blank lines,
     and dropping malformed rows or responses flagged by keep, explicit, or harmful."""
     rows, dropped = [], 0
-    for idx, line in enumerate(lines):
-        if idx == 0 and line.startswith("\ufeff"):
-            line = line[1:]
+    for line in lines:
+        line = line.lstrip("\ufeff")
         if not line.strip():
             continue
-        r = json.loads(line)
+        try:
+            r = json.loads(line)
+        except (ValueError, RecursionError):
+            dropped += 1
+            continue
         if not isinstance(r, dict):
             dropped += 1
             continue
         task, prompt, resp = r.get("task"), r.get("prompt"), r.get("response")
-        if (not isinstance(task, str) or not task.strip()
-                or not isinstance(prompt, str) or not prompt.strip()
-                or not isinstance(resp, str) or not resp.strip()):
+        clean_task = _clean_text(task)
+        clean_prompt = _clean_text(prompt)
+        clean_resp = _clean_text(resp)
+        if not clean_task or not clean_prompt or not clean_resp:
             dropped += 1
             continue
-        if keep(resp) is not None or explicit(resp) or harmful(resp):
+        if (keep(resp) is not None or explicit(resp) or harmful(resp)
+                or keep(clean_resp) is not None or explicit(clean_resp) or harmful(clean_resp)):
             dropped += 1
             continue
-        rows.append(r)
+        rows.append({**r, "task": clean_task})
     return rows, dropped
 
 
@@ -133,7 +153,19 @@ def validate_mix(raw_mix: str | dict | None) -> dict:
     parsed = json.loads(raw_mix) if isinstance(raw_mix, str) else ({} if raw_mix is None else raw_mix)
     if not isinstance(parsed, dict):
         raise ValueError(f"MIX must be a JSON object, got {type(parsed).__name__}")
-    return dict(parsed) if parsed else dict(DEFAULT_MIX)
+    if not parsed:
+        return dict(DEFAULT_MIX)
+    normalized: dict[str, float] = {}
+    for key, share in parsed.items():
+        clean_key = _clean_text(key)
+        if not clean_key:
+            raise ValueError(f"MIX task key must be a non-empty string, got {key!r}")
+        if clean_key in normalized:
+            raise ValueError(f"MIX has duplicate task key after trimming: {clean_key!r}")
+        if isinstance(share, bool) or not isinstance(share, (int, float)) or not math.isfinite(share) or share < 0:
+            raise ValueError(f"MIX share for {clean_key!r} must be a finite number >= 0, got {share!r}")
+        normalized[clean_key] = float(share)
+    return normalized
 
 
 def checkpoint_improved(candidate: float, current_best: float, min_delta: float = 1e-4) -> bool:
@@ -153,8 +185,14 @@ def format_sample_output(text: str) -> str:
 
 
 def prepare_prompt(prompt: str) -> str:
-    """Strip trailing whitespace from a training prompt before chat templating."""
-    return setup(prompt)
+    """Strip invisible format chars and trailing whitespace from a training prompt before chat templating."""
+    return setup(_INVISIBLE.sub("", prompt))
+
+
+def clip_prompt_ids(prompt_ids: list[int], answer_len: int, max_total: int = 384) -> list[int]:
+    """Keep the trailing prompt tokens that fit within `max_total - answer_len` without Python's `[-0:]` trap."""
+    budget = max_total - answer_len
+    return list(prompt_ids[-budget:]) if budget > 0 else []
 
 
 def fingerprint_header(base: str, unfrozen: int, seq: int, system: str, mix: dict) -> bytes:
@@ -196,6 +234,10 @@ def book_window_max_start(length: int, seq: int) -> int:
 
 def should_eval_step(step: int, total_steps: int, every: int = 50) -> bool:
     """Evaluate every `every` steps and always on the final step of a stage."""
+    if isinstance(every, bool) or not isinstance(every, int) or every <= 0:
+        raise ValueError(f"eval interval must be a positive integer, got {every!r}")
+    if step <= 0 or total_steps <= 0:
+        return False
     return step % every == 0 or step == total_steps
 
 
@@ -276,7 +318,7 @@ def main() -> None:
         prompt = tok.apply_chat_template([{"role": "user", "content": prepare_prompt(r["prompt"])}], tokenize=False, add_generation_prompt=True)
         p = tok(prompt, add_special_tokens=False).input_ids
         a = answer_ids(tok(r["response"], add_special_tokens=False).input_ids, EOS)
-        p = p[-(384 - len(a)):]
+        p = clip_prompt_ids(p, len(a))
         return p + a, [-100] * len(p) + a
 
     def fingerprint() -> str:
