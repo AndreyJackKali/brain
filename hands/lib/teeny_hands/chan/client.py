@@ -56,6 +56,7 @@ DEFAULT_BOARDS = ("x", "lit", "sci", "tv", "g", "diy")
 _BOARD = re.compile(r"\A[a-z0-9]{1,6}\Z")
 _ASCII_DIGITS = re.compile(r"\A[1-9][0-9]*\Z")
 _DNS_LABEL = re.compile(r"\A[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\Z")
+_PORT_DIGITS = re.compile(r"\A[1-9][0-9]{0,4}\Z")
 _MAX_NO = 10**12
 _last_request: list[float | None] = [None]
 
@@ -98,7 +99,29 @@ def _valid_host(host: str, hostport: str) -> bool:
     if len(host) > 253 or not host.isascii():
         return False
     labels = host.split(".")
+    if labels[-1].isdigit():
+        return False
     return all(bool(_DNS_LABEL.fullmatch(label)) for label in labels)
+
+
+def _valid_port_syntax(hostport: str) -> bool:
+    if hostport.startswith("["):
+        end = hostport.find("]")
+        if end == -1:
+            return False
+        rest = hostport[end + 1 :]
+        if not rest:
+            return True
+        if not rest.startswith(":"):
+            return False
+        port_text = rest[1:]
+    elif ":" in hostport:
+        if hostport.count(":") > 1:
+            return False
+        _, port_text = hostport.split(":", 1)
+    else:
+        return True
+    return bool(_PORT_DIGITS.fullmatch(port_text)) and 1 <= int(port_text) <= 65535
 
 
 def _base() -> str:
@@ -118,6 +141,7 @@ def _base() -> str:
     if (
         hostport.endswith(":")
         or port == 0
+        or not _valid_port_syntax(hostport)
         or not _valid_host(host, hostport)
         or "//" in parts.path
         or any(urllib.parse.unquote(seg) in (".", "..") for seg in parts.path.split("/"))
@@ -173,9 +197,14 @@ def boards(value: str | None = None) -> list[str]:
             raise hand.HandError('"BOARDS" must name a board Teeny reads, like x or lit')
         return names
     configured = hand.setting("CHAN_BOARDS")
-    if configured:
-        names = [_trim_board_slashes(n) for n in configured.split(",")]
-        kept = [n for n in dict.fromkeys(names) if n in SAFE_BOARDS]
+    if isinstance(configured, str) and configured:
+        cleaned_entries: list[str] = []
+        for raw_entry in configured.split(","):
+            trimmed = raw_entry.strip(" \t\r\n")
+            if not trimmed or _has_non_hspace_control(trimmed):
+                continue
+            cleaned_entries.append(_trim_board_slashes(trimmed))
+        kept = [n for n in dict.fromkeys(cleaned_entries) if n in SAFE_BOARDS]
         if kept:
             return kept
     return list(DEFAULT_BOARDS)
