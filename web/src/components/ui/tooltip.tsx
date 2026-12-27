@@ -3,16 +3,58 @@
 import { Tooltip as TooltipPrimitive } from "@base-ui/react/tooltip"
 import { cn } from "cn"
 
+const MAX_TIMER_DELAY_MS = 2_147_483_647
+
+type TooltipSide = NonNullable<TooltipPrimitive.Positioner.Props["side"]>
+type TooltipAlign = NonNullable<TooltipPrimitive.Positioner.Props["align"]>
+
 function sanitizeDelay(value: number | undefined, fallback?: number): number | undefined {
   if (value === undefined) return fallback
   if (typeof value !== "number" || !Number.isFinite(value)) return fallback ?? 0
-  return Math.max(0, value)
+  const clamped = Math.min(MAX_TIMER_DELAY_MS, Math.max(0, value))
+  return Object.is(clamped, -0) ? 0 : clamped
 }
 
 function sanitizeOffset<T>(value: T, fallback: number): T | number {
-  if (typeof value === "function") return value
-  if (typeof value === "number" && Number.isFinite(value)) return value
+  if (typeof value === "function") {
+    const fn = value as unknown as (...args: unknown[]) => unknown
+    return ((...args: unknown[]) => {
+      const raw = fn(...args)
+      if (typeof raw !== "number" || !Number.isFinite(raw)) return fallback
+      return Object.is(raw, -0) ? 0 : raw
+    }) as unknown as T
+  }
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return Object.is(value, -0) ? 0 : value
+  }
   return fallback
+}
+
+function normalizeSide(side: TooltipPrimitive.Positioner.Props["side"]): TooltipSide {
+  if (typeof side === "string") {
+    const normalized = side.trim().toLowerCase()
+    if (
+      normalized === "top" ||
+      normalized === "right" ||
+      normalized === "bottom" ||
+      normalized === "left" ||
+      normalized === "inline-end" ||
+      normalized === "inline-start"
+    ) {
+      return normalized
+    }
+  }
+  return "top"
+}
+
+function normalizeAlign(align: TooltipPrimitive.Positioner.Props["align"]): TooltipAlign {
+  if (typeof align === "string") {
+    const normalized = align.trim().toLowerCase()
+    if (normalized === "start" || normalized === "center" || normalized === "end") {
+      return normalized
+    }
+  }
+  return "center"
 }
 
 function TooltipProvider({
@@ -57,9 +99,9 @@ function TooltipContent({
   return (
     <TooltipPrimitive.Portal>
       <TooltipPrimitive.Positioner
-        align={align}
+        align={normalizeAlign(align)}
         alignOffset={sanitizeOffset(alignOffset, 0)}
-        side={side}
+        side={normalizeSide(side)}
         sideOffset={sanitizeOffset(sideOffset, 4)}
         className="isolate z-50"
       >
@@ -76,6 +118,7 @@ function TooltipContent({
           <TooltipPrimitive.Arrow
             data-slot="tooltip-arrow"
             aria-hidden="true"
+            tabIndex={-1}
             className="z-50 size-2.5 translate-y-[calc(-50%-2px)] rotate-45 rounded-[2px] bg-foreground fill-foreground data-[side=bottom]:top-1 data-[side=inline-end]:top-1/2! data-[side=inline-end]:-left-1 data-[side=inline-end]:-translate-y-1/2 data-[side=inline-start]:top-1/2! data-[side=inline-start]:-right-1 data-[side=inline-start]:-translate-y-1/2 data-[side=left]:top-1/2! data-[side=left]:-right-1 data-[side=left]:-translate-y-1/2 data-[side=right]:top-1/2! data-[side=right]:-left-1 data-[side=right]:-translate-y-1/2 data-[side=top]:-bottom-2.5"
           />
         </TooltipPrimitive.Popup>
