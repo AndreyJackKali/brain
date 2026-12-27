@@ -128,6 +128,7 @@ export function groundAt(x: number, z: number, pad = 0): number | null {
 }
 
 export function platformAt(x: number, z: number): Platform | null {
+  if (!Number.isFinite(x) || !Number.isFinite(z)) return null
   return PLATFORMS.find((p) => Math.abs(x - p.x) <= p.w / 2 && Math.abs(z - p.z) <= p.d / 2) ?? null
 }
 
@@ -357,17 +358,44 @@ export function canStand(x: number, z: number, radius = 0.5, gateOpen = false): 
   })
 }
 
-/** Moves a body, sliding along whatever stops it. */
+const safeLane = (lane: number) =>
+  Number.isFinite(lane) ? Math.min(BRIDGE_WIDTH / 2 - 0.25, Math.max(0, lane)) : 0.95
+
+/** Moves a body, sliding along whatever stops it without tunneling through thin partitions. */
 export function slide(x: number, z: number, dx: number, dz: number, radius = 0.5, gateOpen = false): [number, number] {
-  if (!Number.isFinite(x) || !Number.isFinite(z) || !Number.isFinite(dx) || !Number.isFinite(dz)) return [x, z]
-  if (canStand(x + dx, z + dz, radius, gateOpen)) return [x + dx, z + dz]
-  if (dx && canStand(x + dx, z, radius, gateOpen)) return [x + dx, z]
-  if (dz && canStand(x, z + dz, radius, gateOpen)) return [x, z + dz]
-  return [x, z]
+  if (!Number.isFinite(x) || !Number.isFinite(z)) return [0, 0]
+  if (!Number.isFinite(dx) || !Number.isFinite(dz) || !Number.isFinite(radius) || radius < 0) return [x, z]
+  const dist = Math.hypot(dx, dz)
+  if (dist === 0) return [x, z]
+  const maxStep = Math.max(0.15, Math.min(0.4, radius > 0 ? radius * 0.75 : 0.25))
+  const steps = Math.max(1, Math.min(256, Math.ceil(dist / maxStep)))
+  const sx = dx / steps
+  const sz = dz / steps
+  let cx = x
+  let cz = z
+  for (let i = 0; i < steps; i++) {
+    if (canStand(cx + sx, cz + sz, radius, gateOpen)) {
+      cx += sx
+      cz += sz
+    } else {
+      let moved = false
+      if (sx && canStand(cx + sx, cz, radius, gateOpen)) {
+        cx += sx
+        moved = true
+      }
+      if (sz && canStand(cx, cz + sz, radius, gateOpen)) {
+        cz += sz
+        moved = true
+      }
+      if (!moved) break
+    }
+  }
+  return [cx, cz]
 }
 
 /** The corners a hauler walks, keeping to the right of each bridge. */
 export function haulLoop(reverse: boolean, lane = 0.95): [number, number][] {
+  const offset = safeLane(lane)
   const ids = reverse ? [...LOOP].reverse() : LOOP
   const dir = (a: Platform, b: Platform): [number, number] => [Math.sign(b.x - a.x), Math.sign(b.z - a.z)]
   return ids.map((id, i) => {
@@ -377,18 +405,26 @@ export function haulLoop(reverse: boolean, lane = 0.95): [number, number][] {
     const straight = ix === ox && iz === oz
     const rx = straight ? -iz : -iz - oz
     const rz = straight ? ix : ix + ox
-    return [here.x + rx * lane, here.z + rz * lane]
+    return [here.x + rx * offset, here.z + rz * offset]
   })
 }
 
 /** Two terraces and back, for the ones out for a stroll. */
 export function strollLoop(a: PlatformId, b: PlatformId, lane = 0.95): [number, number][] {
+  if (!Object.hasOwn(byId, a) || !Object.hasOwn(byId, b)) return []
+  const offset = safeLane(lane)
   const p = byId[a]
   const q = byId[b]
+  if (a === b) {
+    return [
+      [p.x - offset, p.z - offset], [p.x + offset, p.z - offset],
+      [p.x + offset, p.z + offset], [p.x - offset, p.z + offset],
+    ]
+  }
   const dx = Math.sign(q.x - p.x)
   const dz = Math.sign(q.z - p.z)
   return [
-    [p.x - dz * lane, p.z + dx * lane], [q.x - dz * lane, q.z + dx * lane],
-    [q.x + dz * lane, q.z - dx * lane], [p.x + dz * lane, p.z - dx * lane],
+    [p.x - dz * offset, p.z + dx * offset], [q.x - dz * offset, q.z + dx * offset],
+    [q.x + dz * offset, q.z - dx * offset], [p.x + dz * offset, p.z - dx * offset],
   ]
 }
