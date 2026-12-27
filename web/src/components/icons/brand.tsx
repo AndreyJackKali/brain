@@ -4,10 +4,34 @@ import type { PresenceKind } from "@/lib/presence"
 
 type IconProps = ComponentProps<"svg">
 
+const STRIP_LABEL_CHARS =
+  /[\u0000-\u001F\u007F-\u009F\u200B-\u200C\u200E-\u200F\u202A-\u202E\u2060-\u2069\uFEFF\uD800-\uDFFF]/g
+const INVISIBLE_ONLY = /^[\s\u200D]*$/
+const UNSAFE_ID_TOKEN =
+  /[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF\uD800-\uDFFF]/
+
+function cleanAriaLabel(raw: unknown): string {
+  if (typeof raw !== "string") return ""
+  const stripped = raw.replace(STRIP_LABEL_CHARS, "").replace(/\s+/g, " ").trim()
+  if (!stripped || INVISIBLE_ONLY.test(stripped)) return ""
+  return stripped
+}
+
+function cleanAriaLabelledBy(raw: unknown): string {
+  if (typeof raw !== "string") return ""
+  const seen = new Set<string>()
+  const tokens: string[] = []
+  for (const part of raw.trim().split(/\s+/)) {
+    if (!part || UNSAFE_ID_TOKEN.test(part) || seen.has(part)) continue
+    seen.add(part)
+    tokens.push(part)
+  }
+  return tokens.join(" ")
+}
+
 function a11yProps(props: IconProps): IconProps {
-  const rawLabel = typeof props["aria-label"] === "string" ? props["aria-label"].trim() : ""
-  const rawLabelledBy =
-    typeof props["aria-labelledby"] === "string" ? props["aria-labelledby"].trim() : ""
+  const rawLabel = cleanAriaLabel(props["aria-label"])
+  const rawLabelledBy = cleanAriaLabelledBy(props["aria-labelledby"])
   const labeled = Boolean(rawLabel || rawLabelledBy)
   const next: IconProps = { ...props }
   if ("aria-label" in next) {
@@ -16,15 +40,18 @@ function a11yProps(props: IconProps): IconProps {
   if ("aria-labelledby" in next) {
     next["aria-labelledby"] = rawLabelledBy || undefined
   }
+  if ("role" in next) {
+    const trimmedRole = typeof next.role === "string" ? next.role.trim() : ""
+    next.role = trimmedRole || undefined
+  }
   if (next["aria-hidden"] === undefined) {
     next["aria-hidden"] = labeled ? undefined : true
   }
-  if (
-    labeled &&
-    next["aria-hidden"] !== true &&
-    next["aria-hidden"] !== "true" &&
-    next.role === undefined
-  ) {
+  const isHidden = next["aria-hidden"] === true || next["aria-hidden"] === "true"
+  if (isHidden && next.focusable === undefined) {
+    next.focusable = "false"
+  }
+  if (labeled && !isHidden && next.role === undefined) {
     next.role = "img"
   }
   return next
@@ -95,7 +122,7 @@ const BY_KIND: Record<PresenceKind, (props: IconProps) => JSX.Element> = {
 
 export function PresenceIcon({ kind, ...props }: IconProps & { kind: PresenceKind }) {
   if (typeof kind !== "string") return null
-  const normalized = kind.trim().toLowerCase()
+  const normalized = kind.replace(STRIP_LABEL_CHARS, "").trim().toLowerCase()
   if (!Object.hasOwn(BY_KIND, normalized)) return null
   const Icon = BY_KIND[normalized as PresenceKind]
   return <Icon {...props} />
