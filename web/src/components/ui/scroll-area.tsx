@@ -13,6 +13,12 @@ function mergeClassName<S>(
     : cn(base, className)
 }
 
+function resolveOrientation(
+  orientation: ScrollAreaPrimitive.Scrollbar.Props["orientation"]
+): "horizontal" | "vertical" {
+  return orientation === "horizontal" ? "horizontal" : "vertical"
+}
+
 function ScrollArea({
   className,
   children,
@@ -20,18 +26,19 @@ function ScrollArea({
 }: ScrollAreaPrimitive.Root.Props) {
   return (
     <ScrollAreaPrimitive.Root
+      {...props}
       data-slot="scroll-area"
       className={mergeClassName("relative", className)}
-      {...props}
     >
       <ScrollAreaPrimitive.Viewport
         data-slot="scroll-area-viewport"
+        tabIndex={0}
         className="size-full rounded-[inherit] transition-[color,box-shadow] outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-1"
       >
         {children}
       </ScrollAreaPrimitive.Viewport>
       <ScrollBar />
-      <ScrollAreaPrimitive.Corner />
+      <ScrollAreaPrimitive.Corner data-slot="scroll-area-corner" />
     </ScrollAreaPrimitive.Root>
   )
 }
@@ -41,15 +48,16 @@ function ScrollBar({
   orientation = "vertical",
   ...props
 }: ScrollAreaPrimitive.Scrollbar.Props) {
+  const resolvedOrientation = resolveOrientation(orientation)
   return (
     <ScrollAreaPrimitive.Scrollbar
+      {...props}
       data-slot="scroll-area-scrollbar"
-      orientation={orientation}
+      orientation={resolvedOrientation}
       className={mergeClassName(
         "flex touch-none p-px transition-colors select-none data-horizontal:h-2.5 data-horizontal:flex-col data-horizontal:border-t data-horizontal:border-t-transparent data-vertical:h-full data-vertical:w-2.5 data-vertical:border-l data-vertical:border-l-transparent",
         className
       )}
-      {...props}
     >
       <ScrollAreaPrimitive.Thumb
         data-slot="scroll-area-thumb"
