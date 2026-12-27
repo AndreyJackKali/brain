@@ -89,6 +89,9 @@ def main(argv: list[str]) -> int:
     args = ap.parse_args(argv)
     if args.n < 1:
         ap.error("-n must be at least 1")
+    # Asked to rewrite nothing, the model still answers, with something it made up.
+    if "{}" in ASKS[args.mode] and not (args.text and all(text.strip() for text in args.text)):
+        ap.error(f"{args.mode} needs a text that is not blank")
     model, tok = load()
     for text in args.text or [""]:
         user = ask(args.mode, text)
