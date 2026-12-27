@@ -1,6 +1,51 @@
 #!/usr/bin/env -S python3 -I
 """hands/dripsplan: plan and validate a Drips funding config (offline, v1)."""
-import os, sys
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib"))
-from teeny_hands.dripsplan.cli import main
-sys.exit(main(sys.argv[1:]))
+from __future__ import annotations
+
+import os
+import sys
+
+_LIB = os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib")
+if _LIB not in sys.path:
+    sys.path.insert(0, _LIB)
+
+from teeny_hands.dripsplan.cli import main  # noqa: E402
+
+
+def _silence_broken_stdout(stream: object) -> None:
+    try:
+        fd = stream.fileno()  # type: ignore[attr-defined]
+    except (AttributeError, OSError, ValueError):
+        return
+    devnull = -1
+    try:
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, fd)
+    except OSError:
+        pass
+    finally:
+        if devnull >= 0:
+            try:
+                os.close(devnull)
+            except OSError:
+                pass
+
+
+def run(argv: list[str] | None = None) -> int:
+    """Execute hands/dripsplan safely with SIGINT and broken-pipe exit handling."""
+    out = sys.stdout
+    if out is None or getattr(out, "closed", False):
+        return 1
+    try:
+        code = main(sys.argv[1:] if argv is None else argv)
+        out.flush()
+        return code
+    except KeyboardInterrupt:
+        return 130
+    except (AttributeError, BrokenPipeError, OSError, ValueError):
+        _silence_broken_stdout(out)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(run())
