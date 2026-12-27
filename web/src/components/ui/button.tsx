@@ -1,3 +1,4 @@
+import { cloneElement, isValidElement } from "react"
 import { Button as ButtonPrimitive } from "@base-ui/react/button"
 import { cva, type VariantProps } from "class-variance-authority"
 import { cn } from "cn"
@@ -45,21 +46,33 @@ function Button({
   size = "default",
   nativeButton,
   render,
+  disabled,
   ...props
 }: ButtonPrimitive.Props & VariantProps<typeof buttonVariants>) {
   const baseClassName = buttonVariants({ variant, size })
+  const isButtonElement = isValidElement(render) && render.type === "button"
+  // Rendered as a link (or any non-<button> tag), it is not a native button and must not claim to be one.
+  const resolvedNativeButton = nativeButton ?? (!render || isButtonElement)
+  const safeRender =
+    disabled &&
+    !resolvedNativeButton &&
+    isValidElement<{ href?: string }>(render) &&
+    render.props.href !== undefined
+      ? cloneElement(render, { href: undefined })
+      : render
+
   return (
     <ButtonPrimitive
+      {...props}
       data-slot="button"
-      // Rendered as a link (or anything else), it is not a native button and must not claim to be one.
-      nativeButton={nativeButton ?? !render}
-      render={render}
+      disabled={disabled}
+      nativeButton={resolvedNativeButton}
+      render={safeRender}
       className={
         typeof className === "function"
           ? (state) => cn(baseClassName, className(state))
           : cn(baseClassName, className)
       }
-      {...props}
     />
   )
 }
