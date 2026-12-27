@@ -18,6 +18,7 @@ import argparse
 import os
 import re
 import sys
+import unicodedata
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -42,10 +43,23 @@ def _clean_beat(raw: str) -> str:
     return " ".join(_INVISIBLE.sub("", raw).split())
 
 
+def _straight(text: str) -> str:
+    """TEXT with its curly apostrophes made straight."""
+    return text.replace("\u2019", "'").replace("\u2018", "'").replace("\u02bc", "'")
+
+
 def words(text: str) -> set[str]:
-    """The words of TEXT. An apostrophe counts only inside one: "don't" is a word, 'no' in quotes is no."""
-    normalized = text.replace("\u2019", "'").replace("\u2018", "'").replace("\u02bc", "'").lower()
-    return set(re.findall(r"[a-z0-9]+(?:'[a-z0-9]+)*", normalized))
+    """The words of TEXT, accented letters whole. An apostrophe counts only inside one:
+    "don't" is a word, 'no' in quotes is no."""
+    normalized = unicodedata.normalize("NFC", _straight(text)).lower()
+    return set(re.findall(r"[^\W_]+(?:'[^\W_]+)*", normalized))
+
+
+def _flagged(line: str) -> bool:
+    """Whether clean's filters drop LINE. They spell "i'm" with a straight
+    apostrophe, and a curly one must not carry a line past them."""
+    plain = _straight(line)
+    return explicit(plain) or harmful(plain)
 
 
 def _clean_candidate(raw: str) -> str:
@@ -66,7 +80,7 @@ def pick(beat: str, cands: list[str]) -> str | None:
         c
         for raw in cands
         if isinstance(raw, str) and (c := _clean_candidate(raw))
-        and 15 < len(c) < 320 and not explicit(c) and not harmful(c)
+        and 15 < len(c) < 320 and not _flagged(c)
     ]
     if not usable:
         return None
