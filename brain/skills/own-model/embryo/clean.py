@@ -94,7 +94,7 @@ def with_system(template: str | None) -> str | None:
 
 _EMOJI_UNIT = r"[\U0001F300-\U0001FAFF\u2600-\u27BF](?:\ufe0f|[\U0001F3FB-\U0001F3FF])?"
 OPENER = re.compile(rf"^(?:{_EMOJI_UNIT}(?:\u200d{_EMOJI_UNIT})*\s*)+")
-VOCATIVE = re.compile(r",\s*a holder(?=[.,!?]|$)", re.IGNORECASE)
+VOCATIVE = re.compile(r",\s*a holder(?=[.,!?]|$)", re.IGNORECASE | re.MULTILINE)
 HASHTAG = re.compile(r"(?:^|\s)#\w+")
 EXPLICIT = re.compile(r"\b(thigh\w*|assbone|breast\w*|nipple\w*|"
                       # not a cockroach, a cockpit, a cocktail, a cockatoo or cocky
@@ -139,6 +139,7 @@ def tidy(text: str) -> str:
     # Keep stripping leading emoji openers and leading dashes on each preserved
     # line whenever removing an opening hashtag or dash exposes another opener.
     text = HASHTAG.sub(_strip_hashtag, text)
+    text = VOCATIVE.sub("", text)
     lines = [_tidy_line(line) for line in text.split("\n")]
     joined = "\n".join(lines).strip()
     return re.sub(r"\n{2,}", " ", joined).strip()

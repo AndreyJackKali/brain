@@ -54,6 +54,14 @@ class EmbryoCleanMultilineTest(unittest.TestCase):
             "the rack is hot\nship it, now",
         )
         self.assertEqual(
+            self.clean.tidy("the rack is hot,\na holder."),
+            "the rack is hot.",
+        )
+        self.assertEqual(
+            self.clean.tidy("the rack is hot,\r\na holder\r\nship it \u2014 now"),
+            "the rack is hot\nship it, now",
+        )
+        self.assertEqual(
             self.clean.tidy("line one\n#1 \U0001F525 rack"),
             "line one\n#1 \U0001F525 rack",
         )
