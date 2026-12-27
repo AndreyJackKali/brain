@@ -32,14 +32,23 @@ import shutil
 import struct
 import sys
 import zlib
+from typing import Any
 
 MODEL_FILES = ("model.safetensors", "config.json", "generation_config.json", "tokenizer.json", "tokenizer_config.json",
                "special_tokens_map.json", "vocab.json", "merges.txt")
 
 
+def _valid_token_id(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
 def png(series: dict[str, list[tuple[float, float]]], width: int = 720, height: int = 360) -> bytes:
     """A line chart as PNG bytes: one colour per series, axes, no text."""
-    margin = 40
+    if isinstance(width, bool) or not isinstance(width, int) or width < 4:
+        raise ValueError("width must be an integer >= 4")
+    if isinstance(height, bool) or not isinstance(height, int) or height < 4:
+        raise ValueError("height must be an integer >= 4")
+    margin = min(40, max(1, min(width, height) // 4))
     img = [[(255, 255, 255)] * width for _ in range(height)]
     clean_series = {
         name: [(x, y) for x, y in s if math.isfinite(x) and math.isfinite(y)]
@@ -48,11 +57,13 @@ def png(series: dict[str, list[tuple[float, float]]], width: int = 720, height: 
     points = [p for s in clean_series.values() for p in s]
     if not points:
         points = [(0.0, 0.0), (1.0, 1.0)]
+    xmin = min(0.0, min(x for x, _ in points))
     xmax = max((x for x, _ in points if x > 0), default=1.0)
+    xspan = (xmax - xmin) or 1.0
     ymin, ymax = min(y for _, y in points) - 0.05, max(y for _, y in points) + 0.05
 
     def at(x, y):
-        return (margin + int((width - 2 * margin) * x / xmax),
+        return (margin + int((width - 2 * margin) * (x - xmin) / xspan),
                 height - margin - int((height - 2 * margin) * (y - ymin) / ((ymax - ymin) or 1.0)))
 
     def line(a, b, colour):
@@ -89,15 +100,28 @@ def held_out_series(rows: list[dict[str, str]]) -> dict[str, list[tuple[float, f
     stage's step goes back, the rows it replaces are of weights that were lost."""
     kept: list[tuple[str, float, float]] = []
     for r in rows:
-        if r.get("eval_loss"):
-            step = float(r["step"])
-            loss = float(r["eval_loss"])
-            if not math.isfinite(step):
-                continue
-            while kept and kept[-1][0] == r["stage"] and kept[-1][1] >= step:
-                kept.pop()
-            if math.isfinite(loss):
-                kept.append((r["stage"], step, loss))
+        if not isinstance(r, dict):
+            continue
+        raw_stage = r.get("stage")
+        raw_step = r.get("step")
+        raw_loss = r.get("eval_loss")
+        if not isinstance(raw_stage, str) or not raw_stage.strip():
+            continue
+        if isinstance(raw_step, bool) or raw_step is None or not str(raw_step).strip():
+            continue
+        if isinstance(raw_loss, bool) or raw_loss is None or not str(raw_loss).strip():
+            continue
+        stage = raw_stage.strip()
+        try:
+            step = float(raw_step)
+            loss = float(raw_loss)
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(step) or step < 0:
+            continue
+        kept = [item for item in kept if not (item[0] == stage and item[1] >= step)]
+        if math.isfinite(loss):
+            kept.append((stage, step, loss))
     books = [(step, loss) for stage, step, loss in kept if stage in ("base", "books", "humor")]
     last = max((x for x, _ in books), default=0.0)
     voice = [(last + step, loss) for stage, step, loss in kept if stage in ("chat", "lore")]
@@ -115,20 +139,39 @@ def generation_defaults(config: dict) -> dict:
     return out
 
 
+def _normalize_bad_words(entries: Any) -> list[list[int]]:
+    if not isinstance(entries, (list, tuple)):
+        return []
+    kept: list[list[int]] = []
+    for seq in entries:
+        if _valid_token_id(seq):
+            norm = [int(seq)]
+        elif isinstance(seq, (list, tuple)) and seq and all(_valid_token_id(item) for item in seq):
+            norm = [int(item) for item in seq]
+        else:
+            continue
+        if norm not in kept:
+            kept.append(norm)
+    return kept
+
+
 def block_at(config: dict, tokenizer_json: str) -> dict:
     """Bans every token holding an @. Asked to continue "email me at", round 3
     made up addresses that aren't in its data, and the release's leak probe
     refuses any address that isn't mine; with this, the defaults can't write one
     (or a handle) at all."""
-    if not os.path.exists(tokenizer_json):
+    if not os.path.isfile(tokenizer_json):
         return config
     with open(tokenizer_json, encoding="utf-8") as fh:
         data = json.load(fh)
-    vocab = data.get("model", {}).get("vocab", {})
+    if not isinstance(data, dict):
+        return config
+    model_obj = data.get("model")
+    vocab = model_obj.get("vocab", {}) if isinstance(model_obj, dict) else {}
     found: set[int] = set()
     if isinstance(vocab, dict):
         for token, i in vocab.items():
-            if isinstance(token, str) and "@" in token and isinstance(i, int) and not isinstance(i, bool):
+            if isinstance(token, str) and "@" in token and _valid_token_id(i):
                 found.add(i)
     elif isinstance(vocab, list):
         for i, entry in enumerate(vocab):
@@ -138,20 +181,20 @@ def block_at(config: dict, tokenizer_json: str) -> dict:
     for entry in data.get("added_tokens") or []:
         if isinstance(entry, dict):
             token, i = entry.get("content"), entry.get("id")
-            if isinstance(token, str) and "@" in token and isinstance(i, int) and not isinstance(i, bool):
+            if isinstance(token, str) and "@" in token and _valid_token_id(i):
                 found.add(i)
+    kept = _normalize_bad_words(config.get("bad_words_ids"))
     ids = sorted(found)
-    if not ids:
+    if not ids and "bad_words_ids" not in config:
         return config
-    # keep whatever the source config already forbids; only add to it
-    kept = [list(seq) for seq in config.get("bad_words_ids") or []]
-    return {**config, "bad_words_ids": kept + [[i] for i in ids if [i] not in kept]}
+    merged = kept + [[i] for i in ids if [i] not in kept]
+    return {**config, "bad_words_ids": merged} if merged else {k: v for k, v in config.items() if k != "bad_words_ids"}
 
 
 def embed_template(release: str, bundle: str) -> None:
     """chat_template.jinja (written by newer transformers) into tokenizer_config.json."""
     jinja, tpath = os.path.join(release, "chat_template.jinja"), os.path.join(bundle, "tokenizer_config.json")
-    if not (os.path.exists(jinja) and os.path.exists(tpath)):
+    if not (os.path.isfile(jinja) and os.path.isfile(tpath)):
         return
     with open(jinja, encoding="utf-8") as fh:
         template = fh.read()
@@ -165,26 +208,44 @@ def embed_template(release: str, bundle: str) -> None:
 
 
 def main(run: str, bundle: str) -> None:
+    if not isinstance(run, str) or not run.strip() or not isinstance(bundle, str) or not bundle.strip():
+        sys.exit("usage: python3 -I make_release.py RUN_DIR BUNDLE_DIR")
     for needed in ("run.json", "evals.json", "gen.json", "loss.csv", "release/model.safetensors"):
-        if not os.path.exists(os.path.join(run, needed)):
+        if not os.path.isfile(os.path.join(run, needed)):
             sys.exit(f"{run} has no {needed}: the run hasn't finished (run train.py again until it says done)")
     release = os.path.join(run, "release")
-    if os.path.realpath(bundle) in (os.path.realpath(run), os.path.realpath(release)):
-        sys.exit(f"bundle {bundle} must be a separate folder, not {run} or {release}")
+    real_run, real_release, real_bundle = os.path.realpath(run), os.path.realpath(release), os.path.realpath(bundle)
+    try:
+        overlaps = (
+            os.path.commonpath([real_bundle, real_run]) in (real_bundle, real_run)
+            or os.path.commonpath([real_bundle, real_release]) in (real_bundle, real_release)
+        )
+    except ValueError:
+        overlaps = False
+    if overlaps:
+        sys.exit(f"bundle {bundle} must be a separate folder, not overlapping {run} or {release}")
+    managed = MODEL_FILES + ("loss.png", "samples.txt", "loss.csv")
+    for name in managed:
+        target = os.path.join(bundle, name)
+        if os.path.isdir(target) and not os.path.islink(target):
+            sys.exit(f"bundle {bundle} has a directory at {name}; expected a file")
     os.makedirs(os.path.join(bundle, "data"), exist_ok=True)
-    for name in MODEL_FILES + ("loss.png", "samples.txt", "loss.csv"):  # nothing from an older run survives
+    for name in managed:  # nothing from an older run survives
         target = os.path.join(bundle, name)
         if os.path.lexists(target):
             os.remove(target)
     for name in MODEL_FILES:
-        if os.path.exists(os.path.join(release, name)):
-            shutil.copyfile(os.path.join(release, name), os.path.join(bundle, name))
+        src = os.path.join(release, name)
+        if os.path.isfile(src):
+            shutil.copyfile(src, os.path.join(bundle, name))
     embed_template(release, bundle)
     gpath = os.path.join(bundle, "generation_config.json")
     seed_config = {}
-    if os.path.exists(gpath):
+    if os.path.isfile(gpath):
         with open(gpath, encoding="utf-8") as fh:
-            seed_config = json.load(fh)
+            loaded = json.load(fh)
+            if isinstance(loaded, dict):
+                seed_config = loaded
     config = block_at(generation_defaults(seed_config), os.path.join(bundle, "tokenizer.json"))
     with open(gpath, "w", encoding="utf-8") as fh:
         json.dump(config, fh, indent=2)
@@ -202,11 +263,13 @@ def main(run: str, bundle: str) -> None:
         fh.write(f"Held-out loss: books {ev['base_books']:.3f} -> {ev['final_books']:.3f}; "
                  f"my voice {ev['base_chat']['voice']:.3f} -> {ev['final_chat']['voice']:.3f}.\n\n")
         for prompt, d in gen.items():
-            fh.write(f"=== {prompt}\n")
+            clean_prompt = " ".join(str(prompt).replace("\r\n", "\n").replace("\r", "\n").split())
+            fh.write(f"=== {clean_prompt}\n")
             for who in ("embryo", "base"):
                 fh.write(f"--- {who}\n")
                 for i, t in enumerate(d[who]):
-                    one_line = " / ".join(str(t).replace("\r\n", "\n").replace("\r", "\n").split("\n"))
+                    parts = [seg.strip() for seg in str(t).replace("\r\n", "\n").replace("\r", "\n").split("\n") if seg.strip()]
+                    one_line = " / ".join(parts)
                     fh.write(f"{i + 1:2}. {one_line}\n")
             fh.write("\n")
     with open(os.path.join(run, "run.json"), encoding="utf-8") as fh:
@@ -217,5 +280,12 @@ def main(run: str, bundle: str) -> None:
                                          if not os.path.exists(os.path.join(bundle, f))]}))
 
 
+def cli(argv: list[str] | None = None) -> None:
+    args = sys.argv[1:] if argv is None else list(argv)
+    if len(args) != 2:
+        sys.exit("usage: python3 -I make_release.py RUN_DIR BUNDLE_DIR")
+    main(args[0], args[1])
+
+
 if __name__ == "__main__":
-    main(sys.argv[1], sys.argv[2])
+    cli()
