@@ -30,15 +30,21 @@ export interface Progress { found: string[] }
 
 export const START: Progress = { found: [] }
 
-/** Records a tear once. Touching it again changes nothing. */
-export function find(progress: Progress, id: string): Progress {
-  if (progress.found.includes(id) || !TEARS.some((t) => t.id === id)) return progress
-  return { found: [...progress.found, id] }
-}
-
 const TEAR_IDS = new Set(TEARS.map((t) => t.id))
 
-const foundCount = (p: Progress) => new Set(p.found.filter((id) => TEAR_IDS.has(id))).size
+const idsOf = (found: readonly string[] | null | undefined): string[] =>
+  Array.isArray(found) ? found.filter((id): id is string => typeof id === 'string') : []
+
+/** Records a tear once. Touching it again changes nothing. */
+export function find(progress: Progress, id: string): Progress {
+  const current = idsOf(progress?.found)
+  if (current.includes(id) || !TEAR_IDS.has(id)) {
+    return progress && Array.isArray(progress.found) ? progress : { found: current }
+  }
+  return { found: [...current, id] }
+}
+
+const foundCount = (p: Progress) => new Set(idsOf(p?.found).filter((id) => TEAR_IDS.has(id))).size
 
 export const gateOpen = (p: Progress) => foundCount(p) >= NEEDED
 export const hunted = (p: Progress) => foundCount(p) >= WARDENS_WAKE
@@ -72,7 +78,10 @@ export const CHATTER: string[][] = [
   ],
 ]
 
-const at = <T,>(list: readonly T[], pick: number) => list[Number.isFinite(pick) ? Math.abs(Math.floor(pick)) % list.length : 0]
+const mod = (n: number, m: number) => ((n % m) + m) % m
+
+const at = <T,>(list: readonly T[], pick: number): T =>
+  list.length ? list[Number.isFinite(pick) ? mod(Math.floor(pick), list.length) : 0] : ('' as unknown as T)
 
 const stage = (found: number) => (found >= 4 ? 2 : found >= 2 ? 1 : 0)
 
@@ -111,7 +120,9 @@ export const TEENY_THOUGHTS = [
 export function thought(place: PlatformId | null, found: number, pick: number): string {
   const local = place && Object.hasOwn(PLACE_THOUGHTS, place) ? PLACE_THOUGHTS[place] : undefined
   const step = Number.isFinite(pick) ? Math.floor(pick) : 0
-  return local && step % 2 === 0 ? at(local, step / 2) : at(THOUGHTS[stage(found)], step)
+  return local && local.length > 0 && mod(step, 2) === 0
+    ? at(local, Math.floor(step / 2))
+    : at(THOUGHTS[stage(found)], step)
 }
 
 export type CastId = 'senamakel' | 'drizzle' | 'pixel' | 'patch'
@@ -149,9 +160,10 @@ const WEATHER = [
 
 /** Drizzle's reading. Every other one is really a hint. */
 export function weather(found: string[], pick: number): string {
-  const next = TEARS.find((t) => !found.includes(t.id))
+  const seen = idsOf(found)
+  const next = TEARS.find((t) => !seen.includes(t.id))
   const step = Number.isFinite(pick) ? Math.floor(pick) : 0
-  if (step % 2) return at(WEATHER, step / 2)
+  if (mod(step, 2) === 1) return at(WEATHER, Math.floor(step / 2))
   return next ? `I see a green light over ${next.on.toUpperCase()}. It wants to be touched. Bring a coat.` : 'I see north. North all the way up, and no ceiling on it.'
 }
 
@@ -176,7 +188,7 @@ export const FIXTURES: Fixture[] = [
   { on: 'home', x: -0.6, z: 6.3, reach: 1.2, prompt: 'check under the cushions', lines: ['three sparks and a biscuit. put the biscuit back.', "patch isn't allowed up here. patch has a favourite end."] },
 ]
 
-export const fixtureLine = (f: Fixture, pick: number) => at(f.lines, pick)
+export const fixtureLine = (f: Fixture, pick: number) => at(Array.isArray(f?.lines) ? f.lines : [], pick)
 
 export const NAMES = [
   'Pip', 'Dot', 'Bolt', 'Mox', 'Nib', 'Olly', 'Tock', 'Fizz', 'Bean', 'Lug', 'Wren', 'Zip', 'Moss', 'Quill', 'Hob', 'Peck',
@@ -198,7 +210,8 @@ export const LINES = {
 
 /** What Teeny says when you talk again, in turn. */
 export function advice(found: string[], pick: number): string {
-  const next = TEARS.find((t) => !found.includes(t.id))
+  const seen = idsOf(found)
+  const next = TEARS.find((t) => !seen.includes(t.id))
   if (!next) return LINES.open
   return at([
     `something's off at ${next.on.toUpperCase()}. look for the green light.`,
