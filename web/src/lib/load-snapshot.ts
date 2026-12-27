@@ -24,18 +24,59 @@ const NEWEST = 5
 /** How many of the newest x receipts it keeps besides: my x panel lists four. */
 const NEWEST_ON_X = 4
 
-function validPageReceipt(value: unknown): value is Receipt {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/
+const ISO_TIME = /^(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/
+const KIND = /^[a-z.-]{1,40}$/
+const UNSAFE_URL_CHAR = /[\u0000-\u001F\u007F-\u009F\u00AD\u061C\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/
+
+function validIsoTimestamp(v: unknown): v is string {
+  if (typeof v !== 'string') return false
+  const match = ISO_TIME.exec(v)
+  if (!match) return false
+  const dateMatch = ISO_DATE.exec(match[1])
+  if (!dateMatch || Number(dateMatch[1]) < 1) return false
+  const day = new Date(`${match[1]}T00:00:00Z`)
+  return !Number.isNaN(day.getTime()) && day.toISOString().slice(0, 10) === match[1] && !Number.isNaN(Date.parse(v))
+}
+
+function validHttpUrl(v: unknown): v is string {
+  if (typeof v !== 'string' || !v || v !== v.trim() || UNSAFE_URL_CHAR.test(v)) return false
+  try {
+    const parsed = new URL(v)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false
+    if (parsed.username || parsed.password || !parsed.hostname) return false
+    return !parsed.hostname.includes('%') && !/%25/i.test(v)
+  } catch {
+    return false
+  }
+}
+
+function sanitizeReceipt(value: unknown, maxSeq?: number): Receipt | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
   const r = value as Partial<Receipt>
-  return (
-    typeof r.seq === 'number'
-    && Number.isSafeInteger(r.seq)
-    && r.seq > 0
-    && typeof r.at === 'string'
-    && !Number.isNaN(Date.parse(r.at))
-    && typeof r.kind === 'string'
-    && r.kind.length > 0
-  )
+  if (typeof r.seq !== 'number' || !Number.isSafeInteger(r.seq) || r.seq <= 0) return null
+  if (maxSeq !== undefined && r.seq > maxSeq) return null
+  if (!validIsoTimestamp(r.at)) return null
+  if (typeof r.kind !== 'string' || !KIND.test(r.kind)) return null
+  if (r.url !== undefined && !validHttpUrl(r.url)) {
+    return { seq: r.seq, at: r.at, kind: r.kind }
+  }
+  return r.url === undefined ? { seq: r.seq, at: r.at, kind: r.kind } : { seq: r.seq, at: r.at, kind: r.kind, url: r.url }
+}
+
+function sanitizeTally(tally: unknown): Receipts['tally'] {
+  if (!Array.isArray(tally)) return []
+  const counts = new Map<string, number>()
+  for (const row of tally) {
+    if (!row || typeof row !== 'object' || Array.isArray(row)) continue
+    const item = row as { kind?: unknown; count?: unknown }
+    if (typeof item.kind !== 'string') continue
+    const kind = item.kind.trim()
+    if (!KIND.test(kind)) continue
+    if (typeof item.count !== 'number' || !Number.isSafeInteger(item.count) || item.count < 0) continue
+    counts.set(kind, Math.min(Number.MAX_SAFE_INTEGER, (counts.get(kind) ?? 0) + item.count))
+  }
+  return Array.from(counts, ([kind, count]) => ({ kind, count }))
 }
 
 /**
@@ -43,9 +84,14 @@ function validPageReceipt(value: unknown): value is Receipt {
  * fills the newest few on its own, so my x panel's are picked from every
  * receipt read, not from what is left of x among those.
  */
-function forThePage(receipts: Receipt[]): Receipt[] {
+function forThePage(receipts: Receipt[], maxSeq?: number): Receipt[] {
   if (!Array.isArray(receipts)) return []
-  const ordered = receipts.filter(validPageReceipt).sort((a, b) => b.seq - a.seq)
+  const cleaned: Receipt[] = []
+  for (const entry of receipts) {
+    const valid = sanitizeReceipt(entry, maxSeq)
+    if (valid) cleaned.push(valid)
+  }
+  const ordered = cleaned.sort((a, b) => b.seq - a.seq)
   const seen = new Set<number>()
   const unique: Receipt[] = []
   for (const r of ordered) {
@@ -68,9 +114,23 @@ export async function loadHomeSnapshot(): Promise<HomeSnapshot> {
     Promise.resolve().then(() => loadReceipts({ latest: Number.MAX_SAFE_INTEGER })),
     Promise.resolve().then(() => loadStats()),
   ])
+  const rawReceipts = receiptsResult.status === 'fulfilled' ? receiptsResult.value : undefined
+  const maxSeq =
+    rawReceipts
+    && typeof rawReceipts === 'object'
+    && rawReceipts.source === 'live'
+    && typeof rawReceipts.head === 'number'
+    && Number.isSafeInteger(rawReceipts.head)
+    && rawReceipts.head >= 0
+      ? rawReceipts.head
+      : undefined
   const candidateReceipts: Receipts =
-    receiptsResult.status === 'fulfilled' && receiptsResult.value && typeof receiptsResult.value === 'object'
-      ? { ...receiptsResult.value, latest: forThePage(receiptsResult.value.latest) }
+    rawReceipts && typeof rawReceipts === 'object'
+      ? {
+          ...rawReceipts,
+          latest: rawReceipts.source === 'live' ? forThePage(rawReceipts.latest, maxSeq) : [],
+          tally: rawReceipts.source === 'live' ? sanitizeTally(rawReceipts.tally) : [],
+        }
       : { ...UNAVAILABLE_RECEIPTS, latest: [], tally: [] }
   const candidateStats: Stats =
     statsResult.status === 'fulfilled' && statsResult.value && typeof statsResult.value === 'object'
