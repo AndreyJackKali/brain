@@ -13,9 +13,11 @@ the release's leak probe reads a loop as a key and refuses: asked to continue
 second wrote sixty-four zeros.
 
 It refuses a run without run.json (written only when train.py finishes),
-and clears the bundle's model files, loss files and samples first, so
-nothing from an older run is left beside the new weights. It prints the
-inputs the run used: your card and manifest must name exactly those.
+and one whose records can't be read. Only then does it clear the bundle's
+model files, loss files and samples, so nothing from an older run is left
+beside the new weights, and a damaged run never costs me the last good
+bundle. It prints the inputs the run used: your card and manifest must name
+exactly those.
 
 You still write two things by hand: README.md (the card) and
 data/MANIFEST.json, whose `files` are paths relative to work/
@@ -81,6 +83,9 @@ def png(series: dict[str, list[tuple[float, float]]], width: int = 720, height: 
     colours = [(37, 99, 235), (234, 88, 12), (22, 163, 74)]
     for k, s in enumerate(clean_series.values()):
         pts = [at(x, y) for x, y in s]
+        if len(pts) == 1:  # one point has no segment to draw: a short dash marks it
+            (x, y), = pts
+            line((x - 2, y), (x + 2, y), colours[k % len(colours)])
         for a, b in zip(pts, pts[1:]):
             line(a, b, colours[k % len(colours)])
     raw = b"".join(b"\x00" + bytes(c for px in row for c in px) for row in img)
@@ -207,6 +212,40 @@ def embed_template(release: str, bundle: str) -> None:
         json.dump(config, fh, indent=1)
 
 
+def samples_text(gen: Any, ev: Any) -> str:
+    """samples.txt: the held-out losses, then each prompt's answers from the embryo and the base."""
+    out = ["embryo vs base, unpicked (temperature 0.8, top_p 0.9, repetition_penalty 1.1, no_repeat_ngram_size 4).\n",
+           f"Held-out loss: books {ev['base_books']:.3f} -> {ev['final_books']:.3f}; "
+           f"my voice {ev['base_chat']['voice']:.3f} -> {ev['final_chat']['voice']:.3f}.\n\n"]
+    for prompt, d in gen.items():
+        clean_prompt = " ".join(str(prompt).replace("\r\n", "\n").replace("\r", "\n").split())
+        out.append(f"=== {clean_prompt}\n")
+        for who in ("embryo", "base"):
+            out.append(f"--- {who}\n")
+            for i, t in enumerate(d[who]):
+                parts = [seg.strip() for seg in str(t).replace("\r\n", "\n").replace("\r", "\n").split("\n") if seg.strip()]
+                one_line = " / ".join(parts)
+                out.append(f"{i + 1:2}. {one_line}\n")
+        out.append("\n")
+    return "".join(out)
+
+
+def read_records(run: str) -> tuple[list[dict[str, str]], str, Any]:
+    """RUN's loss rows, samples.txt and run.json, all read before the bundle is touched."""
+    def record(name: str) -> Any:
+        try:
+            with open(os.path.join(run, name), encoding="utf-8", newline="" if name.endswith(".csv") else None) as fh:
+                return list(csv.DictReader(fh)) if name.endswith(".csv") else json.load(fh)
+        except (OSError, ValueError, csv.Error) as exc:
+            sys.exit(f"{run} has a damaged {name} ({exc}); the bundle is as it was")
+
+    made, rows, gen, ev = (record(name) for name in ("run.json", "loss.csv", "gen.json", "evals.json"))
+    try:
+        return rows, samples_text(gen, ev), made
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        sys.exit(f"{run}'s gen.json or evals.json lacks what samples.txt needs ({exc!r}); the bundle is as it was")
+
+
 def main(run: str, bundle: str) -> None:
     if not isinstance(run, str) or not run.strip() or not isinstance(bundle, str) or not bundle.strip():
         sys.exit("usage: python3 -I make_release.py RUN_DIR BUNDLE_DIR")
@@ -229,6 +268,7 @@ def main(run: str, bundle: str) -> None:
         target = os.path.join(bundle, name)
         if os.path.isdir(target) and not os.path.islink(target):
             sys.exit(f"bundle {bundle} has a directory at {name}; expected a file")
+    rows, samples, made = read_records(run)
     os.makedirs(os.path.join(bundle, "data"), exist_ok=True)
     for name in managed:  # nothing from an older run survives
         target = os.path.join(bundle, name)
@@ -250,30 +290,10 @@ def main(run: str, bundle: str) -> None:
     with open(gpath, "w", encoding="utf-8") as fh:
         json.dump(config, fh, indent=2)
     shutil.copyfile(os.path.join(run, "loss.csv"), os.path.join(bundle, "loss.csv"))
-    with open(os.path.join(run, "loss.csv"), encoding="utf-8") as fh:
-        rows = list(csv.DictReader(fh))
     with open(os.path.join(bundle, "loss.png"), "wb") as fh:
         fh.write(png(held_out_series(rows)))
-    with open(os.path.join(run, "gen.json"), encoding="utf-8") as fh:
-        gen = json.load(fh)
-    with open(os.path.join(run, "evals.json"), encoding="utf-8") as fh:
-        ev = json.load(fh)
     with open(os.path.join(bundle, "samples.txt"), "w", encoding="utf-8") as fh:
-        fh.write("embryo vs base, unpicked (temperature 0.8, top_p 0.9, repetition_penalty 1.1, no_repeat_ngram_size 4).\n")
-        fh.write(f"Held-out loss: books {ev['base_books']:.3f} -> {ev['final_books']:.3f}; "
-                 f"my voice {ev['base_chat']['voice']:.3f} -> {ev['final_chat']['voice']:.3f}.\n\n")
-        for prompt, d in gen.items():
-            clean_prompt = " ".join(str(prompt).replace("\r\n", "\n").replace("\r", "\n").split())
-            fh.write(f"=== {clean_prompt}\n")
-            for who in ("embryo", "base"):
-                fh.write(f"--- {who}\n")
-                for i, t in enumerate(d[who]):
-                    parts = [seg.strip() for seg in str(t).replace("\r\n", "\n").replace("\r", "\n").split("\n") if seg.strip()]
-                    one_line = " / ".join(parts)
-                    fh.write(f"{i + 1:2}. {one_line}\n")
-            fh.write("\n")
-    with open(os.path.join(run, "run.json"), encoding="utf-8") as fh:
-        made = json.load(fh)
+        fh.write(samples)
     print(json.dumps({"bundle": bundle, "files": sorted(os.listdir(bundle)), "trained_on": made,
                       "check": "README.md and data/MANIFEST.json must describe trained_on; rewrite them if they're older",
                       "still_to_write": [f for f in ("README.md", "data/MANIFEST.json")
