@@ -101,7 +101,16 @@ def row_weight(row: dict) -> float:
     elif isinstance(spicy, (int, float)):
         is_spicy = math.isfinite(spicy) and spicy > 0
     elif isinstance(spicy, str):
-        is_spicy = spicy.strip().lower() not in _FALSEY_SPICY
+        cleaned = _INVISIBLE.sub("", spicy).strip().lower()
+        if cleaned in _FALSEY_SPICY or cleaned == "nan":
+            is_spicy = False
+        else:
+            try:
+                parsed_spicy = float(cleaned)
+            except (ValueError, OverflowError):
+                is_spicy = True
+            else:
+                is_spicy = math.isfinite(parsed_spicy) and parsed_spicy > 0
     else:
         is_spicy = bool(spicy)
     return math.sqrt(1 + likes) * (2.0 if is_spicy else 1.0)
@@ -243,11 +252,21 @@ def task_shares(tasks: list[str], mix: dict) -> list[float]:
 def answer_ids(ids: list[int], eos: int) -> list[int]:
     """An answer's training tokens: EOS follows its real end, never a cut.
     One cut at ANSWER_TOKENS stops mid-sentence, and an EOS there would teach me to."""
-    return ids + [eos] if len(ids) <= ANSWER_TOKENS else ids[:ANSWER_TOKENS]
+    if isinstance(eos, bool) or not isinstance(eos, int) or eos < 0:
+        raise ValueError(f"eos must be a non-negative integer, got {eos!r}")
+    if isinstance(ids, (str, bytes, bytearray)):
+        raise TypeError("ids must be a sequence of non-negative integers")
+    tokens = list(ids)
+    kept = tokens[:ANSWER_TOKENS]
+    if any(isinstance(tok_id, bool) or not isinstance(tok_id, int) or tok_id < 0 for tok_id in kept):
+        raise ValueError("answer token ids must be non-negative integers")
+    return tokens + [eos] if len(tokens) <= ANSWER_TOKENS else kept
 
 
 def book_window_max_start(length: int, seq: int) -> int:
     """Upper bound for book sampling windows; fails clearly on corpora too short for SEQ."""
+    if isinstance(length, bool) or not isinstance(length, int) or length < 0:
+        raise ValueError(f"book split length must be a non-negative integer, got {length!r}")
     if isinstance(seq, bool) or not isinstance(seq, int) or seq < 1:
         raise ValueError(f"SEQ must be >= 1, got {seq!r}")
     bound = length - seq - 1
