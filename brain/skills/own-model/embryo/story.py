@@ -28,16 +28,24 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 
 
 def _load_siblings():
+    had_here = _HERE in sys.path
+    had_clean = "clean" in sys.modules
+    prev_clean = sys.modules.get("clean")
+
     if __package__:
         from . import clean as clean_mod
 
-        had_here = _HERE in sys.path
+        sys.modules["clean"] = clean_mod
         try:
             from . import sample as sample_mod
         finally:
             if not had_here:
                 while _HERE in sys.path:
                     sys.path.remove(_HERE)
+            if had_clean:
+                sys.modules["clean"] = prev_clean  # type: ignore[assignment]
+            else:
+                sys.modules.pop("clean", None)
         return clean_mod, sample_mod
 
     def _load_one(name: str):
@@ -49,9 +57,6 @@ def _load_siblings():
         spec.loader.exec_module(module)
         return module
 
-    had_here = _HERE in sys.path
-    had_clean = "clean" in sys.modules
-    prev_clean = sys.modules.get("clean")
     clean_mod = _load_one("clean")
     sys.modules["clean"] = clean_mod
     try:
@@ -60,8 +65,8 @@ def _load_siblings():
         if not had_here:
             while _HERE in sys.path:
                 sys.path.remove(_HERE)
-        if had_clean and prev_clean is not None:
-            sys.modules["clean"] = prev_clean
+        if had_clean:
+            sys.modules["clean"] = prev_clean  # type: ignore[assignment]
         else:
             sys.modules.pop("clean", None)
     return clean_mod, sample_mod
@@ -207,7 +212,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     raw_text = fh.read(_MAX_BEATS_BYTES + 1)
                     if len(raw_text) > _MAX_BEATS_BYTES:
                         ap.error(f"cannot read --beats {args.beats_file!r}: file exceeds {_MAX_BEATS_BYTES} chars")
-                    beats += [cleaned for line in raw_text.splitlines() if (cleaned := _clean_beat(line))]
+                    beats += [cleaned for line in raw_text.split("\n") if (cleaned := _clean_beat(line))]
             except (OSError, UnicodeDecodeError, ValueError) as exc:
                 ap.error(f"cannot read --beats {args.beats_file!r}: {exc}")
         if not beats:
