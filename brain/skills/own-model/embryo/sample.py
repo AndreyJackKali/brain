@@ -33,14 +33,27 @@ ASKS = {
     "ask": "{}",
 }
 
+_INVISIBLE_EDGE = " \t\r\n\v\f\ufeff\u200b\u200c\u200d"
+
+
+def _positive_int(value: str) -> int:
+    if not isinstance(value, str) or not value or len(value) > 9 or not value.isascii() or not value.isdigit():
+        raise argparse.ArgumentTypeError("-n must be a positive ASCII integer")
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError("-n must be at least 1")
+    return number
+
 
 def ask(mode: str, text: str) -> str:
     template = ASKS.get(mode)
     if template is None:
         raise ValueError(f"unknown mode {mode!r}")
+    if not isinstance(text, str):
+        raise ValueError(f"{mode} text must be a string")
     if "{}" not in template:
         return template
-    cleaned = setup(text).lstrip()
+    cleaned = setup(text.strip(_INVISIBLE_EDGE)).strip(_INVISIBLE_EDGE)
     if not cleaned:
         raise ValueError(f"{mode} needs a text that is not blank")
     return template.format(cleaned)
@@ -59,19 +72,21 @@ def _model_device(model):
 
 def _pad_token_id(tok) -> int | None:
     pad = getattr(tok, "pad_token_id", None)
-    if isinstance(pad, int) and not isinstance(pad, bool):
+    if isinstance(pad, int) and not isinstance(pad, bool) and pad >= 0:
         return pad
     eos = getattr(tok, "eos_token_id", None)
-    if isinstance(eos, int) and not isinstance(eos, bool):
+    if isinstance(eos, int) and not isinstance(eos, bool) and eos >= 0:
         return eos
     if isinstance(eos, (list, tuple)):
         for item in eos:
-            if isinstance(item, int) and not isinstance(item, bool):
+            if isinstance(item, int) and not isinstance(item, bool) and item >= 0:
                 return item
     return None
 
 
 def candidates(model, tok, user: str, n: int, max_new_tokens: int = 90) -> list[str]:
+    if not isinstance(user, str) or not user.strip(_INVISIBLE_EDGE):
+        raise ValueError("user prompt must not be blank")
     if isinstance(n, bool) or not isinstance(n, int) or n < 1:
         raise ValueError(f"n must be a positive integer, got {n!r}")
     if isinstance(max_new_tokens, bool) or not isinstance(max_new_tokens, int) or max_new_tokens < 1:
@@ -87,9 +102,11 @@ def candidates(model, tok, user: str, n: int, max_new_tokens: int = 90) -> list[
     with torch.no_grad():
         out = model.generate(x, do_sample=True, temperature=0.8, top_p=0.9, repetition_penalty=1.1, no_repeat_ngram_size=4,
                              max_new_tokens=max_new_tokens, num_return_sequences=n, pad_token_id=pad_id)
+    shape = getattr(x, "shape", ())
+    prompt_len = shape[1] if len(shape) >= 2 else (shape[0] if len(shape) == 1 else len(x))
     results: list[str] = []
     for o in out:
-        decoded = tok.decode(o[x.shape[1]:], skip_special_tokens=True).replace("\r\n", "\n").replace("\r", "\n")
+        decoded = tok.decode(o[prompt_len:], skip_special_tokens=True).replace("\r\n", "\n").replace("\r", "\n")
         parts = [line.strip() for line in decoded.split("\n") if line.strip()]
         results.append(" / ".join(parts))
     return results
@@ -98,9 +115,12 @@ def candidates(model, tok, user: str, n: int, max_new_tokens: int = 90) -> list[
 def unique(lines: list[str]) -> list[str]:
     seen, out = set(), []
     for line in lines:
-        if line and line not in seen:
-            seen.add(line)
-            out.append(line)
+        if not isinstance(line, str):
+            continue
+        cleaned = line.strip(_INVISIBLE_EDGE)
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            out.append(cleaned)
     return out
 
 
@@ -126,16 +146,19 @@ def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("mode", choices=sorted(ASKS))
     ap.add_argument("text", nargs="*")
-    ap.add_argument("-n", type=int, default=8)
+    ap.add_argument("-n", type=_positive_int, default=8)
     args = ap.parse_args(argv)
-    if args.n < 1:
-        ap.error("-n must be at least 1")
     # Asked to rewrite nothing, the model still answers, with something it made up.
-    if "{}" in ASKS[args.mode] and not (args.text and all(text.strip() for text in args.text)):
+    if "{}" in ASKS[args.mode] and not args.text:
         ap.error(f"{args.mode} needs a text that is not blank")
-    model, tok = load()
+    prompts: list[str] = []
     for text in args.text or [""]:
-        user = ask(args.mode, text)
+        try:
+            prompts.append(ask(args.mode, text))
+        except ValueError as exc:
+            ap.error(str(exc))
+    model, tok = load()
+    for user in prompts:
         print(f"=== {user}")
         for line in unique(candidates(model, tok, user, args.n)):
             print(f"  - {line}")
