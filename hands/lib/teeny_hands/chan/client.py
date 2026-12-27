@@ -55,22 +55,36 @@ DEFAULT_BOARDS = ("x", "lit", "sci", "tv", "g", "diy")
 _BOARD = re.compile(r"\A[a-z0-9]{1,6}\Z")
 _ASCII_DIGITS = re.compile(r"\A[0-9]+\Z")
 _MAX_NO = 10**12
-_last_request = [0.0]
+_last_request: list[float | None] = [None]
+
+
+def _invalid_url_char(ch: str) -> bool:
+    code = ord(ch)
+    return (
+        ch.isspace()
+        or code < 32
+        or 0x7F <= code <= 0x9F
+        or 0xD800 <= code <= 0xDFFF
+        or ch in ("?", "#", ";", "\\")
+    )
 
 
 def _base() -> str:
     value = hand.setting("CHAN_API_BASE", API_BASE) or API_BASE
-    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in value) or "?" in value or "#" in value:
+    if not isinstance(value, str) or any(_invalid_url_char(ch) for ch in value):
         raise hand.HandError("CHAN_API_BASE must be https without query or fragment")
     try:
         parts = urllib.parse.urlsplit(value)
-        _ = parts.port
+        port = parts.port
     except ValueError as exc:
         raise hand.HandError(f"CHAN_API_BASE is not a valid URL: {exc}") from None
     scheme = parts.scheme.lower()
     host = (parts.hostname or "").lower()
     if parts.username is not None or parts.password is not None:
         raise hand.HandError("CHAN_API_BASE must be https without credentials")
+    hostport = parts.netloc.rsplit("@", 1)[-1]
+    if hostport.endswith(":") or port == 0 or any(seg in (".", "..") for seg in parts.path.split("/")):
+        raise hand.HandError("CHAN_API_BASE is not a valid URL")
     if not ((scheme == "https" and host) or (scheme == "http" and host in _LOCAL)) or parts.query or parts.fragment:
         raise hand.HandError("CHAN_API_BASE must be https without query or fragment")
     return value
@@ -84,17 +98,24 @@ def pace() -> None:
     """Waits until CHAN_MIN_INTERVAL_MS (1100 ms) have passed since this
     process's last request to 4chan."""
     gap = float(hand.number("CHAN_MIN_INTERVAL_MS", 1100, 0, 10_000)) / 1000
-    wait = _last_request[0] + gap - time.monotonic()
-    if wait > 0:
-        time.sleep(wait)
+    now = time.monotonic()
+    last = _last_request[0]
+    if last is not None and now >= last:
+        wait = last + gap - now
+        if wait > 0:
+            time.sleep(wait)
     _last_request[0] = time.monotonic()
+
+
+def _trim_board_slashes(raw: str) -> str:
+    return raw.strip().removeprefix("/").removesuffix("/").lower()
 
 
 def board(value: object, what: str = "BOARD") -> str:
     """A board Teeny may read, without slashes: "/x/" is "x"."""
     if not isinstance(value, str):
         raise hand.HandError(f'"{what}" must be a 4chan board, like x or lit')
-    name = value.strip().strip("/").lower()
+    name = _trim_board_slashes(value)
     if not _BOARD.fullmatch(name):
         raise hand.HandError(f'"{what}" must be a 4chan board, like x or lit')
     if name not in SAFE_BOARDS:
@@ -106,14 +127,16 @@ def boards(value: str | None = None) -> list[str]:
     """The boards to read: VALUE (comma-separated), else CHAN_BOARDS, else
     DEFAULT_BOARDS. A board outside SAFE_BOARDS in CHAN_BOARDS is skipped;
     one named in VALUE is an error."""
-    if value:
+    if value is not None:
+        if not isinstance(value, str):
+            raise hand.HandError('"BOARDS" must name a board Teeny reads, like x or lit')
         names = list(dict.fromkeys(board(v) for v in value.split(",") if v.strip()))
         if not names:
             raise hand.HandError('"BOARDS" must name a board Teeny reads, like x or lit')
         return names
     configured = hand.setting("CHAN_BOARDS")
     if configured:
-        names = [n.strip().strip("/").lower() for n in configured.split(",")]
+        names = [_trim_board_slashes(n) for n in configured.split(",")]
         kept = [n for n in dict.fromkeys(names) if n in SAFE_BOARDS]
         if kept:
             return kept
