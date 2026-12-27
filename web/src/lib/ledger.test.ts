@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { compactTokens, countingSince, lastCall, loadLedger, loadTotals, zeroTokens, type Totals } from "./ledger"
+import { compactTokens, countingSince, isValidTotals, lastCall, loadLedger, loadTotals, zeroTokens, type Lane, type Totals } from "./ledger"
 import { loadMind } from "./mind"
 
 const saved = { api: process.env.MIND_API_URL, feed: process.env.MIND_FEED_URL }
@@ -15,6 +15,16 @@ afterEach(() => {
 function unset() {
   delete process.env.MIND_API_URL
   delete process.env.MIND_FEED_URL
+}
+
+const VALID_TOTALS: Totals = {
+  lanes: {
+    mascot: { calls: 2, tokens: { input: 10, output: 5, reasoning: 1, cached: 2, total: 15 } },
+    brain: { calls: 1, tokens: zeroTokens() },
+  },
+  sources: {
+    reply: { calls: 2, tokens: { input: 10, output: 5, reasoning: 1, cached: 2, total: 15 } },
+  },
 }
 
 describe("token totals when the ledger API is unreachable", () => {
@@ -48,7 +58,7 @@ describe("token totals when the ledger API is unreachable", () => {
   })
 })
 
-describe("ledger formatting, timestamps, and totals validation", () => {
+describe("ledger formatting, timestamps, and totals/entries validation", () => {
   it("orders countingSince and lastCall chronologically across timezone offsets and ignores invalid dates", () => {
     const totals: Totals = {
       lanes: {
@@ -82,10 +92,73 @@ describe("ledger formatting, timestamps, and totals validation", () => {
     expect(compactTokens(Number.POSITIVE_INFINITY)).toBe("—")
   })
 
-  it("rejects malformed totals payloads in loadTotals and loadLedger instead of accepting empty objects", async () => {
+  it("rejects negative or fractional counts and invalid sources maps in isValidTotals", () => {
+    expect(isValidTotals(VALID_TOTALS)).toBe(true)
+    expect(
+      isValidTotals({
+        ...VALID_TOTALS,
+        lanes: { ...VALID_TOTALS.lanes, mascot: { calls: -1, tokens: zeroTokens() } },
+      }),
+    ).toBe(false)
+    expect(
+      isValidTotals({
+        ...VALID_TOTALS,
+        lanes: { ...VALID_TOTALS.lanes, mascot: { calls: 1.5, tokens: zeroTokens() } },
+      }),
+    ).toBe(false)
+    expect(
+      isValidTotals({
+        ...VALID_TOTALS,
+        lanes: {
+          ...VALID_TOTALS.lanes,
+          mascot: { calls: 1, tokens: { input: -5, output: 0, reasoning: 0, cached: 0, total: 0 } },
+        },
+      }),
+    ).toBe(false)
+    expect(isValidTotals({ lanes: VALID_TOTALS.lanes, sources: null })).toBe(false)
+    expect(isValidTotals({ lanes: VALID_TOTALS.lanes, sources: { reply: { calls: -2, tokens: zeroTokens() } } })).toBe(false)
+  })
+
+  it("sanitizes loadLedger query bounds and rejects invalid generatedAt or corrupt inference entries", async () => {
     process.env.MIND_API_URL = "https://bot.example.com"
-    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ generatedAt: "2026-12-01T00:00:00Z", totals: {}, entries: [] })))
-    expect((await loadTotals()).source).toBe("unavailable")
-    expect((await loadLedger()).source).toBe("unavailable")
+    const spy = vi.fn<(url: string) => Promise<Response>>(async () =>
+      Response.json({
+        generatedAt: "2026-12-01T00:00:00Z",
+        totals: VALID_TOTALS,
+        entries: [
+          {
+            id: "inf-1",
+            at: "2026-12-01T00:00:00Z",
+            lane: "mascot",
+            source: "reply",
+            model: "smollm2",
+            tokens: zeroTokens(),
+          },
+        ],
+      }),
+    )
+    vi.stubGlobal("fetch", spy)
+    const live = await loadLedger({ limit: Number.NaN, lane: "bogus" as Lane })
+    expect(live.source).toBe("live")
+    expect(spy.mock.calls[0][0]).toBe("https://bot.example.com/ledger?limit=60")
+
+    for (const badPayload of [
+      { generatedAt: "2026-12-01T00:00:00Z", totals: {}, entries: [] },
+      { generatedAt: "not-a-date", totals: VALID_TOTALS, entries: [] },
+      { generatedAt: "2026-12-01T00:00:00Z", totals: VALID_TOTALS, entries: [null] },
+      {
+        generatedAt: "2026-12-01T00:00:00Z",
+        totals: VALID_TOTALS,
+        entries: [{ id: "1", at: "bad", lane: "mascot", source: "reply", model: "m", tokens: zeroTokens() }],
+      },
+      {
+        generatedAt: "2026-12-01T00:00:00Z",
+        totals: VALID_TOTALS,
+        entries: [{ id: "1", at: "2026-12-01T00:00:00Z", lane: "evil", source: "reply", model: "m", tokens: zeroTokens() }],
+      },
+    ]) {
+      vi.stubGlobal("fetch", vi.fn(async () => Response.json(badPayload)))
+      expect((await loadLedger()).source).toBe("unavailable")
+    }
   })
 })

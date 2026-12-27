@@ -82,6 +82,7 @@ export const LANE_META: Record<Lane, { name: string; blurb: string }> = {
 }
 
 export const LANES: Lane[] = ['mascot', 'brain']
+const ROLES = new Set<LedgerMessage['role']>(['user', 'assistant', 'tool'])
 
 export function zeroTokens(): Tokens {
   return { input: 0, output: 0, reasoning: 0, cached: 0, total: 0 }
@@ -106,32 +107,71 @@ export function grandTotal(totals: Totals): { calls: number; tokens: Tokens } {
   return { calls, tokens }
 }
 
-function isFiniteNumber(v: unknown): v is number {
-  return typeof v === 'number' && Number.isFinite(v)
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v)
 }
 
-function isValidLaneTotals(v: unknown): v is LaneTotals {
-  if (!v || typeof v !== 'object' || Array.isArray(v)) return false
-  const lane = v as Record<string, unknown>
-  if (!isFiniteNumber(lane.calls)) return false
-  const t = lane.tokens
-  if (!t || typeof t !== 'object' || Array.isArray(t)) return false
-  const tok = t as Record<string, unknown>
+function isWholeCount(v: unknown): v is number {
+  return typeof v === 'number' && Number.isSafeInteger(v) && v >= 0
+}
+
+function isValidTokens(v: unknown): v is Tokens {
+  if (!isPlainObject(v)) return false
   return (
-    isFiniteNumber(tok.input)
-    && isFiniteNumber(tok.output)
-    && isFiniteNumber(tok.reasoning)
-    && isFiniteNumber(tok.cached)
-    && isFiniteNumber(tok.total)
+    isWholeCount(v.input)
+    && isWholeCount(v.output)
+    && isWholeCount(v.reasoning)
+    && isWholeCount(v.cached)
+    && isWholeCount(v.total)
   )
 }
 
+function isValidLaneTotals(v: unknown): v is LaneTotals {
+  if (!isPlainObject(v)) return false
+  if (!isWholeCount(v.calls) || !isValidTokens(v.tokens)) return false
+  if (v.first !== undefined && typeof v.first !== 'string') return false
+  if (v.last !== undefined && typeof v.last !== 'string') return false
+  return true
+}
+
 export function isValidTotals(v: unknown): v is Totals {
-  if (!v || typeof v !== 'object' || Array.isArray(v)) return false
-  const rec = v as Record<string, unknown>
-  if (!rec.lanes || typeof rec.lanes !== 'object' || Array.isArray(rec.lanes)) return false
-  const lanes = rec.lanes as Record<string, unknown>
-  return LANES.every((lane) => Object.hasOwn(lanes, lane) && isValidLaneTotals(lanes[lane]))
+  if (!isPlainObject(v) || !isPlainObject(v.lanes) || !isPlainObject(v.sources)) return false
+  const lanes = v.lanes
+  if (!LANES.every((lane) => Object.hasOwn(lanes, lane) && isValidLaneTotals(lanes[lane]))) return false
+  for (const key of Object.keys(v.sources)) {
+    if (!isValidLaneTotals(v.sources[key])) return false
+  }
+  return true
+}
+
+function isValidLedgerMessage(v: unknown): v is LedgerMessage {
+  if (!isPlainObject(v)) return false
+  if (!ROLES.has(v.role as LedgerMessage['role']) || typeof v.text !== 'string') return false
+  if (v.tool !== undefined && typeof v.tool !== 'string') return false
+  return true
+}
+
+function isValidInference(v: unknown): v is Inference {
+  if (!isPlainObject(v)) return false
+  if (typeof v.id !== 'string' || !v.id) return false
+  if (typeof v.at !== 'string' || Number.isNaN(Date.parse(v.at))) return false
+  if (v.lane !== 'mascot' && v.lane !== 'brain') return false
+  if (typeof v.source !== 'string' || !v.source) return false
+  if (typeof v.model !== 'string' || !v.model) return false
+  if (!isValidTokens(v.tokens)) return false
+  if (v.input !== undefined && (!Array.isArray(v.input) || !v.input.every(isValidLedgerMessage))) return false
+  if (v.durationMs !== undefined && (typeof v.durationMs !== 'number' || !Number.isFinite(v.durationMs) || v.durationMs < 0)) {
+    return false
+  }
+  return true
+}
+
+function isValidLedgerPayload(body: unknown): body is LedgerFeed {
+  if (!isPlainObject(body)) return false
+  if (typeof body.generatedAt !== 'string' || Number.isNaN(Date.parse(body.generatedAt))) return false
+  if (!isValidTotals(body.totals)) return false
+  if (!Array.isArray(body.entries) || !body.entries.every(isValidInference)) return false
+  return true
 }
 
 function sortedLaneTimes(totals: Totals, field: 'first' | 'last'): string[] {
@@ -156,10 +196,14 @@ export function lastCall(totals: Totals): string | undefined {
 
 /** The live ledger is GET /ledger on the bot. Unreachable, it is empty and says so. */
 export async function loadLedger(options: { limit?: number; lane?: Lane } = {}): Promise<LedgerFeed> {
-  const query = new URLSearchParams({ limit: String(options.limit ?? 60) })
-  if (options.lane) query.set('lane', options.lane)
+  const safeLimit =
+    typeof options.limit === 'number' && Number.isSafeInteger(options.limit) && options.limit > 0
+      ? Math.min(options.limit, 500)
+      : 60
+  const query = new URLSearchParams({ limit: String(safeLimit) })
+  if (options.lane && LANES.includes(options.lane)) query.set('lane', options.lane)
   const feed = await readApi<LedgerFeed>(`/ledger?${query}`, {
-    check: (body) => Boolean(body && typeof body === 'object' && Array.isArray((body as LedgerFeed).entries) && isValidTotals((body as LedgerFeed).totals)),
+    check: isValidLedgerPayload,
   })
   if (!feed) return { source: 'unavailable', generatedAt: new Date().toISOString(), entries: [] }
   return { ...feed, source: 'live' }
