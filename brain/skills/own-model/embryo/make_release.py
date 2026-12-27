@@ -82,12 +82,20 @@ def png(series: dict[str, list[tuple[float, float]]], width: int = 720, height: 
 
 
 def held_out_series(rows: list[dict[str, str]]) -> dict[str, list[tuple[float, float]]]:
-    """Held-out loss by step: the reading stage, then the voice stage after it."""
-    books = [(float(r["step"]), float(r["eval_loss"])) for r in rows
-             if r["stage"] in ("base", "books", "humor") and r["eval_loss"]]
+    """Held-out loss by step: the reading stage, then the voice stage after it.
+
+    train.py saves its state only when it pauses or ends a stage, so a run
+    killed in between does those steps again and appends them again: when a
+    stage's step goes back, the rows it replaces are of weights that were lost."""
+    kept: list[dict[str, str]] = []
+    for r in rows:
+        if r["eval_loss"]:
+            while kept and kept[-1]["stage"] == r["stage"] and float(kept[-1]["step"]) >= float(r["step"]):
+                kept.pop()
+            kept.append(r)
+    books = [(float(r["step"]), float(r["eval_loss"])) for r in kept if r["stage"] in ("base", "books", "humor")]
     last = max((x for x, _ in books), default=0.0)
-    voice = [(last + float(r["step"]), float(r["eval_loss"])) for r in rows
-             if r["stage"] in ("chat", "lore") and r["eval_loss"]]
+    voice = [(last + float(r["step"]), float(r["eval_loss"])) for r in kept if r["stage"] in ("chat", "lore")]
     return {"books": books, "voice": voice}
 
 
