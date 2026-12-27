@@ -76,14 +76,16 @@ export interface LedgerFeed {
  * brain's own agents and scheduled playbooks. The
  * counter shows them as one figure; the ledger tells them apart by source.
  */
-export const LANE_META: Record<Lane, { name: string; blurb: string }> = {
-  mascot: { name: 'the account', blurb: 'replies, charts, the morning post, the judge and the critic' },
-  brain: { name: 'the brain', blurb: 'the agents behind the playbooks and the scheduled jobs' },
-}
+export const LANE_META: Readonly<Record<Lane, Readonly<{ name: string; blurb: string }>>> = Object.freeze({
+  mascot: Object.freeze({ name: 'the account', blurb: 'replies, charts, the morning post, the judge and the critic' }),
+  brain: Object.freeze({ name: 'the brain', blurb: 'the agents behind the playbooks and the scheduled jobs' }),
+})
 
-export const LANES: Lane[] = ['mascot', 'brain']
+export const LANES: readonly Lane[] = Object.freeze(['mascot', 'brain'])
 const ROLES = new Set<LedgerMessage['role']>(['user', 'assistant', 'tool'])
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+const CONTROL_OR_INVISIBLE_ONLY = /^[\s\u00ad\u115f\u1160\u17b4\u17b5\u180e\u200b-\u200f\u2028\u2029\u2060-\u2069\u2800\u3164\ufe00-\ufe0f\ufeff\uffa0]*$/
+const ASCII_CONTROL = /[\u0000-\u001f\u007f-\u009f]/
 const ISO_TIMESTAMP = /^(\d{4}-\d{2}-\d{2})T([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d)(?:\.\d{1,9})?)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/
 
 function isRealCalendarDate(isoDate: string): boolean {
@@ -122,7 +124,17 @@ export function grandTotal(totals: Totals): { calls: number; tokens: Tokens } {
 }
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
-  return typeof v === 'object' && v !== null && !Array.isArray(v)
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) return false
+  const proto = Object.getPrototypeOf(v)
+  return proto === null || proto === Object.prototype
+}
+
+function isCleanIdentifier(v: unknown): v is string {
+  return (
+    typeof v === 'string'
+    && !ASCII_CONTROL.test(v)
+    && !CONTROL_OR_INVISIBLE_ONLY.test(v)
+  )
 }
 
 function isWholeCount(v: unknown): v is number {
@@ -143,6 +155,8 @@ function isValidTokens(v: unknown): v is Tokens {
     && isWholeCount(v.total)
     && v.cached <= v.input
     && v.reasoning <= v.output
+    && Number.isSafeInteger(v.input + v.output)
+    && v.total === v.input + v.output
   )
 }
 
@@ -151,6 +165,8 @@ function isValidLaneTotals(v: unknown): v is LaneTotals {
   if (!isWholeCount(v.calls) || !isValidTokens(v.tokens)) return false
   if (v.first !== undefined && !isValidIsoTimestamp(v.first)) return false
   if (v.last !== undefined && !isValidIsoTimestamp(v.last)) return false
+  if (v.first !== undefined && v.last !== undefined && Date.parse(v.first) > Date.parse(v.last)) return false
+  if (v.calls === 0 && (v.tokens.total > 0 || v.first !== undefined || v.last !== undefined)) return false
   return true
 }
 
@@ -159,7 +175,7 @@ export function isValidTotals(v: unknown): v is Totals {
   const lanes = v.lanes
   if (!LANES.every((lane) => Object.hasOwn(lanes, lane) && isValidLaneTotals(lanes[lane]))) return false
   for (const key of Object.keys(v.sources)) {
-    if (!key.trim() || FORBIDDEN_KEYS.has(key) || !isValidLaneTotals(v.sources[key])) return false
+    if (!isCleanIdentifier(key) || FORBIDDEN_KEYS.has(key) || !isValidLaneTotals(v.sources[key])) return false
   }
   return true
 }
@@ -167,17 +183,17 @@ export function isValidTotals(v: unknown): v is Totals {
 function isValidLedgerMessage(v: unknown): v is LedgerMessage {
   if (!isPlainObject(v)) return false
   if (!ROLES.has(v.role as LedgerMessage['role']) || typeof v.text !== 'string') return false
-  if (v.tool !== undefined && typeof v.tool !== 'string') return false
+  if (v.tool !== undefined && !isCleanIdentifier(v.tool)) return false
   return true
 }
 
 function isValidInference(v: unknown): v is Inference {
   if (!isPlainObject(v)) return false
-  if (typeof v.id !== 'string' || !v.id.trim()) return false
+  if (!isCleanIdentifier(v.id)) return false
   if (!isValidIsoTimestamp(v.at)) return false
   if (v.lane !== 'mascot' && v.lane !== 'brain') return false
-  if (typeof v.source !== 'string' || !v.source.trim()) return false
-  if (typeof v.model !== 'string' || !v.model.trim()) return false
+  if (!isCleanIdentifier(v.source)) return false
+  if (!isCleanIdentifier(v.model)) return false
   if (
     !isOptionalString(v.kind)
     || !isOptionalString(v.reasoning)
@@ -198,6 +214,7 @@ function isValidInference(v: unknown): v is Inference {
 
 function isValidLedgerPayload(body: unknown): body is LedgerFeed {
   if (!isPlainObject(body)) return false
+  if (body.source !== undefined && body.source !== 'live') return false
   if (!isValidIsoTimestamp(body.generatedAt)) return false
   if (!isValidTotals(body.totals)) return false
   if (!Array.isArray(body.entries) || !body.entries.every(isValidInference)) return false
@@ -245,7 +262,10 @@ export type TotalsReading = { source: 'live'; totals: Totals } | { source: 'unav
 export async function loadTotals(): Promise<TotalsReading> {
   const feed = await readApi<LedgerFeed>('/ledger?limit=1', {
     revalidate: 0,
-    check: (body) => Boolean(body && typeof body === 'object' && isValidTotals((body as LedgerFeed).totals)),
+    check: (body): body is LedgerFeed =>
+      isPlainObject(body)
+      && (body.source === undefined || body.source === 'live')
+      && isValidTotals(body.totals),
   })
   return feed?.totals ? { source: 'live', totals: feed.totals } : { source: 'unavailable' }
 }
