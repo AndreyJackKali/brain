@@ -108,22 +108,55 @@ const FRAGMENT_TAIL = /* glsl */ `
 #include <opaque_fragment>
 `
 
+interface AwakenState {
+  shared: Shared
+  scatter: boolean
+  glowing: boolean
+  prevCompile: THREE.MeshStandardMaterial['onBeforeCompile']
+  prevKey: THREE.MeshStandardMaterial['customProgramCacheKey']
+}
+
+const AWAKENED = new WeakMap<THREE.MeshStandardMaterial, AwakenState>()
+
 /** Teaches a standard material to turn into code. */
 export function awaken<M extends THREE.MeshStandardMaterial>(material: M, shared: Shared, scatter = false, glowing = false): M {
-  if (scatter) material.defines = { ...material.defines, SCATTER: '' }
-  const prevCompile = material.onBeforeCompile
-  const prevKey = material.customProgramCacheKey
+  if (scatter) {
+    material.defines = { ...material.defines, SCATTER: '' }
+  } else if (material.defines && 'SCATTER' in material.defines) {
+    const nextDefines = { ...material.defines }
+    delete nextDefines.SCATTER
+    material.defines = nextDefines
+  }
+  const existing = AWAKENED.get(material)
+  if (existing) {
+    existing.shared = shared
+    existing.scatter = scatter
+    existing.glowing = glowing
+    return material
+  }
+  const state: AwakenState = {
+    shared,
+    scatter,
+    glowing,
+    prevCompile: material.onBeforeCompile,
+    prevKey: material.customProgramCacheKey,
+  }
+  AWAKENED.set(material, state)
   material.onBeforeCompile = (shader, renderer) => {
-    prevCompile.call(material, shader, renderer)
-    Object.assign(shader.uniforms, shared)
-    shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', VERTEX_HEAD)
-      .replace('#include <uv_vertex>', VERTEX_UV)
-      .replace('#include <project_vertex>', VERTEX_TAIL)
-    shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', FRAGMENT_HEAD)
-      .replace('#include <opaque_fragment>', FRAGMENT_TAIL)
-    if (glowing) {
+    state.prevCompile.call(material, shader, renderer)
+    Object.assign(shader.uniforms, state.shared)
+    if (!shader.vertexShader.includes('varying vec3 vWorldAt;')) {
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', VERTEX_HEAD)
+        .replace('#include <uv_vertex>', VERTEX_UV)
+        .replace('#include <project_vertex>', VERTEX_TAIL)
+    }
+    if (!shader.fragmentShader.includes('float codeInk(vec2 uv, float time)')) {
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', FRAGMENT_HEAD)
+        .replace('#include <opaque_fragment>', FRAGMENT_TAIL)
+    }
+    if (state.glowing && !shader.fragmentShader.includes('totalEmissiveRadiance*=vColor.rgb;')) {
       shader.fragmentShader = shader.fragmentShader.replace(
         '#include <emissivemap_fragment>',
         '#include <emissivemap_fragment>\n#ifdef USE_COLOR\n  totalEmissiveRadiance*=vColor.rgb;\n#endif',
@@ -132,9 +165,9 @@ export function awaken<M extends THREE.MeshStandardMaterial>(material: M, shared
   }
   material.customProgramCacheKey = () => {
     const current = material.onBeforeCompile
-    material.onBeforeCompile = prevCompile
+    material.onBeforeCompile = state.prevCompile
     try {
-      return `${prevKey.call(material)}:awaken-${scatter}-${glowing}`
+      return `${state.prevKey.call(material)}:awaken-${state.scatter}-${state.glowing}`
     } finally {
       material.onBeforeCompile = current
     }
