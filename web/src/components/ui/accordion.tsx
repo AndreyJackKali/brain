@@ -16,17 +16,39 @@ function mergeClassName<S>(
 function resolveOrientation(
   orientation: AccordionPrimitive.Root.Props["orientation"]
 ): "horizontal" | "vertical" {
-  return orientation === "horizontal" ? "horizontal" : "vertical"
+  return typeof orientation === "string" && orientation.trim().toLowerCase() === "horizontal"
+    ? "horizontal"
+    : "vertical"
+}
+
+function sanitizeValueList<T>(raw: readonly T[] | undefined): T[] | undefined {
+  if (raw === undefined) return undefined
+  if (!Array.isArray(raw)) return []
+  const out: T[] = []
+  const seen = new Set<unknown>()
+  for (const entry of raw) {
+    if (entry === null || entry === undefined || Number.isNaN(entry)) continue
+    if (seen.has(entry)) continue
+    seen.add(entry)
+    out.push(entry)
+  }
+  return out
 }
 
 function Accordion({
   className,
   orientation = "vertical",
+  defaultValue,
+  value,
   ...props
 }: AccordionPrimitive.Root.Props) {
+  const sanitizedDefault = sanitizeValueList(defaultValue)
+  const sanitizedValue = sanitizeValueList(value)
   return (
     <AccordionPrimitive.Root
       {...props}
+      {...(sanitizedDefault !== undefined ? { defaultValue: sanitizedDefault } : {})}
+      {...(sanitizedValue !== undefined ? { value: sanitizedValue } : {})}
       data-slot="accordion"
       orientation={resolveOrientation(orientation)}
       className={mergeClassName("flex w-full flex-col", className)}
@@ -49,13 +71,20 @@ function AccordionTrigger({
   children,
   ...props
 }: AccordionPrimitive.Trigger.Props) {
+  const safeTriggerProps = { ...(props as Record<string, unknown>) }
+  if ("type" in safeTriggerProps) {
+    const rawType = typeof safeTriggerProps.type === "string" ? safeTriggerProps.type.trim().toLowerCase() : ""
+    safeTriggerProps.type =
+      rawType === "button" || rawType === "submit" || rawType === "reset" ? rawType : "button"
+  }
+
   return (
     <AccordionPrimitive.Header data-slot="accordion-header" className="flex">
       <AccordionPrimitive.Trigger
-        {...props}
+        {...(safeTriggerProps as AccordionPrimitive.Trigger.Props)}
         data-slot="accordion-trigger"
         className={mergeClassName(
-          "group/accordion-trigger relative flex flex-1 items-start justify-between rounded-lg border border-transparent py-2.5 text-left text-sm font-medium transition-all outline-none hover:underline focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:after:border-ring aria-disabled:pointer-events-none aria-disabled:opacity-50 **:data-[slot=accordion-trigger-icon]:ml-auto **:data-[slot=accordion-trigger-icon]:size-4 **:data-[slot=accordion-trigger-icon]:text-muted-foreground",
+          "group/accordion-trigger relative flex flex-1 items-start justify-between rounded-lg border border-transparent py-2.5 text-left text-sm font-medium transition-all outline-none hover:underline focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:after:border-ring disabled:pointer-events-none disabled:opacity-50 data-disabled:pointer-events-none data-disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 **:data-[slot=accordion-trigger-icon]:ml-auto **:data-[slot=accordion-trigger-icon]:size-4 **:data-[slot=accordion-trigger-icon]:text-muted-foreground",
           className
         )}
       >
