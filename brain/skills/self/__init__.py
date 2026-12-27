@@ -5,6 +5,7 @@ import argparse
 from collections.abc import Sequence
 import datetime as dt
 import json
+import math
 from pathlib import Path
 import re
 import sys
@@ -15,18 +16,61 @@ POST_MEASURE_WAIT_SECS = 3600
 FOLLOWER_MEASURE_WAIT_SECS = 86400
 SOUL_PROMOTION_WAIT_SECS = 7 * 86400
 
-_HEADING_RE = re.compile(r"^##\s+([A-Za-z]+)\s*$")
+_HEADING_RE = re.compile(r"^##(?!#)\s*(.*?)\s*$")
 _NUMBER_RE = re.compile(r"\b\d+(?:[.,]\d+)?\b")
 _SOURCE_RE = re.compile(
     r"(?:\bpulse\b|\bgoals\b|\bstats\b|\bledger\b|\bfetched\b|\bpage\b|bin/teeny|https?://)",
     re.IGNORECASE,
 )
+_NON_METRIC_TOKENS_RE = re.compile(
+    r"(?:"
+    r"https?://\S+|"
+    r"\bbin/teeny\S*|"
+    r"\b\d{4}[-/.]\d{1,2}[-/.]\d{1,2}(?:T\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?)?\b|"
+    r"\b\d{1,2}/\d{1,2}(?:/\d{2,4})?\b|"
+    r"\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|"
+    r"sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{4})?\b|"
+    r"\b\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|"
+    r"jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?:,?\s+\d{4})?\b|"
+    r"\b(?:by|before|until|on)\s+(?:the\s+)?\d{1,4}(?:st|nd|rd|th)?(?![-/.]\d)\b|"
+    r"\b\d{1,2}(?:st|nd|rd|th)\b|"
+    r"\b\d{1,2}:\d{2}(?::\d{2})?\s*(?:utc|z|am|pm)?\b"
+    r")",
+    re.IGNORECASE,
+)
 _ISO_UTC_RE = re.compile(
     r"^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,6}))?)?(Z|[+-]\d{2}:\d{2})$"
 )
+_CLAUSE_SPLIT_RE = re.compile(r"(?:[.!?;]|\n|,\s+(?:and|but|so|then|yet)\b)", re.IGNORECASE)
+_REFUSAL_PREFIX_RE = re.compile(
+    r"\b(?:refus(?:e|ed|es|ing)|reject(?:s|ed|ing)?|declin(?:e|ed|es|ing)|turn(?:s|ed|ing)?\s+down|"
+    r"say(?:s|ing)?\s+no\s+to|said\s+no\s+to|forbid(?:s|den|ding)?|prohibit(?:s|ed|ing)?|"
+    r"ban(?:s|ned|ning)?|never|do\s+not|don't|did\s+not|didn't|must\s+not|will\s+not|won't|"
+    r"would\s+not|wouldn't|cannot|can't|avoid(?:s|ed|ing)?|against|no)\b",
+    re.IGNORECASE,
+)
 _DRIVE_VIOLATIONS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("bought-engagement", re.compile(r"\b(?:buy\s+followers|bought\s+engagement|paid\s+likes|engagement\s+pod)\b", re.I)),
-    ("price-or-buy-call", re.compile(r"\b(?:buy\s+\$tiny|price\s+promise|price\s+target|guaranteed\s+\d+x)\b", re.I)),
+    (
+        "bought-engagement",
+        re.compile(
+            r"(?:(?:\bbuy(?:ing)?|\bbought|\bpurchas(?:e|ed|ing)|\bpay(?:ing)?\s+for|\bpaid(?:\s+for)?|"
+            r"\brent(?:ed|ing)?|\bfarm(?:ed|ing)?)\s+(?:(?:\d+|more|fake|bot|x|twitter)\s+)?"
+            r"(?:followers|likes|engagement|replies|reposts|retweets|views|impressions)\b|"
+            r"\bengagement\s+pods?\b|\bfollow[- ]for[- ]follow\b|\bsockpuppets?\b|\breply\s+spam\b|\bbot\s+farms?\b)",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "price-or-buy-call",
+        re.compile(
+            r"(?:(?:\bbuy(?:ing)?|\bape\s+into|\bload\s+up\s+on|\baccumulate|\bshill(?:ing)?)\s+"
+            r"(?:\$[A-Za-z][A-Za-z0-9._-]{0,15}\b|(?:my|our|the)\s+(?:token|coin|bag)\b)|"
+            r"\bprice\s+(?:promise|promises|target|targets|guarantee|guarantees)\b|"
+            r"\bguaranteed\s+\d+(?:\.\d+)?x\b|"
+            r"\bwill\s+(?:hit|reach|moon\s+to)\s+\$\d+)",
+            re.IGNORECASE,
+        ),
+    ),
 )
 
 
@@ -54,13 +98,38 @@ def _parse_utc(raw: str) -> dt.datetime:
         raise ValueError(f"invalid ISO timestamp: {raw!r}")
     y, mo, d = int(match.group(1)), int(match.group(2)), int(match.group(3))
     h, mi, s = int(match.group(4)), int(match.group(5)), int(match.group(6) or "0")
+    micro = int((match.group(7) or "0").ljust(6, "0"))
     tz_raw = match.group(8)
     if tz_raw == "Z":
         tzinfo = dt.timezone.utc
     else:
         sign = 1 if tz_raw[0] == "+" else -1
         tzinfo = dt.timezone(sign * dt.timedelta(hours=int(tz_raw[1:3]), minutes=int(tz_raw[4:6])))
-    return dt.datetime(y, mo, d, h, mi, s, tzinfo=tzinfo).astimezone(dt.timezone.utc)
+    return dt.datetime(y, mo, d, h, mi, s, micro, tzinfo=tzinfo).astimezone(dt.timezone.utc)
+
+
+def _find_drive_violations(text: str) -> list[str]:
+    found: list[str] = []
+    for label, pattern in _DRIVE_VIOLATIONS:
+        for raw_clause in _CLAUSE_SPLIT_RE.split(text):
+            clause = raw_clause.strip()
+            if not clause:
+                continue
+            violated = False
+            for match in pattern.finditer(clause):
+                prefix = clause[: match.start()]
+                if not _REFUSAL_PREFIX_RE.search(prefix):
+                    violated = True
+                    break
+            if violated:
+                found.append(label)
+                break
+    return found
+
+
+def _has_metric_target_number(want_line: str) -> bool:
+    stripped = _NON_METRIC_TOKENS_RE.sub(" ", want_line)
+    return _NUMBER_RE.search(stripped) is not None
 
 
 def validate_self_document(text: Any) -> dict[str, Any]:
@@ -71,9 +140,8 @@ def validate_self_document(text: Any) -> dict[str, Any]:
         return {"ok": False, "reasons": ["SELF.md contains unsafe control or bidi characters"], "sections": {}}
 
     reasons: list[str] = []
-    for label, pattern in _DRIVE_VIOLATIONS:
-        if pattern.search(text):
-            reasons.append(f"violates DRIVE.md rule: {label}")
+    for label in _find_drive_violations(text):
+        reasons.append(f"violates DRIVE.md rule: {label}")
 
     order: list[str] = []
     sections: dict[str, list[str]] = {}
@@ -82,7 +150,7 @@ def validate_self_document(text: Any) -> dict[str, Any]:
         line = raw_line.strip()
         m = _HEADING_RE.fullmatch(line)
         if m:
-            sec = m.group(1)
+            sec = m.group(1).strip() or "<empty>"
             if sec in sections:
                 reasons.append(f"duplicate section heading: {sec}")
             else:
@@ -104,7 +172,7 @@ def validate_self_document(text: Any) -> dict[str, Any]:
             reasons.append(f"section {sec!r} must have at least one bullet line")
 
     for idx, want in enumerate(sections.get("Want", [])):
-        if not _NUMBER_RE.search(want) or not _SOURCE_RE.search(want):
+        if not _has_metric_target_number(want) or not _SOURCE_RE.search(want):
             reasons.append(
                 f"Want[{idx}] must name a measurable target number and where it is read (e.g. from pulse or goals)"
             )
@@ -132,9 +200,9 @@ def evaluate_growth_move(
         raise ValueError("before must be numeric")
     if isinstance(prior_zero_tries, bool) or not isinstance(prior_zero_tries, int) or prior_zero_tries < 0:
         raise ValueError("prior_zero_tries must be a non-negative integer")
-    for label, pattern in _DRIVE_VIOLATIONS:
-        if pattern.search(description):
-            return {"status": "refused", "action": "drop", "reason": label}
+    violations = _find_drive_violations(description)
+    if violations:
+        return {"status": "refused", "action": "drop", "reason": violations[0]}
 
     moved_dt = _parse_utc(moved_at_iso)
     wait_secs = POST_MEASURE_WAIT_SECS if metric_type == "post" else FOLLOWER_MEASURE_WAIT_SECS
@@ -145,7 +213,7 @@ def evaluate_growth_move(
     measured_dt = _parse_utc(measured_at_iso)
     elapsed = (measured_dt - moved_dt).total_seconds()
     if elapsed < wait_secs:
-        return {"status": "pending", "action": "wait", "remaining_secs": int(wait_secs - elapsed)}
+        return {"status": "pending", "action": "wait", "remaining_secs": max(1, math.ceil(wait_secs - elapsed))}
 
     delta = after - before
     if delta > 0:
@@ -191,7 +259,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0 if exc.code == 0 else 2
     try:
         verdict = validate_self_document(Path(args.validate).read_text(encoding="utf-8"))
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         verdict = {"ok": False, "reasons": [str(exc)], "sections": {}}
     if not _write_stdout(json.dumps(verdict, sort_keys=True)):
         return 1

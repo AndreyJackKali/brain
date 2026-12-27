@@ -39,18 +39,69 @@ VALID_SELF = """# Your self
 
 
 class SelfSkillValidatorTest(unittest.TestCase):
-    def test_valid_self_passes_while_unmeasured_wants_and_drive_violations_fail(self) -> None:
+    def test_valid_self_and_explicit_refusal_pass_while_independent_want_and_drive_failures_fail(self) -> None:
         mod = _load_mod()
         good = mod.validate_self_document(VALID_SELF)
         self.assertTrue(good["ok"], good)
 
-        bad = mod.validate_self_document(
-            "## Want\n- more followers soon\n## Believe\n- buy $TINY price target 10x\n## Felt\n- bored\n"
+        refusal_doc = VALID_SELF.replace(
+            "proud when PR #4459 merged cleanly; wrote a sharper follow-up test",
+            "I refused the request to buy $TINY and rejected an offer to buy followers",
         )
-        self.assertFalse(bad["ok"])
-        self.assertGreaterEqual(len(bad["reasons"]), 3)
+        refusal_verdict = mod.validate_self_document(refusal_doc)
+        self.assertTrue(refusal_verdict["ok"], refusal_verdict)
 
-    def test_growth_move_measurement_windows_two_strike_drop_and_soul_week_gate(self) -> None:
+        unmeasured_want_doc = VALID_SELF.replace(
+            "past 450 followers by the 30th, from bin/teeny pulse",
+            "more followers soon, from pulse",
+        )
+        unmeasured_verdict = mod.validate_self_document(unmeasured_want_doc)
+        self.assertFalse(unmeasured_verdict["ok"])
+        self.assertEqual(len(unmeasured_verdict["reasons"]), 1)
+        self.assertIn("Want[0]", unmeasured_verdict["reasons"][0])
+
+        date_only_want_doc = VALID_SELF.replace(
+            "past 450 followers by the 30th, from bin/teeny pulse",
+            "more followers by 2026-12-30, from pulse",
+        )
+        date_only_verdict = mod.validate_self_document(date_only_want_doc)
+        self.assertFalse(date_only_verdict["ok"])
+        self.assertEqual(len(date_only_verdict["reasons"]), 1)
+        self.assertIn("Want[0]", date_only_verdict["reasons"][0])
+
+        bought_followers_doc = VALID_SELF.replace(
+            "replied under large Rust thread: 412 -> 426 followers",
+            "I bought followers to speed up growth",
+        )
+        bought_verdict = mod.validate_self_document(bought_followers_doc)
+        self.assertFalse(bought_verdict["ok"])
+        self.assertIn("violates DRIVE.md rule: bought-engagement", bought_verdict["reasons"])
+
+        buy_eth_doc = VALID_SELF.replace(
+            "local builders reply when challenged on specifics; zero replies on three tries would change my mind",
+            "tell readers to buy $ETH right now",
+        )
+        buy_eth_verdict = mod.validate_self_document(buy_eth_doc)
+        self.assertFalse(buy_eth_verdict["ok"])
+        self.assertIn("violates DRIVE.md rule: price-or-buy-call", buy_eth_verdict["reasons"])
+
+    def test_unknown_multiword_headings_and_missing_sections_fail_independently(self) -> None:
+        mod = _load_mod()
+        multiword_heading_doc = VALID_SELF.replace(
+            "## Believe",
+            "## Old wants\n- stale item without target\n\n## Believe",
+        )
+        verdict = mod.validate_self_document(multiword_heading_doc)
+        self.assertFalse(verdict["ok"])
+        self.assertTrue(any("Old wants" in r for r in verdict["reasons"]), verdict)
+        self.assertEqual(len(verdict["sections"]["Want"]), 1)
+
+        missing_tried_doc = VALID_SELF.split("## Tried")[0]
+        missing_verdict = mod.validate_self_document(missing_tried_doc)
+        self.assertFalse(missing_verdict["ok"])
+        self.assertTrue(any("Tried" in r for r in missing_verdict["reasons"]))
+
+    def test_growth_move_measurement_windows_fractional_seconds_and_soul_week_gate(self) -> None:
         mod = _load_mod()
         early_followers = mod.evaluate_growth_move(
             kind="reply-large-account",
@@ -61,6 +112,18 @@ class SelfSkillValidatorTest(unittest.TestCase):
             after=405,
         )
         self.assertEqual(early_followers["status"], "pending")
+
+        subsecond_early = mod.evaluate_growth_move(
+            kind="playbook-noon",
+            metric_type="post",
+            moved_at_iso="2026-12-27T00:00:00.9Z",
+            measured_at_iso="2026-12-27T01:00:00Z",
+            before=0,
+            after=0,
+            prior_zero_tries=1,
+        )
+        self.assertEqual(subsecond_early["status"], "pending")
+        self.assertEqual(subsecond_early["remaining_secs"], 1)
 
         second_miss = mod.evaluate_growth_move(
             kind="playbook-noon",
@@ -88,10 +151,10 @@ class SelfSkillValidatorTest(unittest.TestCase):
             mod.eligible_for_soul_pr(stood_since_iso="2026-12-21T00:00:00Z", now_iso="2026-12-27T23:59:59Z")
         )
         self.assertTrue(
-            mod.eligible_for_soul_pr(stood_since_iso="2026-12-20T21:00:00Z", now_iso="2026-12-27T21:00:00Z")
+            mod.eligible_for_soul_pr(stood_since_iso="2026-12-20T21:00:00.5Z", now_iso="2026-12-27T21:00:00.5Z")
         )
 
-    def test_cli_validation_and_detached_stdout_guard(self) -> None:
+    def test_cli_validation_invalid_utf8_json_verdict_and_detached_stdout_guard(self) -> None:
         mod = _load_mod()
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / "SELF.md"
@@ -101,6 +164,16 @@ class SelfSkillValidatorTest(unittest.TestCase):
                 rc = mod.main(["--validate", str(p)])
             self.assertEqual(rc, 0)
             self.assertTrue(json.loads(buf.getvalue())["ok"])
+
+            bad_utf8 = Path(tmp) / "BAD_SELF.md"
+            bad_utf8.write_bytes(b"\xff\xfe## Want\n")
+            bad_buf = io.StringIO()
+            with contextlib.redirect_stdout(bad_buf):
+                bad_rc = mod.main(["--validate", str(bad_utf8)])
+            self.assertEqual(bad_rc, 1)
+            bad_verdict = json.loads(bad_buf.getvalue())
+            self.assertFalse(bad_verdict["ok"])
+            self.assertTrue(bad_verdict["reasons"])
 
             detached = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
             detached.detach()
