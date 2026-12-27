@@ -1,5 +1,6 @@
 "use client"
 
+import { cloneElement, isValidElement } from "react"
 import { Separator as SeparatorPrimitive } from "@base-ui/react/separator"
 import { cn } from "cn"
 
@@ -13,7 +14,17 @@ type SeparatorProps = SeparatorPrimitive.Props & {
 function resolveOrientation(
   orientation: SeparatorPrimitive.Props["orientation"]
 ): "horizontal" | "vertical" {
-  return orientation === "vertical" ? "vertical" : "horizontal"
+  return typeof orientation === "string" && orientation.trim().toLowerCase() === "vertical"
+    ? "vertical"
+    : "horizontal"
+}
+
+function stripDecorativeAria(rawProps: Record<string, unknown>): Record<string, unknown> {
+  const clean = { ...rawProps }
+  delete clean["aria-orientation"]
+  delete clean["aria-label"]
+  delete clean["aria-labelledby"]
+  return clean
 }
 
 function Separator({
@@ -29,22 +40,49 @@ function Separator({
       ? (state: SeparatorPrimitive.State) => cn(BASE_CLASS, className(state))
       : cn(BASE_CLASS, className)
 
-  if (decorative) {
+  if (Boolean(decorative)) {
+    const safeOuterProps = stripDecorativeAria(props as Record<string, unknown>)
+    const decorativeRender: SeparatorPrimitive.Props["render"] =
+      typeof render === "function"
+        ? (renderProps, state) =>
+            render(
+              stripDecorativeAria(renderProps as Record<string, unknown>) as Parameters<
+                typeof render
+              >[0],
+              state
+            )
+        : isValidElement<Record<string, unknown>>(render)
+          ? (renderProps) => {
+              const elemProps = stripDecorativeAria(
+                (render.props ?? {}) as Record<string, unknown>
+              )
+              const domProps = stripDecorativeAria(renderProps as Record<string, unknown>)
+              const mergedClass = cn(
+                typeof domProps.className === "string" ? domProps.className : undefined,
+                typeof elemProps.className === "string" ? elemProps.className : undefined
+              )
+              return cloneElement(render, {
+                ...elemProps,
+                ...domProps,
+                "aria-orientation": undefined,
+                "aria-label": undefined,
+                "aria-labelledby": undefined,
+                ...(mergedClass ? { className: mergedClass } : {}),
+              })
+            }
+          : (renderProps) => {
+              const safeDomProps = stripDecorativeAria(renderProps as Record<string, unknown>)
+              return <div {...(safeDomProps as React.ComponentProps<"div">)} />
+            }
+
     return (
       <SeparatorPrimitive
-        {...props}
+        {...(safeOuterProps as SeparatorPrimitive.Props)}
         data-slot="separator"
         orientation={resolvedOrientation}
         className={resolvedClassName}
         role="none"
-        render={
-          render ??
-          ((renderProps) => {
-            const safeDomProps = { ...(renderProps as Record<string, unknown>) }
-            delete safeDomProps["aria-orientation"]
-            return <div {...(safeDomProps as React.ComponentProps<"div">)} />
-          })
-        }
+        render={decorativeRender}
       />
     )
   }
