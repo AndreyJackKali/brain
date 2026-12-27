@@ -35,7 +35,40 @@ ASKS = {
 
 
 def ask(mode: str, text: str) -> str:
-    return ASKS[mode].format(setup(text))
+    template = ASKS.get(mode)
+    if template is None:
+        raise ValueError(f"unknown mode {mode!r}")
+    if "{}" not in template:
+        return template
+    cleaned = setup(text).lstrip()
+    if not cleaned:
+        raise ValueError(f"{mode} needs a text that is not blank")
+    return template.format(cleaned)
+
+
+def _model_device(model):
+    dev = getattr(model, "device", None)
+    if dev is not None:
+        return dev
+    params_fn = getattr(model, "parameters", None)
+    if callable(params_fn):
+        for param in params_fn():
+            return getattr(param, "device", None)
+    return None
+
+
+def _pad_token_id(tok) -> int | None:
+    pad = getattr(tok, "pad_token_id", None)
+    if isinstance(pad, int) and not isinstance(pad, bool):
+        return pad
+    eos = getattr(tok, "eos_token_id", None)
+    if isinstance(eos, int) and not isinstance(eos, bool):
+        return eos
+    if isinstance(eos, (list, tuple)):
+        for item in eos:
+            if isinstance(item, int) and not isinstance(item, bool):
+                return item
+    return None
 
 
 def candidates(model, tok, user: str, n: int, max_new_tokens: int = 90) -> list[str]:
@@ -47,13 +80,19 @@ def candidates(model, tok, user: str, n: int, max_new_tokens: int = 90) -> list[
 
     text = tok.apply_chat_template([{"role": "user", "content": user}], tokenize=False, add_generation_prompt=True)
     x = tok(text, return_tensors="pt", add_special_tokens=False).input_ids
+    dev = _model_device(model)
+    if dev is not None and callable(getattr(x, "to", None)):
+        x = x.to(dev)
+    pad_id = _pad_token_id(tok)
     with torch.no_grad():
         out = model.generate(x, do_sample=True, temperature=0.8, top_p=0.9, repetition_penalty=1.1, no_repeat_ngram_size=4,
-                             max_new_tokens=max_new_tokens, num_return_sequences=n, pad_token_id=tok.eos_token_id)
-    return [
-        " / ".join(tok.decode(o[x.shape[1]:], skip_special_tokens=True).strip().replace("\r\n", "\n").replace("\r", "\n").split("\n"))
-        for o in out
-    ]
+                             max_new_tokens=max_new_tokens, num_return_sequences=n, pad_token_id=pad_id)
+    results: list[str] = []
+    for o in out:
+        decoded = tok.decode(o[x.shape[1]:], skip_special_tokens=True).replace("\r\n", "\n").replace("\r", "\n")
+        parts = [line.strip() for line in decoded.split("\n") if line.strip()]
+        results.append(" / ".join(parts))
+    return results
 
 
 def unique(lines: list[str]) -> list[str]:
@@ -70,14 +109,16 @@ def load():
     from transformers import AutoModelForCausalLM, AutoTokenizer  # noqa: PLC0415
 
     raw_threads = os.environ.get("THREADS", "16")
-    try:
-        threads = int(raw_threads)
-    except ValueError as exc:
-        raise ValueError(f"THREADS must be a positive integer, got {raw_threads!r}") from exc
+    stripped_threads = raw_threads.strip()
+    if not stripped_threads or not stripped_threads.isascii() or not stripped_threads.isdigit():
+        raise ValueError(f"THREADS must be a positive integer, got {raw_threads!r}")
+    threads = int(stripped_threads)
     if threads < 1:
         raise ValueError(f"THREADS must be a positive integer, got {raw_threads!r}")
     torch.set_num_threads(threads)
-    name = os.environ.get("MODEL", "teenydroid/embryo")
+    name = os.environ.get("MODEL", "teenydroid/embryo").strip()
+    if not name:
+        raise ValueError("MODEL must not be blank")
     return AutoModelForCausalLM.from_pretrained(name).eval(), AutoTokenizer.from_pretrained(name)
 
 
