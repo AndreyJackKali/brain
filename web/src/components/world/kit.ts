@@ -10,6 +10,7 @@ const TILE = 0.55
 
 /** Projects texture coordinates straight onto each face, so the grain is one size everywhere. */
 export function boxUv(geometry: THREE.BufferGeometry, scale = TILE): THREE.BufferGeometry {
+  const safeScale = Number.isFinite(scale) ? scale : TILE
   const g = geometry.index ? geometry.toNonIndexed() : geometry
   const p = g.getAttribute('position')
   if (!p) return g
@@ -22,8 +23,8 @@ export function boxUv(geometry: THREE.BufferGeometry, scale = TILE): THREE.Buffe
     const nz = Math.abs(n.getZ(i) + n.getZ(i + 1) + n.getZ(i + 2))
     for (let k = i; k < i + 3; k++) {
       const [u, v] = ny >= nx && ny >= nz ? [p.getX(k), p.getZ(k)] : nx > nz ? [p.getZ(k), p.getY(k)] : [p.getX(k), p.getY(k)]
-      uv[k * 2] = u * scale
-      uv[k * 2 + 1] = v * scale
+      uv[k * 2] = u * safeScale
+      uv[k * 2 + 1] = v * safeScale
     }
   }
   g.setAttribute('uv', new THREE.BufferAttribute(uv, 2))
@@ -32,6 +33,9 @@ export function boxUv(geometry: THREE.BufferGeometry, scale = TILE): THREE.Buffe
 
 /** A box with its edges cut, 44 triangles: the shape almost everything here is made of. */
 export function chamfer(w: number, h: number, d: number, cut = 0.06): THREE.BufferGeometry {
+  if (!Number.isFinite(w) || !Number.isFinite(h) || !Number.isFinite(d) || w <= 0 || h <= 0 || d <= 0) {
+    return new THREE.BufferGeometry()
+  }
   const safeCut = Number.isFinite(cut) ? Math.max(0, cut) : 0
   const c = Math.max(0, Math.min(safeCut, w * 0.3, h * 0.3, d * 0.3))
   const points: THREE.Vector3[] = []
@@ -46,6 +50,8 @@ export function chamfer(w: number, h: number, d: number, cut = 0.06): THREE.Buff
   return boxUv(new ConvexGeometry(points))
 }
 
+const finiteOr = (value: number, fallback: number) => (Number.isFinite(value) ? value : fallback)
+
 /** Collects many small coloured pieces and hands back one mesh per material. */
 export class Batch {
   private parts = new Map<MaterialName, THREE.BufferGeometry[]>()
@@ -53,15 +59,20 @@ export class Batch {
   readonly at = new THREE.Matrix4()
 
   add(material: MaterialName, geometry: THREE.BufferGeometry, color: THREE.ColorRepresentation, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0, gain = 1) {
+    const srcPos = geometry.getAttribute('position')
+    if (!srcPos || srcPos.count === 0) return this
     const g = geometry.index ? geometry.toNonIndexed() : geometry.clone()
+    if (!g.getAttribute('normal')) g.computeVertexNormals()
     if (!g.getAttribute('uv')) boxUv(g)
-    const c = new THREE.Color(color).multiplyScalar(gain)
+    const c = new THREE.Color(color).multiplyScalar(finiteOr(gain, 1))
     const count = g.getAttribute('position').count
     const colors = new Float32Array(count * 3)
     for (let i = 0; i < count; i++) colors.set([c.r, c.g, c.b], i * 3)
     g.setAttribute('color', new THREE.BufferAttribute(colors, 3))
     for (const name of Object.keys(g.attributes)) if (!['position', 'normal', 'uv', 'color'].includes(name)) g.deleteAttribute(name)
-    const m = new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(rx, ry, rz)).setPosition(x, y, z)
+    const m = new THREE.Matrix4()
+      .makeRotationFromEuler(new THREE.Euler(finiteOr(rx, 0), finiteOr(ry, 0), finiteOr(rz, 0)))
+      .setPosition(finiteOr(x, 0), finiteOr(y, 0), finiteOr(z, 0))
     g.applyMatrix4(m.premultiply(this.at))
     const list = this.parts.get(material) ?? []
     list.push(g)
@@ -76,13 +87,15 @@ export class Batch {
   geometry(material: MaterialName) {
     const list = this.parts.get(material)
     if (!list?.length) return new THREE.BufferGeometry()
-    return mergeGeometries(list)
+    return mergeGeometries(list) ?? new THREE.BufferGeometry()
   }
 
   build(materials: Materials): THREE.Group {
     const group = new THREE.Group()
     for (const [name, list] of this.parts) {
-      const mesh = new THREE.Mesh(mergeGeometries(list), materials[name])
+      const merged = mergeGeometries(list)
+      if (!merged) continue
+      const mesh = new THREE.Mesh(merged, materials[name])
       mesh.castShadow = name !== 'glow' && name !== 'glass'
       mesh.receiveShadow = name !== 'glow'
       if (name === 'glass') mesh.renderOrder = 2
@@ -102,9 +115,15 @@ export class Blocks {
   get size() { return this.at.length }
 
   add(x: number, y: number, z: number, sx: number, sy: number, sz: number, color: THREE.Color, ry = 0, tilt = 0) {
+    if (
+      !Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z) ||
+      !Number.isFinite(sx) || !Number.isFinite(sy) || !Number.isFinite(sz)
+    ) return
+    const safeRy = finiteOr(ry, 0)
+    const safeTilt = finiteOr(tilt, 0)
     this.at.push(new THREE.Matrix4().compose(
       new THREE.Vector3(x, y, z),
-      new THREE.Quaternion().setFromEuler(new THREE.Euler(tilt, ry, tilt * 0.7)),
+      new THREE.Quaternion().setFromEuler(new THREE.Euler(safeTilt, safeRy, safeTilt * 0.7)),
       new THREE.Vector3(sx, sy, sz),
     ))
     this.colors.push(color)
