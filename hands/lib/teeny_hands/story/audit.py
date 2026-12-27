@@ -22,6 +22,7 @@ false.
 from __future__ import annotations
 
 import json
+import math
 import re
 import sqlite3
 from pathlib import Path
@@ -34,7 +35,11 @@ from . import store
 Json = dict[str, Any]
 
 #: A GitHub ref's form: gh:<owner/repo>#<n>, n a positive issue/PR number.
-GH_REF = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}/(?!\.{1,2}#)[A-Za-z0-9._-]{1,100}#[1-9][0-9]*")
+GH_REF = re.compile(
+    r"[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}/"
+    r"(?!\.{1,2}#)(?![.][gG][iI][tT]#)[A-Za-z0-9._-]{1,100}(?<![.][gG][iI][tT])#[1-9][0-9]*"
+)
+_DRIVE_PREFIX = re.compile(r"\A[A-Za-z]:")
 
 #: The ledger tables a ref may name, each with the column its key is.
 TABLES = {
@@ -64,6 +69,40 @@ def _shown(ref: Any) -> str:
     whatever a damaged row held (NaN, a list, a lone surrogate)."""
     text = ref if isinstance(ref, str) else json.dumps(ref)
     return text.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
+def _safe_beat_id(value: Any) -> int | str | None:
+    if value is None:
+        return None
+    if not isinstance(value, bool) and isinstance(value, int):
+        return value
+    if isinstance(value, float) and not math.isfinite(value):
+        return _shown(value)
+    return _shown(value)
+
+
+def _load_beats_safe(conn: sqlite3.Connection, key: str) -> list[Json]:
+    try:
+        return store.beats(conn, key)
+    except (TypeError, ValueError, OverflowError, OSError, RecursionError, sqlite3.DatabaseError):
+        rows = conn.execute(
+            "SELECT id, post_id, surface, refs FROM story_beats WHERE storyline = ? ORDER BY at DESC, id DESC",
+            (key,),
+        ).fetchall()
+        out: list[Json] = []
+        for row in rows:
+            raw_refs = row["refs"]
+            if raw_refs is None or raw_refs == "":
+                refs: Any = []
+            elif isinstance(raw_refs, str):
+                try:
+                    refs = json.loads(raw_refs)
+                except (ValueError, RecursionError):
+                    refs = []
+            else:
+                refs = raw_refs
+            out.append({"id": row["id"], "post_id": row["post_id"], "surface": row["surface"], "refs": refs})
+        return out
 
 
 class Resolver:
@@ -110,9 +149,9 @@ class Resolver:
                 self._archive = lore.archive()
             return None if key in self._archive else "no such evolve entry"
         if kind == "file":
-            if key.startswith(("/", "\\")) or Path(key).is_absolute():
+            if key.startswith(("/", "\\")) or _DRIVE_PREFIX.match(key) or Path(key).is_absolute():
                 return "outside the checkout"
-            if key.endswith(("/", "\\")):
+            if key.endswith(("/", "\\")) or "\\" in key:
                 return "no such file"
             root = hand.root().resolve()
             try:
@@ -126,7 +165,13 @@ class Resolver:
             parts = key.split(":")
             if len(parts) != 3 or any(not part for part in parts):
                 return "a stats ref is stats:<date>:<source>:<metric>"
-            return None if self._row("stats", "date = ? AND source = ? AND metric = ?", tuple(parts)) else "no such stats row"
+            found = self._row(
+                "stats",
+                "date = ? AND source = ? AND metric = ?"
+                " AND CAST(date AS TEXT) = ? AND CAST(source AS TEXT) = ? AND CAST(metric AS TEXT) = ?",
+                (*parts, *parts),
+            )
+            return None if found else "no such stats row"
         if kind in TABLES:
             # An INTEGER id column turns "1.0", " 1" and "1e0" into 1: the
             # key must also be the id as it is written.
@@ -159,32 +204,33 @@ def audit(key: str | None = None) -> Json:
         for row in rows:
             row_key = row["key"]
             shown_key = _shown(row_key)
-            told = store.beats(conn, row_key) if isinstance(row_key, str) and _encodable(row_key) else []
+            told = _load_beats_safe(conn, row_key) if isinstance(row_key, str) and _encodable(row_key) else []
             unsourced = []
             refs = 0
             for beat in told:
-                if beat["surface"] == "x":
+                beat_id = _safe_beat_id(beat.get("id"))
+                if beat.get("surface") == "x":
                     post_id = beat.get("post_id")
                     if not isinstance(post_id, str) or not post_id.strip():
-                        unsourced.append({"beat_id": beat["id"], "ref": None,
+                        unsourced.append({"beat_id": beat_id, "ref": None,
                                           "why": "the post is not in the X ledger"})
                     elif resolver.resolve(f"x_posts:{post_id}") is not None:
-                        unsourced.append({"beat_id": beat["id"], "ref": _shown(f"x_posts:{post_id}"),
+                        unsourced.append({"beat_id": beat_id, "ref": _shown(f"x_posts:{post_id}"),
                                           "why": "the post is not in the X ledger"})
-                cited = beat["refs"]
+                cited = beat.get("refs")
                 if not cited:
-                    unsourced.append({"beat_id": beat["id"], "ref": None, "why": "the beat cites nothing"})
+                    unsourced.append({"beat_id": beat_id, "ref": None, "why": "the beat cites nothing"})
                     continue
                 if not isinstance(cited, list):
-                    unsourced.append({"beat_id": beat["id"], "ref": None, "why": "the beat's refs are not a list"})
+                    unsourced.append({"beat_id": beat_id, "ref": None, "why": "the beat's refs are not a list"})
                     continue
                 for ref in cited:
                     refs += 1
                     why = resolver.resolve(ref)
                     if why == "unchecked":
-                        unchecked.append({"storyline": shown_key, "beat_id": beat["id"], "ref": _shown(ref)})
+                        unchecked.append({"storyline": shown_key, "beat_id": beat_id, "ref": _shown(ref)})
                     elif why is not None:
-                        unsourced.append({"beat_id": beat["id"], "ref": _shown(ref), "why": why})
+                        unsourced.append({"beat_id": beat_id, "ref": _shown(ref), "why": why})
             unsourced_total += len(unsourced)
             checked = model_check(dict(row), told)
             if checked is not None:
