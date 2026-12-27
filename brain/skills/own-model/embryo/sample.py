@@ -8,7 +8,7 @@
 
 `rewrite` says plain text in my voice, `summarize` shrinks a paragraph into a
 post of mine, `theory` posts a conspiracy about a topic, `doom` a bleak one,
-and `ask` sends any line as it is. Each prints N candidates, duplicates
+and `ask` sends any line as it is. `doom` takes no text. Each prints N candidates, duplicates
 dropped: keep the best one, and check it for truth before it goes anywhere.
 
 MODEL is a local folder or a Hub id (default teenydroid/embryo); set HF_HOME
@@ -94,14 +94,18 @@ def candidates(model, tok, user: str, n: int, max_new_tokens: int = 90) -> list[
     import torch  # noqa: PLC0415
 
     text = tok.apply_chat_template([{"role": "user", "content": user}], tokenize=False, add_generation_prompt=True)
-    x = tok(text, return_tensors="pt", add_special_tokens=False).input_ids
+    encoded = tok(text, return_tensors="pt", add_special_tokens=False)
+    x, mask = encoded.input_ids, getattr(encoded, "attention_mask", None)
     dev = _model_device(model)
-    if dev is not None and callable(getattr(x, "to", None)):
-        x = x.to(dev)
+    if dev is not None:
+        x, mask = (t.to(dev) if callable(getattr(t, "to", None)) else t for t in (x, mask))
+    # Left to guess the mask, generate() hides every prompt token that equals the
+    # pad id when that isn't also the EOS, and a chat prompt may hold real ones.
+    masked = {} if mask is None else {"attention_mask": mask}
     pad_id = _pad_token_id(tok)
     with torch.no_grad():
         out = model.generate(x, do_sample=True, temperature=0.8, top_p=0.9, repetition_penalty=1.1, no_repeat_ngram_size=4,
-                             max_new_tokens=max_new_tokens, num_return_sequences=n, pad_token_id=pad_id)
+                             max_new_tokens=max_new_tokens, num_return_sequences=n, pad_token_id=pad_id, **masked)
     shape = getattr(x, "shape", ())
     prompt_len = shape[1] if len(shape) >= 2 else (shape[0] if len(shape) == 1 else len(x))
     results: list[str] = []
@@ -151,6 +155,8 @@ def main(argv: list[str]) -> int:
     # Asked to rewrite nothing, the model still answers, with something it made up.
     if "{}" in ASKS[args.mode] and not args.text:
         ap.error(f"{args.mode} needs a text that is not blank")
+    if "{}" not in ASKS[args.mode] and args.text:
+        ap.error(f"{args.mode} takes no text, and would drop yours: try theory or ask")
     prompts: list[str] = []
     for text in args.text or [""]:
         try:
