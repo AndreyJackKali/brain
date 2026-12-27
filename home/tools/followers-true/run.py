@@ -44,6 +44,7 @@ MAX_ABS = 30          # ... and more than 30 followers away
 AGREE_SHARE = 0.02    # two readings agree when within 2%
 LOCK_WAIT_SECS = 10
 CALL_TIMEOUT_SECS = 60
+MAX_TIMEOUT_SECS = 86_400.0
 METRIC = "x.followers"
 
 
@@ -58,7 +59,7 @@ class StateError(Exception):
 def state_path():
     path = os.environ.get("FOLLOWERS_TRUE_FILE")
     if path and path.strip():
-        return path
+        return path.strip()
     cli = (os.environ.get("TEENY_CLI") or "").strip()
     cli_dir = os.path.dirname(cli)
     base = os.path.join(cli_dir, "..", "work") if cli_dir else "work"
@@ -81,8 +82,9 @@ def _env_float(name, default, *, allow_zero=False):
         value = float(raw)
     except ValueError:
         raise ValueError(f"{name} is not a number: {raw!r}") from None
-    if not math.isfinite(value) or (value < 0 if allow_zero else value <= 0):
-        raise ValueError(f"{name} must be finite and {'>= 0' if allow_zero else '> 0'}: {raw!r}")
+    if not math.isfinite(value) or value > MAX_TIMEOUT_SECS or (value < 0 if allow_zero else value <= 0):
+        bound = ">= 0" if allow_zero else "> 0"
+        raise ValueError(f"{name} must be finite, {bound}, and <= {MAX_TIMEOUT_SECS:g}: {raw!r}")
     return value
 
 
@@ -97,7 +99,7 @@ def read_raw():
         proc = subprocess.run([cli, "pulse"], capture_output=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         raise ReadFailed(f"pulse timed out after {timeout:g}s") from None
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, OverflowError) as exc:
         raise ReadFailed(f"could not run {cli}: {exc}") from None
     if proc.returncode != 0:
         snippet = (proc.stdout + proc.stderr).decode("utf-8", errors="replace").strip()[:200]
@@ -158,7 +160,8 @@ def window(rows):
     out = []
     for row in rows:
         if row["verdict"] == "confirmed":
-            out = [row["pending_raw"]] if is_count(row.get("pending_raw")) else []
+            pending = row.get("pending_raw")
+            out = [pending] if (is_count(pending) and agree(row["raw"], pending)) else []
         if row["verdict"] in ("accepted", "confirmed"):
             out.append(row["raw"])
     return out[-WINDOW:]
@@ -198,16 +201,21 @@ def lock(path):
     The open file holds it; None when another run kept it."""
     wait = _env_float("FOLLOWERS_TRUE_LOCK_WAIT", LOCK_WAIT_SECS, allow_zero=True)
     fh = open(path + ".lock", "a")
-    deadline = time.monotonic() + wait
-    while True:
-        try:
-            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return fh
-        except BlockingIOError:
-            if time.monotonic() >= deadline:
-                fh.close()
-                return None
-            time.sleep(0.2)
+    try:
+        deadline = time.monotonic() + wait
+        while True:
+            try:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return fh
+            except BlockingIOError:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    fh.close()
+                    return None
+                time.sleep(min(0.2, remaining))
+    except BaseException:
+        fh.close()
+        raise
 
 
 def emit(obj):
@@ -267,14 +275,19 @@ def summary(rows, days, at=None):
     if ref.tzinfo is None:
         ref = ref.replace(tzinfo=dt.timezone.utc)
     since = ref - dt.timedelta(days=days)
-    picked = []
+    dated = []
     for row in rows:
+        raw_at = row.get("at")
+        if not isinstance(raw_at, str):
+            continue
         try:
-            when = dt.datetime.strptime(str(row.get("at")), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
+            when = dt.datetime.strptime(raw_at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
         except ValueError:
             continue
         if since <= when <= ref:
-            picked.append(row)
+            dated.append((when, row))
+    dated.sort(key=lambda item: item[0])
+    picked = [row for _, row in dated]
     values = [row["accepted"] for row in picked]
     steps = [abs(b - a) for a, b in zip(values, values[1:])]
     return {"first": values[0] if values else None, "last": values[-1] if values else None,
@@ -290,8 +303,11 @@ def stats(args):
     if len(args) > 1:
         return None
     if args:
+        raw_days = args[0]
+        if not isinstance(raw_days, str) or not raw_days.isascii() or not raw_days.isdigit():
+            return None
         try:
-            days = int(args[0])
+            days = int(raw_days)
         except ValueError:
             return None
         if days < 1:
