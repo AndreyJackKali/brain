@@ -7,7 +7,7 @@
  * path taken off.
  */
 
-const UNSAFE_CHARS = /[\s\x00-\x1f\x7f\\]/
+const UNSAFE_CHARS = /[\s\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202f\u2060-\u206f\ufeff\\]/
 const SCHEME_PREFIX = /^[a-zA-Z][a-zA-Z0-9+.-]*:/
 const USERINFO_IN_AUTHORITY = /^https?:\/\/[^/?#]*@/i
 
@@ -19,7 +19,7 @@ function hasUnsafePathSegments(pathname: string): boolean {
     if (!seg || seg === '.' || seg === '..') return true
     try {
       const decoded = decodeURIComponent(seg)
-      if (decoded === '.' || decoded === '..' || /[\x00-\x1f\x7f/\\]/.test(decoded)) return true
+      if (decoded === '.' || decoded === '..' || /[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202f\u2060-\u206f\ufeff/\\]/.test(decoded)) return true
     } catch {
       return true
     }
@@ -44,7 +44,7 @@ export function apiUrl(path: string): string | undefined {
   } catch {
     return undefined
   }
-  if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname) {
+  if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname || parsed.hostname.includes('%')) {
     return undefined
   }
   if (parsed.username || parsed.password || parsed.search || parsed.hash) return undefined
