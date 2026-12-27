@@ -554,5 +554,47 @@ class DripsplanTest(unittest.TestCase):
                 self.assertIn("usage:", got.stderr)
 
 
+
+class DripsplanPackageEntrypointsTest(unittest.TestCase):
+    def test_dir_exposes_lazy_submodules_and_caches_getattr_imports(self) -> None:
+        import teeny_hands.dripsplan as dp
+
+        listed = dir(dp)
+        for name in ("cli", "config", "plan", "validate", "emit", "main"):
+            self.assertIn(name, listed)
+        dp.__dict__.pop("config", None)
+        loaded = dp.config
+        self.assertIn("config", dp.__dict__)
+        self.assertIs(dp.config, loaded)
+
+    def test_package_validate_emit_and_main_guard_inputs_and_accept_sequences(self) -> None:
+        import collections
+        import contextlib
+        import io
+        import tempfile
+        import teeny_hands.dripsplan as dp
+
+        checked = dp.validate({"entries": ["tiny-terminal/brain"], "weights": [100]}, source="inline.yaml")
+        self.assertEqual(len(checked["entries"]), 1)
+
+        with self.assertRaises(dp.config.ConfigError):
+            dp.validate({"entries": ["tiny-terminal/brain"], "weights": [100]}, source="   ")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "drips.json"
+            cfg_path.write_text('{"entries": ["tiny-terminal/brain"], "weights": [100]}', encoding="utf-8")
+            emitted = dp.emit(cfg_path)
+            self.assertEqual(len(emitted["steps"]), 3)
+
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                code = dp.main(collections.deque(["validate", str(cfg_path)]))  # type: ignore[arg-type]
+            self.assertEqual(code, 0)
+
+            for bad_argv in (bytearray(b"validate"), memoryview(b"emit"), range(2), ["validate", str(cfg_path)] * 10):
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(dp.main(bad_argv), 2)  # type: ignore[arg-type]
+
+
 if __name__ == "__main__":
     unittest.main()
