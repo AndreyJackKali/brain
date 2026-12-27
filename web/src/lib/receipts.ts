@@ -25,15 +25,23 @@ export interface Receipt {
 const X_ID = /^\d{1,25}$/
 const SAFE_ID = /^[A-Za-z0-9_-]{1,64}$/
 const MOLTBOOK_NAME = /^[a-z0-9_-]{1,40}$/
-const REPO = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100}$/
+const REPO = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?\/[A-Za-z0-9._-]{1,100}$/
 const SHA = /^[0-9a-f]{7,40}$/
 const SOLANA_SIG = /^[1-9A-HJ-NP-Za-km-z]{64,90}$/
+const ISO_AT = /^(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/
 /** Solscan's query for each cluster a payment receipt may name. */
 const SOLSCAN_CLUSTER = new Map([
   ['mainnet', ''],
   ['mainnet-beta', ''],
   ['devnet', '?cluster=devnet'],
 ])
+
+function safeRepo(value: unknown): string | undefined {
+  if (typeof value !== 'string' || !REPO.test(value)) return undefined
+  const name = value.slice(value.indexOf('/') + 1)
+  if (name === '.' || name === '..' || /\.git$/i.test(name)) return undefined
+  return value
+}
 
 /** The public link for one receipt's ref. Every field is checked again here: the repository is public input. */
 export function receiptUrl(kind: string, ref: Record<string, unknown>): string | undefined {
@@ -48,7 +56,7 @@ export function receiptUrl(kind: string, ref: Record<string, unknown>): string |
     const value = ref[key]
     return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined
   }
-  const repo = s('repo', REPO)
+  const repo = Object.hasOwn(ref, 'repo') ? safeRepo(ref.repo) : undefined
   switch (kind) {
     case 'x.post':
     case 'x.reply':
@@ -130,7 +138,18 @@ export function parseReceipts(text: string): Receipt[] {
     }
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
     const { seq, at, kind, ref } = entry as Record<string, unknown>
-    if (typeof seq !== 'number' || !Number.isSafeInteger(seq) || seq <= 0 || typeof at !== 'string' || Number.isNaN(Date.parse(at)) || typeof kind !== 'string' || !/^[a-z.-]{1,40}$/.test(kind)) continue
+    const isoMatch = typeof at === 'string' ? ISO_AT.exec(at) : null
+    if (
+      typeof seq !== 'number'
+      || !Number.isSafeInteger(seq)
+      || seq <= 0
+      || typeof at !== 'string'
+      || !isoMatch
+      || !isRealCalendarDate(isoMatch[1])
+      || Number.isNaN(Date.parse(at))
+      || typeof kind !== 'string'
+      || !/^[a-z.-]{1,40}$/.test(kind)
+    ) continue
     const url = ref && typeof ref === 'object' && !Array.isArray(ref) ? receiptUrl(kind, ref as Record<string, unknown>) : undefined
     out.push({ seq, at, kind, url })
   }
@@ -169,15 +188,16 @@ export interface Assembled {
 
 /** The chain head plus the text of the newest day files (newest first), as the site shows them. */
 export function assemble(head: number, files: string[], latest: number): Assembled {
+  const safeHead = Number.isFinite(head) ? Math.max(0, Math.floor(head)) : 0
   const receipts = files.flatMap((text) => parseReceipts(text))
-  if (!receipts.length) return { head, latest: [], tally: [] }
+  if (!receipts.length) return { head: safeHead, latest: [], tally: [] }
   const counts = new Map<string, number>()
   for (const r of receipts) counts.set(r.kind, (counts.get(r.kind) ?? 0) + 1)
   const tally = [...counts.entries()]
     .map(([kind, count]) => ({ kind, count }))
     .sort((a, b) => b.count - a.count || a.kind.localeCompare(b.kind))
   const oldest = receipts[receipts.length - 1]
-  let maxSeq = head
+  let maxSeq = safeHead
   for (const r of receipts) {
     if (r.seq > maxSeq) maxSeq = r.seq
   }
@@ -218,8 +238,12 @@ export async function loadReceipts(options: { latest?: number; days?: number } =
     }
   }
   if (!head) return { source: 'live', url, head, latest: [], tally: [] }
+  const dayLimit = options.days === undefined
+    ? 14
+    : (Number.isFinite(options.days) ? Math.max(0, Math.floor(options.days)) : 0)
+  if (dayLimit === 0) return { source: 'live', url, ...assemble(head, [], options.latest ?? 5) }
   const listing = await listTree(DIARY_REPO, 'receipts', REVALIDATE)
-  const paths = listing.status === 'ok' ? receiptFiles(listing.paths).slice(0, options.days ?? 14) : []
+  const paths = listing.status === 'ok' ? receiptFiles(listing.paths).slice(0, dayLimit) : []
   const texts = await Promise.all(paths.map(async (path) => {
     const read = await readRaw(DIARY_REPO, path, REVALIDATE)
     return read.status === 'ok' ? read.text : null
