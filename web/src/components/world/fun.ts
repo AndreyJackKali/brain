@@ -30,10 +30,16 @@ interface Needs {
 
 /** A shaft of light over something worth walking to: bright in the middle, gone at the edges. */
 export function lightShaft(color: [number, number, number], wide = 1) {
+  const safeWide = Number.isFinite(wide) && wide > 0 ? wide : 1
+  const safeColor: [number, number, number] = [
+    Number.isFinite(color[0]) ? color[0] : 0,
+    Number.isFinite(color[1]) ? color[1] : 0,
+    Number.isFinite(color[2]) ? color[2] : 0,
+  ]
   return new THREE.Mesh(
-    new THREE.CylinderGeometry(0.2 * wide, 0.42 * wide, 12, 16, 1, true).translate(0, 6, 0),
+    new THREE.CylinderGeometry(0.2 * safeWide, 0.42 * safeWide, 12, 16, 1, true).translate(0, 6, 0),
     new THREE.ShaderMaterial({
-      uniforms: { uColor: { value: new THREE.Vector3(...color) } },
+      uniforms: { uColor: { value: new THREE.Vector3(...safeColor) } },
       transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
       vertexShader: 'varying vec2 vUv; varying vec3 vN; varying vec3 vV; void main(){ vUv=uv; vN=normalMatrix*normal; vec4 mv=modelViewMatrix*vec4(position,1.0); vV=-mv.xyz; gl_Position=projectionMatrix*mv; }',
       fragmentShader: 'uniform vec3 uColor; varying vec2 vUv; varying vec3 vN; varying vec3 vV; void main(){ float f=1.0-vUv.y; float c=clamp(abs(dot(normalize(vN),normalize(vV))),0.0,1.0); gl_FragColor=vec4(uColor*f*f*c*c*c*smoothstep(0.0,0.06,vUv.y)*0.32,1.0); }',
@@ -99,12 +105,14 @@ export function createFun({ scene, materials, hero, sound, say, award, done, wit
   // --- PLAY
   const ballSkin = new Batch()
   ballSkin.add('gloss', new THREE.IcosahedronGeometry(BALL_RADIUS, 4), '#f6f1e6')
-  const spots20 = new THREE.IcosahedronGeometry(BALL_RADIUS * 0.985, 0).getAttribute('position')
+  const spots20Geo = new THREE.IcosahedronGeometry(BALL_RADIUS * 0.985, 0)
+  const spots20 = spots20Geo.getAttribute('position')
   for (let i = 0; i < spots20.count; i += 3) {
     const at = new THREE.Vector3().fromBufferAttribute(spots20, i)
     const spot = new THREE.CircleGeometry(0.13, 5).applyQuaternion(q.setFromUnitVectors(new THREE.Vector3(0, 0, 1), at.clone().normalize()))
     ballSkin.add('gloss', spot, '#ff4f7b', at.x * 1.025, at.y * 1.025, at.z * 1.025)
   }
+  spots20Geo.dispose()
   const ballMesh = ballSkin.build(materials)
   group.add(ballMesh)
   const ball: Ball = { x: BALL_START[0], z: BALL_START[1], vx: 0, vz: 0 }
@@ -170,6 +178,7 @@ export function createFun({ scene, materials, hero, sound, say, award, done, wit
           shipClock = 0
           hero.carry(true)
           beam.position.set(drop.x, floor(drop.x, drop.z) + 0.03, drop.z)
+          beam.visible = true
           sound.thud()
         },
       })
@@ -222,7 +231,12 @@ export function createFun({ scene, materials, hero, sound, say, award, done, wit
     dropEverything() {
       drop = null
       running = -1
+      runClock = 0
+      shipClock = 0
       jam = null
+      jamMode = 'show'
+      jamClock = 0
+      shown = 0
       sitting = false
       beam.visible = false
       rings.forEach(({ ring }) => { ring.visible = false })
@@ -264,8 +278,8 @@ export function createFun({ scene, materials, hero, sound, say, award, done, wit
       if (jam && jamMode === 'show') {
         jamClock += dt
         const notes = jamNotes(jam)
-        if (shown < notes.length && jamClock > shown * 0.62) light(notes[shown++])
-        if (jamClock > notes.length * 0.62 + 0.25) jamMode = 'play'
+        while (shown < notes.length && jamClock > shown * 0.62) light(notes[shown++])
+        if (shown >= notes.length && jamClock > notes.length * 0.62 + 0.25) jamMode = 'play'
       }
       if (playing && on >= 0 && on !== under) {
         if (jam && jamMode === 'play') {
@@ -356,4 +370,4 @@ export function createFun({ scene, materials, hero, sound, say, award, done, wit
 }
 
 /** Where the keeper is along the goal line. Not quite wide enough, not quite fast enough. */
-export const keeperAt = (clock: number) => byId.play.z + Math.sin(clock * 1.25) * 1.75
+export const keeperAt = (clock: number) => byId.play.z + (Number.isFinite(clock) ? Math.sin(clock * 1.25) * 1.75 : 0)
