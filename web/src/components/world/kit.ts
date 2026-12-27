@@ -10,7 +10,7 @@ const TILE = 0.55
 
 /** Projects texture coordinates straight onto each face, so the grain is one size everywhere. */
 export function boxUv(geometry: THREE.BufferGeometry, scale = TILE): THREE.BufferGeometry {
-  const safeScale = Number.isFinite(scale) ? scale : TILE
+  const safeScale = Number.isFinite(scale) && scale > 0 ? scale : TILE
   const g = geometry.index ? geometry.toNonIndexed() : geometry
   const p = g.getAttribute('position')
   if (!p) return g
@@ -58,10 +58,16 @@ export class Batch {
   /** Applied to everything added, so props can be built around their own origin. */
   readonly at = new THREE.Matrix4()
 
-  add(material: MaterialName, geometry: THREE.BufferGeometry, color: THREE.ColorRepresentation, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0, gain = 1) {
+  private pushGeometry(
+    material: MaterialName,
+    geometry: THREE.BufferGeometry,
+    owned: boolean,
+    color: THREE.ColorRepresentation,
+    x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0, gain = 1,
+  ) {
     const srcPos = geometry.getAttribute('position')
     if (!srcPos || srcPos.count === 0) return this
-    const g = geometry.index ? geometry.toNonIndexed() : geometry.clone()
+    const g = geometry.index ? geometry.toNonIndexed() : owned ? geometry : geometry.clone()
     if (!g.getAttribute('normal')) g.computeVertexNormals()
     if (!g.getAttribute('uv')) boxUv(g)
     const c = new THREE.Color(color).multiplyScalar(Math.max(0, finiteOr(gain, 1)))
@@ -80,8 +86,12 @@ export class Batch {
     return this
   }
 
+  add(material: MaterialName, geometry: THREE.BufferGeometry, color: THREE.ColorRepresentation, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0, gain = 1) {
+    return this.pushGeometry(material, geometry, false, color, x, y, z, rx, ry, rz, gain)
+  }
+
   box(material: MaterialName, color: THREE.ColorRepresentation, w: number, h: number, d: number, x = 0, y = 0, z = 0, ry = 0, rx = 0, rz = 0) {
-    return this.add(material, chamfer(w, h, d, 0.04), color, x, y, z, rx, ry, rz)
+    return this.pushGeometry(material, chamfer(w, h, d, 0.04), true, color, x, y, z, rx, ry, rz)
   }
 
   geometry(material: MaterialName) {
@@ -151,5 +161,11 @@ export class Blocks {
     mesh.castShadow = this.shadows
     mesh.receiveShadow = true
     return mesh
+  }
+
+  clear() {
+    this.at.length = 0
+    this.colors.length = 0
+    return this
   }
 }
