@@ -15,6 +15,9 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Iterable, Mapping
+import itertools
+import json
 import sys
 from typing import Any, NoReturn
 
@@ -99,12 +102,35 @@ def parser() -> argparse.ArgumentParser:
     return root
 
 
-def main(argv: list[str]) -> int:
-    if not isinstance(argv, (list, tuple)) or not all(isinstance(arg, str) for arg in argv):
-        hand.emit({"ok": False, "error": "bad arguments to hands/story"})
-        return 1
+_MAX_ARGV = 64
+
+
+def _safe_emit(obj: Mapping[str, Any]) -> None:
     try:
-        return hand.run("story", parser(), list(argv))
+        sys.stdout.write(json.dumps(obj, ensure_ascii=False, sort_keys=True) + "\n")
+        sys.stdout.flush()
     except UnicodeEncodeError:
-        hand.emit({"ok": False, "error": "bad arguments to hands/story"})
+        sys.stdout.write(json.dumps(obj, ensure_ascii=True, sort_keys=True) + "\n")
+        sys.stdout.flush()
+
+
+def main(argv: Iterable[str]) -> int:
+    try:
+        if isinstance(argv, (str, bytes, bytearray, Mapping)) or not isinstance(argv, Iterable):
+            _safe_emit({"ok": False, "error": "bad arguments to hands/story"})
+            return 1
+        items = list(itertools.islice(iter(argv), _MAX_ARGV + 1))
+        if len(items) > _MAX_ARGV or not all(isinstance(arg, str) for arg in items):
+            _safe_emit({"ok": False, "error": "bad arguments to hands/story"})
+            return 1
+        original_emit = hand.emit
+        hand.emit = _safe_emit  # type: ignore[assignment]
+        try:
+            return hand.run("story", parser(), items)
+        except UnicodeEncodeError:
+            _safe_emit({"ok": False, "error": "bad arguments to hands/story"})
+            return 1
+        finally:
+            hand.emit = original_emit  # type: ignore[assignment]
+    except BrokenPipeError:
         return 1
