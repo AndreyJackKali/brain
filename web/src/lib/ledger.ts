@@ -83,6 +83,20 @@ export const LANE_META: Record<Lane, { name: string; blurb: string }> = {
 
 export const LANES: Lane[] = ['mascot', 'brain']
 const ROLES = new Set<LedgerMessage['role']>(['user', 'assistant', 'tool'])
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+const ISO_TIMESTAMP = /^(\d{4}-\d{2}-\d{2})T([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d)(?:\.\d{1,9})?)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/
+
+function isRealCalendarDate(isoDate: string): boolean {
+  const d = new Date(`${isoDate}T00:00:00Z`)
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === isoDate
+}
+
+function isValidIsoTimestamp(v: unknown): v is string {
+  if (typeof v !== 'string') return false
+  const match = ISO_TIMESTAMP.exec(v)
+  if (!match || !isRealCalendarDate(match[1])) return false
+  return Number.isFinite(Date.parse(v))
+}
 
 export function zeroTokens(): Tokens {
   return { input: 0, output: 0, reasoning: 0, cached: 0, total: 0 }
@@ -115,6 +129,10 @@ function isWholeCount(v: unknown): v is number {
   return typeof v === 'number' && Number.isSafeInteger(v) && v >= 0
 }
 
+function isOptionalString(v: unknown): v is string | undefined {
+  return v === undefined || typeof v === 'string'
+}
+
 function isValidTokens(v: unknown): v is Tokens {
   if (!isPlainObject(v)) return false
   return (
@@ -123,14 +141,16 @@ function isValidTokens(v: unknown): v is Tokens {
     && isWholeCount(v.reasoning)
     && isWholeCount(v.cached)
     && isWholeCount(v.total)
+    && v.cached <= v.input
+    && v.reasoning <= v.output
   )
 }
 
 function isValidLaneTotals(v: unknown): v is LaneTotals {
   if (!isPlainObject(v)) return false
   if (!isWholeCount(v.calls) || !isValidTokens(v.tokens)) return false
-  if (v.first !== undefined && typeof v.first !== 'string') return false
-  if (v.last !== undefined && typeof v.last !== 'string') return false
+  if (v.first !== undefined && !isValidIsoTimestamp(v.first)) return false
+  if (v.last !== undefined && !isValidIsoTimestamp(v.last)) return false
   return true
 }
 
@@ -139,7 +159,7 @@ export function isValidTotals(v: unknown): v is Totals {
   const lanes = v.lanes
   if (!LANES.every((lane) => Object.hasOwn(lanes, lane) && isValidLaneTotals(lanes[lane]))) return false
   for (const key of Object.keys(v.sources)) {
-    if (!isValidLaneTotals(v.sources[key])) return false
+    if (!key.trim() || FORBIDDEN_KEYS.has(key) || !isValidLaneTotals(v.sources[key])) return false
   }
   return true
 }
@@ -153,11 +173,21 @@ function isValidLedgerMessage(v: unknown): v is LedgerMessage {
 
 function isValidInference(v: unknown): v is Inference {
   if (!isPlainObject(v)) return false
-  if (typeof v.id !== 'string' || !v.id) return false
-  if (typeof v.at !== 'string' || Number.isNaN(Date.parse(v.at))) return false
+  if (typeof v.id !== 'string' || !v.id.trim()) return false
+  if (!isValidIsoTimestamp(v.at)) return false
   if (v.lane !== 'mascot' && v.lane !== 'brain') return false
-  if (typeof v.source !== 'string' || !v.source) return false
-  if (typeof v.model !== 'string' || !v.model) return false
+  if (typeof v.source !== 'string' || !v.source.trim()) return false
+  if (typeof v.model !== 'string' || !v.model.trim()) return false
+  if (
+    !isOptionalString(v.kind)
+    || !isOptionalString(v.reasoning)
+    || !isOptionalString(v.output)
+    || !isOptionalString(v.responseId)
+    || !isOptionalString(v.digest)
+    || !isOptionalString(v.promptDigest)
+  ) {
+    return false
+  }
   if (!isValidTokens(v.tokens)) return false
   if (v.input !== undefined && (!Array.isArray(v.input) || !v.input.every(isValidLedgerMessage))) return false
   if (v.durationMs !== undefined && (typeof v.durationMs !== 'number' || !Number.isFinite(v.durationMs) || v.durationMs < 0)) {
@@ -168,7 +198,7 @@ function isValidInference(v: unknown): v is Inference {
 
 function isValidLedgerPayload(body: unknown): body is LedgerFeed {
   if (!isPlainObject(body)) return false
-  if (typeof body.generatedAt !== 'string' || Number.isNaN(Date.parse(body.generatedAt))) return false
+  if (!isValidIsoTimestamp(body.generatedAt)) return false
   if (!isValidTotals(body.totals)) return false
   if (!Array.isArray(body.entries) || !body.entries.every(isValidInference)) return false
   return true
@@ -176,7 +206,7 @@ function isValidLedgerPayload(body: unknown): body is LedgerFeed {
 
 function sortedLaneTimes(totals: Totals, field: 'first' | 'last'): string[] {
   return LANES.map((lane) => totals.lanes[lane]?.[field])
-    .filter((v): v is string => typeof v === 'string' && v.length > 0)
+    .filter((v): v is string => isValidIsoTimestamp(v))
     .map((raw) => ({ raw, ms: Date.parse(raw) }))
     .filter((item) => Number.isFinite(item.ms))
     .sort((a, b) => a.ms - b.ms || a.raw.localeCompare(b.raw))
