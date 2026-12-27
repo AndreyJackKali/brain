@@ -69,12 +69,24 @@ def png(series: dict[str, list[tuple[float, float]]], width: int = 720, height: 
         points = [(0.0, 0.0), (1.0, 1.0)]
     xmin = min(0.0, min(x for x, _ in points))
     xmax = max((x for x, _ in points if x > 0), default=1.0)
-    xspan = (xmax - xmin) or 1.0
-    ymin, ymax = min(y for _, y in points) - 0.05, max(y for _, y in points) + 0.05
+    xhi = xmax if xmax > xmin else xmin + 1.0
+    raw_ymin = min(y for _, y in points)
+    raw_ymax = max(y for _, y in points)
+    ymin = raw_ymin - 0.05 if math.isfinite(raw_ymin - 0.05) else raw_ymin
+    ymax = raw_ymax + 0.05 if math.isfinite(raw_ymax + 0.05) else raw_ymax
+
+    def _ratio(v: float, lo: float, hi: float) -> float:
+        span = hi - lo
+        if math.isfinite(span):
+            return (v - lo) / (span or 1.0)
+        half_span = (hi * 0.5 - lo * 0.5) or 0.5
+        return (v * 0.5 - lo * 0.5) / half_span
 
     def at(x, y):
-        return (margin + int((width - 2 * margin) * (x - xmin) / xspan),
-                height - margin - int((height - 2 * margin) * (y - ymin) / ((ymax - ymin) or 1.0)))
+        rx = min(1.0, max(0.0, _ratio(x, xmin, xhi)))
+        ry = min(1.0, max(0.0, _ratio(y, ymin, ymax)))
+        return (margin + int((width - 2 * margin) * rx),
+                height - margin - int((height - 2 * margin) * ry))
 
     def line(a, b, colour):
         (x0, y0), (x1, y1) = a, b
@@ -175,7 +187,7 @@ def block_at(config: dict, tokenizer_json: str) -> dict:
     (or a handle) at all."""
     if not os.path.isfile(tokenizer_json):
         return config
-    with open(tokenizer_json, encoding="utf-8") as fh:
+    with open(tokenizer_json, encoding="utf-8-sig") as fh:
         data = json.load(fh)
     if not isinstance(data, dict):
         return config
@@ -209,9 +221,9 @@ def embed_template(release: str, bundle: str) -> None:
     jinja, tpath = os.path.join(release, "chat_template.jinja"), os.path.join(bundle, "tokenizer_config.json")
     if not (os.path.isfile(jinja) and os.path.isfile(tpath)):
         return
-    with open(jinja, encoding="utf-8") as fh:
+    with open(jinja, encoding="utf-8-sig") as fh:
         template = fh.read()
-    with open(tpath, encoding="utf-8") as fh:
+    with open(tpath, encoding="utf-8-sig") as fh:
         config = json.load(fh)
     config["chat_template"] = template
     for key in ("is_local", "local_files_only"):
@@ -269,7 +281,7 @@ def _check_release_inputs(run: str, release: str) -> None:
         src = os.path.join(release, json_file)
         if os.path.isfile(src):
             try:
-                with open(src, encoding="utf-8") as fh:
+                with open(src, encoding="utf-8-sig") as fh:
                     parsed = json.load(fh)
             except (OSError, ValueError) as exc:
                 sys.exit(f"{release} has a damaged {json_file} ({exc}); the bundle is as it was")
@@ -278,17 +290,30 @@ def _check_release_inputs(run: str, release: str) -> None:
     jinja = os.path.join(release, "chat_template.jinja")
     if os.path.isfile(jinja):
         try:
-            with open(jinja, encoding="utf-8") as fh:
+            with open(jinja, encoding="utf-8-sig") as fh:
                 fh.read()
         except (OSError, ValueError) as exc:
             sys.exit(f"{release} has a damaged chat_template.jinja ({exc}); the bundle is as it was")
+
+
+def _check_bundle_target(bundle: str) -> None:
+    norm_bundle = os.path.normpath(bundle)
+    if os.path.islink(bundle) or os.path.islink(norm_bundle):
+        sys.exit(f"bundle {bundle} must not be a symbolic link")
+    if os.path.exists(norm_bundle) and not os.path.isdir(norm_bundle):
+        sys.exit(f"bundle {bundle} exists and is not a directory")
+    data_dir = os.path.join(norm_bundle, "data")
+    if os.path.islink(data_dir):
+        sys.exit(f"bundle {bundle}/data must not be a symbolic link")
+    if os.path.exists(data_dir) and not os.path.isdir(data_dir):
+        sys.exit(f"bundle {bundle} has a non-directory at data; expected a directory")
 
 
 def read_records(run: str) -> tuple[list[dict[str, str]], str, Any]:
     """RUN's loss rows, samples.txt and run.json, all read before the bundle is touched."""
     def record(name: str) -> Any:
         try:
-            with open(os.path.join(run, name), encoding="utf-8", newline="" if name.endswith(".csv") else None) as fh:
+            with open(os.path.join(run, name), encoding="utf-8-sig", newline="" if name.endswith(".csv") else None) as fh:
                 return list(csv.DictReader(fh)) if name.endswith(".csv") else json.load(fh)
         except (OSError, ValueError, csv.Error) as exc:
             sys.exit(f"{run} has a damaged {name} ({exc}); the bundle is as it was")
@@ -305,6 +330,7 @@ def main(run: str, bundle: str) -> None:
         sys.exit("usage: python3 -I make_release.py RUN_DIR BUNDLE_DIR")
     release = os.path.join(run, "release")
     _check_release_inputs(run, release)
+    _check_bundle_target(bundle)
     for needed in ("run.json", "evals.json", "gen.json", "loss.csv", "release/model.safetensors"):
         if not os.path.isfile(os.path.join(run, needed)):
             sys.exit(f"{run} has no {needed}: the run hasn't finished (run train.py again until it says done)")
@@ -337,7 +363,7 @@ def main(run: str, bundle: str) -> None:
     gpath = os.path.join(bundle, "generation_config.json")
     seed_config = {}
     if os.path.isfile(gpath):
-        with open(gpath, encoding="utf-8") as fh:
+        with open(gpath, encoding="utf-8-sig") as fh:
             loaded = json.load(fh)
             if isinstance(loaded, dict):
                 seed_config = loaded
