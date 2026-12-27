@@ -43,7 +43,7 @@ def setup(text: str) -> str:
 
 
 def first_line(text: str) -> str:
-    return text.split("\n", 1)[0].strip()
+    return text.replace("\r\n", "\n").replace("\r", "\n").split("\n", 1)[0].strip()
 
 
 def sentences(text: str, n: int) -> str:
@@ -94,7 +94,7 @@ def with_system(template: str | None) -> str | None:
 
 _EMOJI_UNIT = r"[\U0001F300-\U0001FAFF\u2600-\u27BF](?:\ufe0f|[\U0001F3FB-\U0001F3FF])?"
 OPENER = re.compile(rf"^(?:{_EMOJI_UNIT}(?:\u200d{_EMOJI_UNIT})*\s*)+")
-VOCATIVE = re.compile(r",\s*a holder(?=[.,!?]|$)", re.IGNORECASE)
+VOCATIVE = re.compile(r",\s*a holder(?=[.,!?]|$)", re.IGNORECASE | re.MULTILINE)
 HASHTAG = re.compile(r"(?:^|\s)#\w+")
 EXPLICIT = re.compile(r"\b(thigh\w*|assbone|breast\w*|nipple\w*|"
                       # not a cockroach, a cockpit, a cocktail, a cockatoo or cocky
@@ -118,26 +118,31 @@ def _strip_hashtag(match: re.Match[str]) -> str:
     return "\n" if "\n" in lead else ""
 
 
-def tidy(text: str) -> str:
-    text = text.strip()
-    # "#1" is a rank and "#843" an issue: digits alone never make a hashtag.
-    # Keep stripping leading emoji openers and leading dashes whenever removing
-    # an opening hashtag or dash exposes another emoji opener behind it.
-    text = HASHTAG.sub(_strip_hashtag, text)
-    text = re.sub(r"\n[ \t]+", "\n", text).strip()
+def _tidy_line(line: str) -> str:
+    line = line.strip()
     while True:
-        nxt = OPENER.sub("", text).strip()
+        nxt = OPENER.sub("", line).strip()
         nxt = re.sub(r"^(?:[\u2014\u2013]\s*)+", "", nxt).strip()
-        if nxt == text:
+        if nxt == line:
             break
-        text = nxt
+        line = nxt
+    line = VOCATIVE.sub("", line)
+    line = re.sub(r"(?:\s*[\u2014\u2013])+$", "", line)
+    line = re.sub(r"([,.;:!?])(?:\s*[\u2014\u2013])+\s*", r"\1 ", line)
+    line = re.sub(r"(?:[ \t]*[\u2014\u2013])+[ \t]*", ", ", line)
+    return re.sub(r"[ \t]{2,}", " ", line).strip()
+
+
+def tidy(text: str) -> str:
+    text = text.replace("\r\n", "\n").replace("\r", "\n").strip()
+    # "#1" is a rank and "#843" an issue: digits alone never make a hashtag.
+    # Keep stripping leading emoji openers and leading dashes on each preserved
+    # line whenever removing an opening hashtag or dash exposes another opener.
+    text = HASHTAG.sub(_strip_hashtag, text)
     text = VOCATIVE.sub("", text)
-    text = re.sub(r"(?:\s*[\u2014\u2013])+$", "", text)
-    text = re.sub(r"([,.;:!?])(?:\s*[\u2014\u2013])+\s*", r"\1 ", text)
-    text = re.sub(r"(?:[ \t]*[\u2014\u2013])+[ \t]*", ", ", text)
-    text = re.sub(r"[ \t]{2,}", " ", text)
-    text = re.sub(r" *\n *", "\n", text)
-    return re.sub(r"\n{2,}", " ", text).strip()
+    lines = [_tidy_line(line) for line in text.split("\n")]
+    joined = "\n".join(lines).strip()
+    return re.sub(r"\n{2,}", " ", joined).strip()
 
 
 def explicit(text: str) -> bool:
