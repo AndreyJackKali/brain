@@ -6,6 +6,7 @@ const CELL = 0.5
 const REACH = 160
 const SIZE = REACH * 2 + 1
 const WIDE = 0.46
+const MAX_COORD = (REACH + 3) * CELL
 
 /** 0 not looked at yet, 1 clear, 2 not. Filled in as it is needed. */
 const known = new Uint8Array(SIZE * SIZE)
@@ -29,22 +30,30 @@ const straight = (ax: number, az: number, bx: number, bz: number) => {
 
 /** The nearest clear cell to a point. */
 function snap(x: number, z: number): [number, number] | null {
-  if (!Number.isFinite(x) || !Number.isFinite(z)) return null
+  if (!Number.isFinite(x) || !Number.isFinite(z) || Math.abs(x) > MAX_COORD || Math.abs(z) > MAX_COORD) return null
   const ci = Math.round(x / CELL)
   const ck = Math.round(z / CELL)
-  let best: [number, number] | null = null
-  let near = Infinity
+  const standable = canStand(x, z, WIDE)
+  let bestSight: [number, number] | null = null
+  let nearSight = Infinity
+  let bestAny: [number, number] | null = null
+  let nearAny = Infinity
   for (let i = ci - 3; i <= ci + 3; i++) for (let k = ck - 3; k <= ck + 3; k++) {
-    const d = Math.hypot(i * CELL - x, k * CELL - z)
-    if (d < near && clear(i, k)) { near = d; best = [i, k] }
+    if (!clear(i, k)) continue
+    const gx = i * CELL
+    const gz = k * CELL
+    const d = Math.hypot(gx - x, gz - z)
+    if (d < nearAny) { nearAny = d; bestAny = [i, k] }
+    if (standable && d < nearSight && straight(gx, gz, x, z)) { nearSight = d; bestSight = [i, k] }
   }
-  return best
+  return bestSight ?? bestAny
 }
 
 const STEPS = [[1, 0, 1], [-1, 0, 1], [0, 1, 1], [0, -1, 1], [1, 1, Math.SQRT2], [1, -1, Math.SQRT2], [-1, 1, Math.SQRT2], [-1, -1, Math.SQRT2]] as const
 
 /** The corners to walk to get from one point to another, the last being the end itself. Empty when there is no way. */
 export function findPath(from: readonly [number, number], to: readonly [number, number]): [number, number][] {
+  if (!Array.isArray(from) || !Array.isArray(to) || from.length < 2 || to.length < 2) return []
   const a = snap(from[0], from[1])
   const b = snap(to[0], to[1])
   if (!a || !b) return []
@@ -101,7 +110,11 @@ export function findPath(from: readonly [number, number], to: readonly [number, 
   }
   if (goal !== id(a[0], a[1]) && !came.has(goal)) return []
   const cells: [number, number][] = []
-  if (canStand(to[0], to[1], WIDE) && (to[0] !== b[0] * CELL || to[1] !== b[1] * CELL)) {
+  if (
+    canStand(to[0], to[1], WIDE)
+    && (to[0] !== b[0] * CELL || to[1] !== b[1] * CELL)
+    && straight(b[0] * CELL, b[1] * CELL, to[0], to[1])
+  ) {
     cells.push([to[0], to[1]])
   }
   for (let n: number | undefined = goal; n !== undefined; n = came.get(n)) cells.push([((n % SIZE) - REACH) * CELL, (Math.floor(n / SIZE) - REACH) * CELL])
