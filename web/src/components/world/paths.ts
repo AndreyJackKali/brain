@@ -64,7 +64,7 @@ export function findPath(from: readonly [number, number], to: readonly [number, 
     return [[normZero(to[0]), normZero(to[1])]]
   }
   const a = snap(from[0], from[1], true)
-  const b = snap(to[0], to[1], false)
+  const b = snap(to[0], to[1], true)
   if (!a || !b) return []
   const id = (i: number, k: number) => (k + REACH) * SIZE + i + REACH
   const goal = id(b[0], b[1])
