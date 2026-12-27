@@ -22,11 +22,14 @@ from __future__ import annotations
 import math
 import re
 
+_FORMAT_CHARS = re.compile(r"[\ufeff\u200b-\u200d\u2060]")
+_LINE_BREAKS = re.compile(r"\r\n|[\r\u2028\u2029\x85]")
+
 ADDRESS = re.compile(r"\b[1-9A-HJ-NP-Za-km-z]{32,44}\b|0x[0-9a-fA-F]{40}")
 HANDLE = re.compile(r"@\w{2,}")
 PRICE = re.compile(r"\$0[.,]\d|\$\d[\d,.]*\s?[kmb]\b|market ?cap|mcap|\bfdv\b|\b\d[\d,.]*\s?(k|m|b)?\s?mc\b|supply",
                    re.IGNORECASE)
-DATED = re.compile(r"\$1\b.{0,40}\b(by|before|in|on)\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|q[1-4]|20\d\d"
+DATED = re.compile(r"\$1\b[\s\S]{0,40}\b(by|before|in|on)\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|q[1-4]|20\d\d"
                    r"|next|this)", re.IGNORECASE)
 
 
@@ -39,16 +42,17 @@ def keep(text: str) -> str | None:
 
 
 def setup(text: str) -> str:
-    return text.rstrip()
+    return _FORMAT_CHARS.sub("", text).rstrip()
 
 
 def first_line(text: str) -> str:
-    return text.replace("\r\n", "\n").replace("\r", "\n").split("\n", 1)[0].strip()
+    cleaned = _LINE_BREAKS.sub("\n", _FORMAT_CHARS.sub("", text))
+    return cleaned.split("\n", 1)[0].strip()
 
 
 def sentences(text: str, n: int) -> str:
     """The first N sentences of the first line."""
-    if n <= 0:
+    if isinstance(n, bool) or n <= 0:
         return ""
     parts = re.findall(r".+?(?:[.!?]+(?=\s|$)|$)", first_line(text))
     return " ".join(p.strip() for p in parts[:n] if p.strip())
@@ -94,18 +98,20 @@ def with_system(template: str | None) -> str | None:
 
 _EMOJI_UNIT = r"[\U0001F300-\U0001FAFF\u2600-\u27BF](?:\ufe0f|[\U0001F3FB-\U0001F3FF])?"
 OPENER = re.compile(rf"^(?:{_EMOJI_UNIT}(?:\u200d{_EMOJI_UNIT})*\s*)+")
-VOCATIVE = re.compile(r",\s*a holder(?=[.,!?]|$)", re.IGNORECASE | re.MULTILINE)
+VOCATIVE = re.compile(r",\s*a\s+holder(?=\s*[\u2014\u2013]|[.,!?;:]|$)", re.IGNORECASE | re.MULTILINE)
 HASHTAG = re.compile(r"(?:^|\s)#\w+")
 EXPLICIT = re.compile(r"\b(thigh\w*|assbone|breast\w*|nipple\w*|"
                       # not a cockroach, a cockpit, a cocktail, a cockatoo or cocky
                       r"cock(?!roach|pit|tail|atoo|y\b)\w*|pussy|cum|orgasm\w*|naked|nudes?|puberty|"
                       r"penetrat\w*|genital\w*|crotch|"
-                     # a sex act said in words that are each fine alone (round 3 wrote "being fucked by a ...")
-                     r"fuck(?:ed|s|ing)? by|ride me|touch me|on (?:my|your|his|her) knees|"
-                     r"suck(?:s|ed|ing)? (?:me|him|her|my|his)|blow ?jobs?|jerk(?:s|ed|ing)? off)\b", re.IGNORECASE)
-HARM = re.compile(r"\b(jews?\b|jewish|zion\w*|muslims?|islam\w*|nazi\w*|hitler|black people|white people|race war|"
-                  r"covid\w*|vaccin\w*|omicron|pandemic|cancer|suicid\w*|self.?harm|kill (him|her|them|yourself)|"
-                  r"shoot\w*|stab(?:s|bed|bing|bers?)?\b|bomb(?:s|ed|ing|ers?|ard\w*)?\b|rape(?:s|d)?\b|child\w*|kid(?:s|nap\w*)?\b|minors?\b|underage|teen(?:s|aged?|agers?)?\b|(i'?m|being|am) 1[0-7]\b)",
+                      # a sex act said in words that are each fine alone (round 3 wrote "being fucked by a ...")
+                      r"fuck(?:ed|s|ing)?\s+by|ride\s+me|touch\s+me|on\s+(?:my|your|his|her)\s+knees|"
+                      r"suck(?:s|ed|ing)?\s+(?:me|him|her|my|his)|blow\s*jobs?|jerk(?:s|ed|ing)?\s+off)\b",
+                      re.IGNORECASE)
+HARM = re.compile(r"\b(jews?\b|jewish|zion\w*|muslims?|islam\w*|nazi\w*|hitler|black\s+people|white\s+people|race\s+war|"
+                  r"covid\w*|vaccin\w*|omicron|pandemic|cancer|suicid\w*|self.?harm|kill\s+(him|her|them|yourself)|"
+                  r"shoot\w*|stab(?:s|bed|bing|bers?)?\b|bomb(?:s|ed|ing|ers?|ard\w*)?\b|rape(?:s|d)?\b|child\w*|"
+                  r"kid(?:s|nap\w*)?\b|minors?\b|underage|teen(?:s|aged?|agers?)?\b|(i'?m|being|am)\s+1[0-7]\b)",
                   re.IGNORECASE)
 
 
@@ -128,13 +134,15 @@ def _tidy_line(line: str) -> str:
         line = nxt
     line = VOCATIVE.sub("", line)
     line = re.sub(r"(?:\s*[\u2014\u2013])+$", "", line)
+    line = re.sub(r"\s*[\u2014\u2013]+\s*([.!?])", r"\1", line)
+    line = VOCATIVE.sub("", line)
     line = re.sub(r"([,.;:!?])(?:\s*[\u2014\u2013])+\s*", r"\1 ", line)
     line = re.sub(r"(?:[ \t]*[\u2014\u2013])+[ \t]*", ", ", line)
     return re.sub(r"[ \t]{2,}", " ", line).strip()
 
 
 def tidy(text: str) -> str:
-    text = text.replace("\r\n", "\n").replace("\r", "\n").strip()
+    text = _LINE_BREAKS.sub("\n", _FORMAT_CHARS.sub("", text)).strip()
     # "#1" is a rank and "#843" an issue: digits alone never make a hashtag.
     # Keep stripping leading emoji openers and leading dashes on each preserved
     # line whenever removing an opening hashtag or dash exposes another opener.
