@@ -22,34 +22,43 @@ function struts(radius: number, detail: number, thick: number, material: THREE.M
     })
   }
   source.dispose()
-  const bars = new THREE.InstancedMesh(new THREE.CylinderGeometry(thick, thick, 1, 6), material, edges.size)
+  const barGeo = new THREE.CylinderGeometry(thick, thick, 1, 6)
+  const bars = new THREE.InstancedMesh(barGeo, material, edges.size)
   const m = new THREE.Matrix4()
   const q = new THREE.Quaternion()
   const up = new THREE.Vector3(0, 1, 0)
   ;[...edges.values()].forEach(([a, b], i) => {
     const along = b.clone().sub(a)
-    m.compose(a.clone().add(b).multiplyScalar(0.5), q.setFromUnitVectors(up, along.clone().normalize()), new THREE.Vector3(1, along.length(), 1))
+    const len = along.length()
+    if (len > 1e-6) q.setFromUnitVectors(up, along.clone().divideScalar(len))
+    else q.identity()
+    m.compose(a.clone().add(b).multiplyScalar(0.5), q, new THREE.Vector3(1, len, 1))
     bars.setMatrixAt(i, m)
   })
-  const knots = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(thick * 2.3, 0), material, joints.size)
+  bars.instanceMatrix.needsUpdate = true
+  const knotGeo = new THREE.IcosahedronGeometry(thick * 2.3, 0)
+  const knots = new THREE.InstancedMesh(knotGeo, material, joints.size)
   ;[...joints.values()].forEach((v, i) => knots.setMatrixAt(i, m.makeTranslation(v.x, v.y, v.z)))
+  knots.instanceMatrix.needsUpdate = true
   const group = new THREE.Group()
   group.add(bars, knots)
-  return group
+  return { group, geometries: [barGeo, knotGeo] }
 }
 
 export interface Cage {
   group: THREE.Group
   /** Shows the other cages, for the way out. */
   outside(on: boolean): void
+  /** Releases GPU geometries and materials owned by the cage. */
+  dispose(): void
 }
 
 export function buildCage(shared: Shared): Cage {
   const group = new THREE.Group()
   const iron = new THREE.MeshStandardMaterial({ color: '#5b6478', metalness: 0.8, roughness: 0.42, emissive: '#1a3a58', emissiveIntensity: 0.9, fog: false })
-  const bars = struts(CAGE_RADIUS, 3, 0.38, iron)
-  bars.position.copy(CAGE_CENTRE)
-  group.add(bars)
+  const builtStruts = struts(CAGE_RADIUS, 3, 0.38, iron)
+  builtStruts.group.position.copy(CAGE_CENTRE)
+  group.add(builtStruts.group)
 
   // The sky: triangular panes of falling code. Seen from inside only.
   const shell = new THREE.IcosahedronGeometry(CAGE_RADIUS + 1.5, 3)
@@ -58,7 +67,7 @@ export function buildCage(shared: Shared): Cage {
   const random = seeded(8)
   for (let i = 0; i < count; i += 3) pane.fill(random(), i, i + 3)
   shell.setAttribute('aPane', new THREE.BufferAttribute(pane, 1))
-  const sky = new THREE.Mesh(shell, new THREE.ShaderMaterial({
+  const skyMat = new THREE.ShaderMaterial({
     uniforms: shared,
     side: THREE.BackSide,
     vertexShader: 'attribute float aPane; varying float vPane; varying vec3 vAt; void main(){ vPane=aPane; vAt=position; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }',
@@ -81,21 +90,27 @@ export function buildCage(shared: Shared): Cage {
         vec3 code=mix(vec3(0.03,0.26,0.36),vec3(0.04,0.55,0.2),uAwake);
         gl_FragColor=vec4(night+code*ink*lit*band*flick*0.75,1.0);
       }`,
-  }))
+  })
+  const sky = new THREE.Mesh(shell, skyMat)
   sky.position.copy(CAGE_CENTRE)
   group.add(sky)
 
   // Everyone else's. Each one glows a little, because each one has somebody in it.
   const far = new THREE.Group()
-  const lines = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(CAGE_RADIUS, 2), new THREE.MeshBasicMaterial({ color: new THREE.Color(0.04, 0.15, 0.26), wireframe: true, transparent: true, opacity: 0.5 }), 160)
-  const glows = new THREE.InstancedMesh(new THREE.OctahedronGeometry(9, 0), new THREE.MeshBasicMaterial(), 160)
+  const lineGeo = new THREE.IcosahedronGeometry(CAGE_RADIUS, 2)
+  const lineMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.04, 0.15, 0.26), wireframe: true, transparent: true, opacity: 0.5 })
+  const lines = new THREE.InstancedMesh(lineGeo, lineMat, 160)
+  const glowGeo = new THREE.OctahedronGeometry(9, 0)
+  const glowMat = new THREE.MeshBasicMaterial()
+  const glows = new THREE.InstancedMesh(glowGeo, glowMat, 160)
   const m = new THREE.Matrix4()
   const tint = ['#ffd23d', '#4cc9ff', '#6fdc3c', '#b06bff', '#ffa02e'].map((c) => new THREE.Color(c).multiplyScalar(1.6))
   let n = 0
   for (let x = -6; x <= 6 && n < 160; x++) {
     for (let z = -6; z <= 5 && n < 160; z++) {
       if (x === 0 && z === 0) continue
-      m.makeTranslation((x + (z % 2) * 0.5) * 235, CAGE_CENTRE.y + (random() - 0.5) * 70, CAGE_CENTRE.z + z * 208)
+      const stagger = ((z % 2) + 2) % 2
+      m.makeTranslation((x + stagger * 0.5) * 235, CAGE_CENTRE.y + (random() - 0.5) * 70, CAGE_CENTRE.z + z * 208)
       lines.setMatrixAt(n, m)
       glows.setMatrixAt(n, m)
       glows.setColorAt(n, tint[Math.floor(random() * tint.length)])
@@ -103,9 +118,24 @@ export function buildCage(shared: Shared): Cage {
     }
   }
   lines.count = glows.count = n
+  lines.instanceMatrix.needsUpdate = glows.instanceMatrix.needsUpdate = true
+  if (glows.instanceColor) glows.instanceColor.needsUpdate = true
   lines.frustumCulled = glows.frustumCulled = false
   far.add(lines, glows)
   far.visible = false
   group.add(far)
-  return { group, outside: (on) => { far.visible = on } }
+
+  let disposed = false
+  const ownedGeometries: THREE.BufferGeometry[] = [...builtStruts.geometries, shell, lineGeo, glowGeo]
+  const ownedMaterials: THREE.Material[] = [iron, skyMat, lineMat, glowMat]
+  return {
+    group,
+    outside: (on) => { far.visible = Boolean(on) },
+    dispose: () => {
+      if (disposed) return
+      disposed = true
+      for (const geo of ownedGeometries) geo.dispose()
+      for (const mat of ownedMaterials) mat.dispose()
+    },
+  }
 }
