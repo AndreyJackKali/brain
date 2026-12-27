@@ -13,6 +13,7 @@ const STROLL = 3.9
 const HURRY = 6.6
 /** Nearer than this and I look at you, not at the screen. */
 export const POLITE = 3.4
+const MAX_TRAIL = 160
 
 const turnTo = (from: number, to: number, most: number) => {
   const base = Number.isFinite(from) ? from : 0
@@ -22,7 +23,15 @@ const turnTo = (from: number, to: number, most: number) => {
 }
 
 export function createTeeny({ body, fonts, now = () => Date.now() }: { body: ReturnType<typeof buildTeeny>; fonts: Fonts; now?: () => number }) {
-  let shift: Shift = shiftAt(now())
+  const safeNow = () => {
+    try {
+      const value = now()
+      return Number.isFinite(value) ? value : 0
+    } catch {
+      return 0
+    }
+  }
+  let shift: Shift = shiftAt(safeNow())
   let path: [number, number][] = []
   /** Which shift `path` leads to. */
   let bound = ''
@@ -94,7 +103,10 @@ export function createTeeny({ body, fonts, now = () => Date.now() }: { body: Ret
     }
     path = []
     const tail = trail[trail.length - 1]
-    if (!tail || Math.hypot(tail[0] - px, tail[1] - pz) > 0.35) trail.push([px, pz])
+    if (!tail || Math.hypot(tail[0] - px, tail[1] - pz) > 0.35) {
+      trail.push([px, pz])
+      if (trail.length > MAX_TRAIL) trail.shift()
+    }
     while (trail.length > 1 && Math.hypot(trail[0][0] - me.x, trail[0][1] - me.z) < 0.3) trail.shift()
     if (gap > 1.9 && Math.hypot(trail[0][0] - me.x, trail[0][1] - me.z) > 0.02) step(trail[0][0], trail[0][1], Math.min(HURRY * 1.45, 2 + (gap - 1.9) * 3.2), dt)
     else {
@@ -120,7 +132,7 @@ export function createTeeny({ body, fonts, now = () => Date.now() }: { body: Ret
       following = false
     },
     follow(on: boolean) {
-      following = on
+      following = Boolean(on)
       hello = 0
       path = []
       trail = []
@@ -131,6 +143,7 @@ export function createTeeny({ body, fonts, now = () => Date.now() }: { body: Ret
     fetch() {
       ;[me.x, me.z] = HELLO
       me.speed = 0
+      hello = 0
       path = []
       trail = []
       bound = ''
@@ -141,7 +154,15 @@ export function createTeeny({ body, fonts, now = () => Date.now() }: { body: Ret
       const stepDt = Number.isFinite(dt) && dt > 0 ? dt : 0
       const safeClock = Number.isFinite(clock) ? clock : 0
       const hasPlayer = there && Number.isFinite(px) && Number.isFinite(pz)
-      shift = shiftAt(now())
+      shift = shiftAt(safeNow())
+      if (!Number.isFinite(me.x) || !Number.isFinite(me.z)) {
+        ;[me.x, me.z] = place()
+        path = []
+        trail = []
+        bound = shift.key
+      }
+      if (!Number.isFinite(me.yaw)) me.yaw = shift.duty.yaw
+      if (!Number.isFinite(me.speed) || me.speed < 0) me.speed = 0
       hello = Math.max(0, hello - stepDt)
       const gap = hasPlayer ? Math.hypot(px - me.x, pz - me.z) : Infinity
       if (following) follow(stepDt, px, pz)
