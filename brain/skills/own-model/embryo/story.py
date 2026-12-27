@@ -24,26 +24,49 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from clean import explicit, harmful, tidy  # noqa: E402
 from sample import ask, candidates, load  # noqa: E402
 
+_INVISIBLE = re.compile(r"[\ufeff\u200b\u200c\u200d]+")
+_SEGMENT_SPLIT = re.compile(r"(?:\r\n|\r|\n|\s+/\s+)")
+_EDGE_SLASH = re.compile(r"^(?:/\s+)+|(?:\s+/)+$")
+
+
+def _positive_int(value: str) -> int:
+    if not isinstance(value, str) or not value or len(value) > 9 or not value.isascii() or not value.isdigit():
+        raise argparse.ArgumentTypeError("-n must be a positive ASCII integer")
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError("-n must be at least 1")
+    return number
+
+
+def _clean_beat(raw: str) -> str:
+    return " ".join(_INVISIBLE.sub("", raw).split())
+
 
 def words(text: str) -> set[str]:
     """The words of TEXT. An apostrophe counts only inside one: "don't" is a word, 'no' in quotes is no."""
-    return set(re.findall(r"[a-z0-9]+(?:'[a-z0-9]+)*", text.replace("\u2019", "'").replace("\u2018", "'").lower()))
-
-
-_SEGMENT_SPLIT = re.compile(r"(?:\r\n|\r|\n|\s+/\s+)")
+    normalized = text.replace("\u2019", "'").replace("\u2018", "'").replace("\u02bc", "'").lower()
+    return set(re.findall(r"[a-z0-9]+(?:'[a-z0-9]+)*", normalized))
 
 
 def _clean_candidate(raw: str) -> str:
-    parts = [cleaned for seg in _SEGMENT_SPLIT.split(raw) if (cleaned := tidy(seg))]
+    trimmed = _EDGE_SLASH.sub("", raw.strip())
+    parts = [
+        cleaned
+        for seg in _SEGMENT_SPLIT.split(trimmed)
+        if (cleaned := tidy(_EDGE_SLASH.sub("", seg.strip())))
+    ]
     return tidy(" ".join(parts)) if parts else ""
 
 
 def pick(beat: str, cands: list[str]) -> str | None:
     """The candidate that keeps most of the beat, among those that may be used."""
+    if not isinstance(beat, str):
+        return None
     usable = [
         c
-        for c in (_clean_candidate(c) for c in cands)
-        if 15 < len(c) < 320 and not explicit(c) and not harmful(c)
+        for raw in cands
+        if isinstance(raw, str) and (c := _clean_candidate(raw))
+        and 15 < len(c) < 320 and not explicit(c) and not harmful(c)
     ]
     if not usable:
         return None
@@ -60,22 +83,28 @@ def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("beats", nargs="*")
     ap.add_argument("--beats", dest="beats_file")
-    ap.add_argument("-n", type=int, default=6)
+    ap.add_argument("-n", type=_positive_int, default=6)
     args = ap.parse_args(argv)
-    if args.n < 1:
-        ap.error("-n must be at least 1")
-    beats = [" ".join(beat.split()) for beat in args.beats if beat.strip()]
-    if args.beats_file:
+    beats = [cleaned for beat in args.beats if (cleaned := _clean_beat(beat))]
+    if args.beats_file is not None:
+        if not args.beats_file.strip():
+            ap.error(f"cannot read --beats {args.beats_file!r}: empty path")
         try:
             with open(args.beats_file, encoding="utf-8-sig") as fh:
-                beats += [" ".join(line.split()) for line in fh if line.strip()]
+                beats += [cleaned for line in fh if (cleaned := _clean_beat(line))]
         except (OSError, UnicodeDecodeError, ValueError) as exc:
             ap.error(f"cannot read --beats {args.beats_file!r}: {exc}")
     if not beats:
         ap.error("give the beats, one plain sentence each")
+    prompts: list[tuple[str, str]] = []
+    for beat in beats:
+        try:
+            prompts.append((beat, ask("rewrite", beat)))
+        except ValueError as exc:
+            ap.error(str(exc))
     model, tok = load()
-    for i, beat in enumerate(beats, 1):
-        line = pick(beat, candidates(model, tok, ask("rewrite", beat), args.n))
+    for i, (beat, prompt) in enumerate(prompts, 1):
+        line = pick(beat, candidates(model, tok, prompt, args.n))
         print(f"{i}. {line or '(no usable line: rewrite the beat and try again)'}")
     return 0
 
