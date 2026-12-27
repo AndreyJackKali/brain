@@ -64,7 +64,7 @@ export class Batch {
     const g = geometry.index ? geometry.toNonIndexed() : geometry.clone()
     if (!g.getAttribute('normal')) g.computeVertexNormals()
     if (!g.getAttribute('uv')) boxUv(g)
-    const c = new THREE.Color(color).multiplyScalar(finiteOr(gain, 1))
+    const c = new THREE.Color(color).multiplyScalar(Math.max(0, finiteOr(gain, 1)))
     const count = g.getAttribute('position').count
     const colors = new Float32Array(count * 3)
     for (let i = 0; i < count; i++) colors.set([c.r, c.g, c.b], i * 3)
@@ -88,6 +88,13 @@ export class Batch {
     const list = this.parts.get(material)
     if (!list?.length) return new THREE.BufferGeometry()
     return mergeGeometries(list) ?? new THREE.BufferGeometry()
+  }
+
+  dispose() {
+    for (const list of this.parts.values()) {
+      for (const g of list) g.dispose()
+    }
+    this.parts.clear()
   }
 
   build(materials: Materials): THREE.Group {
@@ -117,7 +124,8 @@ export class Blocks {
   add(x: number, y: number, z: number, sx: number, sy: number, sz: number, color: THREE.Color, ry = 0, tilt = 0) {
     if (
       !Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z) ||
-      !Number.isFinite(sx) || !Number.isFinite(sy) || !Number.isFinite(sz)
+      !Number.isFinite(sx) || !Number.isFinite(sy) || !Number.isFinite(sz) ||
+      sx <= 0 || sy <= 0 || sz <= 0
     ) return
     const safeRy = finiteOr(ry, 0)
     const safeTilt = finiteOr(tilt, 0)
@@ -126,7 +134,7 @@ export class Blocks {
       new THREE.Quaternion().setFromEuler(new THREE.Euler(safeTilt, safeRy, safeTilt * 0.7)),
       new THREE.Vector3(sx, sy, sz),
     ))
-    this.colors.push(color)
+    this.colors.push(color.clone())
   }
 
   build(material: THREE.Material) {
@@ -135,9 +143,13 @@ export class Blocks {
       mesh.setMatrixAt(i, m)
       mesh.setColorAt(i, this.colors[i])
     })
+    if (this.at.length > 0) {
+      mesh.instanceMatrix.needsUpdate = true
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true
+      mesh.computeBoundingSphere()
+    }
     mesh.castShadow = this.shadows
     mesh.receiveShadow = true
-    mesh.computeBoundingSphere()
     return mesh
   }
 }
