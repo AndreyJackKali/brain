@@ -13,8 +13,10 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 import importlib
+import io
 import itertools
 import os
+import select
 import sys
 from typing import Any
 import unicodedata
@@ -23,6 +25,7 @@ _SUBMODULES = ("cli", "config", "plan")
 __all__ = ["cli", "config", "emit", "main", "plan", "validate"]
 _MAX_ARGV_LEN = 16
 _MAX_LABEL_LEN = 1024
+_MAX_PATH_LEN = 4096
 _INVISIBLE_FILLERS = frozenset(
     {"\u115f", "\u1160", "\u17b4", "\u17b5", "\u180e", "\u2800", "\u3164", "\uffa0"}
 )
@@ -30,6 +33,30 @@ _INVISIBLE_FILLERS = frozenset(
 
 def _is_variation_selector(code: int) -> bool:
     return 0xFE00 <= code <= 0xFE0F or 0xE0100 <= code <= 0xE01EF
+
+
+def _stdout_fd_broken(stream: object) -> bool:
+    if stream is None or getattr(stream, "closed", False):
+        return True
+    try:
+        fd = stream.fileno()  # type: ignore[attr-defined]
+    except (AttributeError, io.UnsupportedOperation):
+        return not callable(getattr(stream, "write", None))
+    except (OSError, ValueError):
+        return True
+    if not isinstance(fd, int) or fd < 0:
+        return True
+    try:
+        os.fstat(fd)
+    except OSError:
+        return True
+    if hasattr(select, "poll"):
+        poller = select.poll()
+        poller.register(fd, select.POLLOUT)
+        for _, event in poller.poll(0):
+            if event & (select.POLLERR | select.POLLNVAL):
+                return True
+    return False
 
 
 def _sanitize_label(value: Any, *, what: str) -> str:
@@ -41,10 +68,11 @@ def _sanitize_label(value: Any, *, what: str) -> str:
         raw = os.fspath(value)
     except Exception as exc:
         raise _config.ConfigError([f"invalid config {what}"]) from exc
+    max_len = _MAX_PATH_LEN if what == "path" else _MAX_LABEL_LEN
     if (
         not isinstance(raw, str)
         or not raw.strip()
-        or len(raw) > _MAX_LABEL_LEN
+        or len(raw) > max_len
         or not raw.isprintable()
     ):
         raise _config.ConfigError([f"invalid config {what}"])
@@ -95,24 +123,46 @@ def emit(path: Any, source: Any = None) -> dict[str, Any]:
     from . import plan as _plan
 
     clean_path = _sanitize_label(path, what="path")
-    clean_source = None if source is None else _sanitize_label(source, what="source")
+    if source is None:
+        clean_source = "<config>" if len(clean_path) > _MAX_LABEL_LEN else None
+    else:
+        clean_source = _sanitize_label(source, what="source")
     return _plan.plan(clean_path, source=clean_source)
+
+
+def _needs_healthy_stdout(args: list[str], cli_mod: Any) -> bool:
+    if (len(args) == 1 and args[0] in ("-h", "--help")) or (
+        len(args) == 2 and args[0] in ("validate", "emit") and args[1] in ("-h", "--help")
+    ):
+        return True
+    if len(args) == 3 and args[0] in ("validate", "emit") and args[1] == "--":
+        target = args[2]
+    elif len(args) == 2 and args[0] in ("validate", "emit") and args[1] != "--" and not args[1].startswith("-"):
+        target = args[1]
+    else:
+        return False
+    return bool(target) and not cli_mod._has_bad_path_char(target)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the `dripsplan` CLI on a general argument sequence."""
-    from . import cli as _cli
+    try:
+        from . import cli as _cli
 
-    if argv is None:
-        raw_sys = sys.argv
-        if isinstance(raw_sys, (str, bytes, bytearray, memoryview, range)) or not isinstance(raw_sys, Sequence):
+        if argv is None:
+            raw_sys = sys.argv
+            if isinstance(raw_sys, (str, bytes, bytearray, memoryview, range)) or not isinstance(raw_sys, Sequence):
+                return _cli.main(None)
+            raw: Any = raw_sys[1:]
+        else:
+            raw = argv
+        if isinstance(raw, (str, bytes, bytearray, memoryview, range)) or not isinstance(raw, Sequence):
             return _cli.main(None)
-        raw: Any = raw_sys[1:]
-    else:
-        raw = argv
-    if isinstance(raw, (str, bytes, bytearray, memoryview, range)) or not isinstance(raw, Sequence):
-        return _cli.main(None)
-    bounded = list(itertools.islice(raw, _MAX_ARGV_LEN + 1))
-    if len(bounded) > _MAX_ARGV_LEN or not all(isinstance(arg, str) for arg in bounded):
-        return _cli.main(None)
-    return _cli.main(bounded)
+        bounded = list(itertools.islice(raw, _MAX_ARGV_LEN + 1))
+        if len(bounded) > _MAX_ARGV_LEN or not all(isinstance(arg, str) for arg in bounded):
+            return _cli.main(None)
+        if _needs_healthy_stdout(bounded, _cli) and _stdout_fd_broken(sys.stdout):
+            return 1
+        return _cli.main(bounded)
+    except KeyboardInterrupt:
+        return 130
