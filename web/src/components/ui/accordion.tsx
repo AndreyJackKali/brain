@@ -13,12 +13,23 @@ function mergeClassName<S>(
     : cn(base, className)
 }
 
-function Accordion({ className, ...props }: AccordionPrimitive.Root.Props) {
+function resolveOrientation(
+  orientation: AccordionPrimitive.Root.Props["orientation"]
+): "horizontal" | "vertical" {
+  return orientation === "horizontal" ? "horizontal" : "vertical"
+}
+
+function Accordion({
+  className,
+  orientation = "vertical",
+  ...props
+}: AccordionPrimitive.Root.Props) {
   return (
     <AccordionPrimitive.Root
-      data-slot="accordion"
-      className={mergeClassName("flex w-full flex-col", className)}
       {...props}
+      data-slot="accordion"
+      orientation={resolveOrientation(orientation)}
+      className={mergeClassName("flex w-full flex-col", className)}
     />
   )
 }
@@ -26,9 +37,9 @@ function Accordion({ className, ...props }: AccordionPrimitive.Root.Props) {
 function AccordionItem({ className, ...props }: AccordionPrimitive.Item.Props) {
   return (
     <AccordionPrimitive.Item
+      {...props}
       data-slot="accordion-item"
       className={mergeClassName("not-last:border-b", className)}
-      {...props}
     />
   )
 }
@@ -39,18 +50,28 @@ function AccordionTrigger({
   ...props
 }: AccordionPrimitive.Trigger.Props) {
   return (
-    <AccordionPrimitive.Header className="flex">
+    <AccordionPrimitive.Header data-slot="accordion-header" className="flex">
       <AccordionPrimitive.Trigger
+        {...props}
         data-slot="accordion-trigger"
         className={mergeClassName(
           "group/accordion-trigger relative flex flex-1 items-start justify-between rounded-lg border border-transparent py-2.5 text-left text-sm font-medium transition-all outline-none hover:underline focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:after:border-ring aria-disabled:pointer-events-none aria-disabled:opacity-50 **:data-[slot=accordion-trigger-icon]:ml-auto **:data-[slot=accordion-trigger-icon]:size-4 **:data-[slot=accordion-trigger-icon]:text-muted-foreground",
           className
         )}
-        {...props}
       >
         {children}
-        <ChevronDownIcon data-slot="accordion-trigger-icon" className="pointer-events-none shrink-0 group-aria-expanded/accordion-trigger:hidden" />
-        <ChevronUpIcon data-slot="accordion-trigger-icon" className="pointer-events-none hidden shrink-0 group-aria-expanded/accordion-trigger:inline" />
+        <ChevronDownIcon
+          data-slot="accordion-trigger-icon"
+          aria-hidden="true"
+          focusable="false"
+          className="pointer-events-none shrink-0 group-aria-expanded/accordion-trigger:hidden"
+        />
+        <ChevronUpIcon
+          data-slot="accordion-trigger-icon"
+          aria-hidden="true"
+          focusable="false"
+          className="pointer-events-none hidden shrink-0 group-aria-expanded/accordion-trigger:inline"
+        />
       </AccordionPrimitive.Trigger>
     </AccordionPrimitive.Header>
   )
@@ -63,6 +84,7 @@ function AccordionContent({
 }: AccordionPrimitive.Panel.Props) {
   return (
     <AccordionPrimitive.Panel
+      {...props}
       data-slot="accordion-content"
       className={
         typeof className === "function"
@@ -73,7 +95,6 @@ function AccordionContent({
               )
           : "overflow-hidden text-sm data-open:animate-accordion-down data-closed:animate-accordion-up"
       }
-      {...props}
     >
       <div
         className={cn(
