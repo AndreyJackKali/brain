@@ -87,15 +87,20 @@ def held_out_series(rows: list[dict[str, str]]) -> dict[str, list[tuple[float, f
     train.py saves its state only when it pauses or ends a stage, so a run
     killed in between does those steps again and appends them again: when a
     stage's step goes back, the rows it replaces are of weights that were lost."""
-    kept: list[dict[str, str]] = []
+    kept: list[tuple[str, float, float]] = []
     for r in rows:
-        if r["eval_loss"]:
-            while kept and kept[-1]["stage"] == r["stage"] and float(kept[-1]["step"]) >= float(r["step"]):
+        if r.get("eval_loss"):
+            step = float(r["step"])
+            loss = float(r["eval_loss"])
+            if not math.isfinite(step):
+                continue
+            while kept and kept[-1][0] == r["stage"] and kept[-1][1] >= step:
                 kept.pop()
-            kept.append(r)
-    books = [(float(r["step"]), float(r["eval_loss"])) for r in kept if r["stage"] in ("base", "books", "humor")]
+            if math.isfinite(loss):
+                kept.append((r["stage"], step, loss))
+    books = [(step, loss) for stage, step, loss in kept if stage in ("base", "books", "humor")]
     last = max((x for x, _ in books), default=0.0)
-    voice = [(last + float(r["step"]), float(r["eval_loss"])) for r in kept if r["stage"] in ("chat", "lore")]
+    voice = [(last + step, loss) for stage, step, loss in kept if stage in ("chat", "lore")]
     return {"books": books, "voice": voice}
 
 
@@ -163,8 +168,10 @@ def main(run: str, bundle: str) -> None:
     for needed in ("run.json", "evals.json", "gen.json", "loss.csv", "release/model.safetensors"):
         if not os.path.exists(os.path.join(run, needed)):
             sys.exit(f"{run} has no {needed}: the run hasn't finished (run train.py again until it says done)")
-    os.makedirs(os.path.join(bundle, "data"), exist_ok=True)
     release = os.path.join(run, "release")
+    if os.path.realpath(bundle) in (os.path.realpath(run), os.path.realpath(release)):
+        sys.exit(f"bundle {bundle} must be a separate folder, not {run} or {release}")
+    os.makedirs(os.path.join(bundle, "data"), exist_ok=True)
     for name in MODEL_FILES + ("loss.png", "samples.txt", "loss.csv"):  # nothing from an older run survives
         target = os.path.join(bundle, name)
         if os.path.lexists(target):
@@ -174,11 +181,13 @@ def main(run: str, bundle: str) -> None:
             shutil.copyfile(os.path.join(release, name), os.path.join(bundle, name))
     embed_template(release, bundle)
     gpath = os.path.join(bundle, "generation_config.json")
+    seed_config = {}
     if os.path.exists(gpath):
         with open(gpath, encoding="utf-8") as fh:
-            config = block_at(generation_defaults(json.load(fh)), os.path.join(bundle, "tokenizer.json"))
-        with open(gpath, "w", encoding="utf-8") as fh:
-            json.dump(config, fh, indent=2)
+            seed_config = json.load(fh)
+    config = block_at(generation_defaults(seed_config), os.path.join(bundle, "tokenizer.json"))
+    with open(gpath, "w", encoding="utf-8") as fh:
+        json.dump(config, fh, indent=2)
     shutil.copyfile(os.path.join(run, "loss.csv"), os.path.join(bundle, "loss.csv"))
     with open(os.path.join(run, "loss.csv"), encoding="utf-8") as fh:
         rows = list(csv.DictReader(fh))
@@ -196,7 +205,9 @@ def main(run: str, bundle: str) -> None:
             fh.write(f"=== {prompt}\n")
             for who in ("embryo", "base"):
                 fh.write(f"--- {who}\n")
-                fh.writelines(f"{i + 1:2}. {t}\n" for i, t in enumerate(d[who]))
+                for i, t in enumerate(d[who]):
+                    one_line = " / ".join(str(t).replace("\r\n", "\n").replace("\r", "\n").split("\n"))
+                    fh.write(f"{i + 1:2}. {one_line}\n")
             fh.write("\n")
     with open(os.path.join(run, "run.json"), encoding="utf-8") as fh:
         made = json.load(fh)
