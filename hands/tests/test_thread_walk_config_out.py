@@ -42,6 +42,17 @@ class ConfigOutTest(unittest.TestCase):
         self.boxed("work/last.json")
         self.assertIn(UUID, json.loads((self.home / "work" / "last.json").read_text(encoding="utf-8")))
         self.assertFalse((self.folder / "work").exists())
+        self.boxed("work//repeated.json")
+        self.assertIn(UUID, json.loads((self.home / "work" / "repeated.json").read_text(encoding="utf-8")))
+
+    def test_a_config_cannot_overwrite_itself_as_json_output(self) -> None:
+        cfg_path = self.home / "work" / "thread-walk.json"
+        raw = json.dumps({"threads": [UUID], "json": "work/thread-walk.json", "quiet": True})
+        cfg_path.write_text(raw, encoding="utf-8")
+        proc = subprocess.run([sys.executable, "-I", str(TOOL)], cwd=self.folder, capture_output=True,
+                              text=True, env={"PATH": os.defpath, "TEENY_CLI": str(self.cli)}, timeout=60)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertEqual(cfg_path.read_text(encoding="utf-8"), raw)
 
     def test_a_path_outside_work_and_the_flag_are_kept_as_given(self) -> None:
         self.boxed("last.json")

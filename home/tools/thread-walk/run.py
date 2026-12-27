@@ -29,7 +29,7 @@ claims are void and the run exits nonzero, so a scheduled check cannot look
 successful through a broker outage. Writes the full flatten to --json when
 given. All data goes through "$TEENY_CLI" call; the tool holds no key.
 """
-import json, os, re, subprocess, sys, time
+import json, os, re, subprocess, sys, tempfile, time
 
 ME = "teenydroid"
 PAGE_CAP = 20
@@ -53,7 +53,8 @@ def config_out(path):
     # A config's work/... is the same shared folder the config is read from.
     # The box runs the tool in a folder of its own that my mind cannot read.
     if path and path.startswith("work/"):
-        return os.path.join(work_dir(), path[len("work/"):])
+        rel = path[len("work/"):].lstrip("/")
+        return os.path.join(work_dir(), rel) if rel else work_dir()
     return path
 
 
@@ -319,6 +320,8 @@ def main():
         threads = threads or cfg_threads
         targets = targets + [tuple(x) for x in cfg_find]
         out = out or config_out(c.get("json"))
+        if out and os.path.abspath(out) == os.path.abspath(cfg):
+            sys.exit(f"config {cfg}: json output must not overwrite the config itself")
         quiet = quiet or c.get("quiet", False)
         if not sort_set:
             sort = c.get("sort", sort)
@@ -351,13 +354,24 @@ def main():
             summarize(t, rows, meta, errs, targets)
         time.sleep(1)
     if out:
+        tmp_path = None
         try:
             d = os.path.dirname(out)
             if d:
                 os.makedirs(d, exist_ok=True)
-            with open(out, "w", encoding="utf-8") as fh:
+            with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=d or ".",
+                                             prefix=".thread-walk.", suffix=".tmp",
+                                             delete=False) as fh:
+                tmp_path = fh.name
                 json.dump(blob, fh, indent=1)
+            os.replace(tmp_path, out)
+            tmp_path = None
         except (OSError, ValueError) as e:
+            if tmp_path:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
             sys.exit(f"cannot write {out}: {e}")
         if not quiet:
             print(f"-- wrote {out}")
