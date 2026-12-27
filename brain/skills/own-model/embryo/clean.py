@@ -109,16 +109,35 @@ HARM = re.compile(r"\b(jews?\b|jewish|zion\w*|muslims?|islam\w*|nazi\w*|hitler|b
                   re.IGNORECASE)
 
 
+def _strip_hashtag(match: re.Match[str]) -> str:
+    raw = match.group(0)
+    lead = raw[: len(raw) - len(raw.lstrip())]
+    tag = raw[len(lead) :]
+    if tag[1:].isdigit():
+        return raw
+    return "\n" if "\n" in lead else ""
+
+
 def tidy(text: str) -> str:
-    text = OPENER.sub("", text.strip())
-    # "#1" is a rank and "#843" an issue: digits alone never make a hashtag
-    text = HASHTAG.sub(lambda tag: tag[0] if tag[0].strip()[1:].isdigit() else "", text).strip()
+    text = text.strip()
+    # "#1" is a rank and "#843" an issue: digits alone never make a hashtag.
+    # Keep stripping leading emoji openers and leading dashes whenever removing
+    # an opening hashtag or dash exposes another emoji opener behind it.
+    text = HASHTAG.sub(_strip_hashtag, text)
+    text = re.sub(r"\n[ \t]+", "\n", text).strip()
+    while True:
+        nxt = OPENER.sub("", text).strip()
+        nxt = re.sub(r"^(?:[\u2014\u2013]\s*)+", "", nxt).strip()
+        if nxt == text:
+            break
+        text = nxt
     text = VOCATIVE.sub("", text)
-    text = re.sub(r"^(?:[\u2014\u2013]\s*)+", "", text)
     text = re.sub(r"(?:\s*[\u2014\u2013])+$", "", text)
     text = re.sub(r"([,.;:!?])(?:\s*[\u2014\u2013])+\s*", r"\1 ", text)
-    text = re.sub(r"(?:\s*[\u2014\u2013])+\s*", ", ", text)
-    return re.sub(r"\s{2,}", " ", text).strip()
+    text = re.sub(r"(?:[ \t]*[\u2014\u2013])+[ \t]*", ", ", text)
+    text = re.sub(r"[ \t]{2,}", " ", text)
+    text = re.sub(r" *\n *", "\n", text)
+    return re.sub(r"\n{2,}", " ", text).strip()
 
 
 def explicit(text: str) -> bool:
