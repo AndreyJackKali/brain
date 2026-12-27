@@ -8,7 +8,8 @@ export const BRANCH = 'main'
 
 const OWNER_RE = /^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$/
 const REPO_NAME_RE = /^[A-Za-z0-9._-]{1,100}$/
-const CONTROL_OR_BACKSLASH = /[\x00-\x1f\x7f\\]/
+const UNSAFE_PATH_CHAR = /[\x00-\x1f\x7f-\x9f\\\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/
+const TOKEN_RE = /^[\x21-\x7e]+$/
 
 function isValidRepo(repo: string): boolean {
   if (typeof repo !== 'string') return false
@@ -20,19 +21,31 @@ function isValidRepo(repo: string): boolean {
   return true
 }
 
+function hasUnsafeDecodedSegment(seg: string): boolean {
+  let current = seg
+  for (let depth = 0; depth < 2 && current.includes('%'); depth += 1) {
+    try {
+      const decoded = decodeURIComponent(current)
+      if (decoded === '.' || decoded === '..' || decoded.includes('/') || UNSAFE_PATH_CHAR.test(decoded)) {
+        return true
+      }
+      if (decoded === current) break
+      current = decoded
+    } catch {
+      // Literal '%' in a filename segment is safe because encodeURIComponent re-encodes it.
+      break
+    }
+  }
+  return false
+}
+
 function normalizeSegments(path: string, allowEmpty: boolean): string[] | null {
-  if (typeof path !== 'string' || CONTROL_OR_BACKSLASH.test(path)) return null
+  if (typeof path !== 'string' || UNSAFE_PATH_CHAR.test(path)) return null
   const trimmed = path.replace(/^\/+|\/+$/g, '')
   if (!trimmed) return allowEmpty ? [] : null
   const segments = trimmed.split('/')
   for (const seg of segments) {
-    if (!seg || seg === '.' || seg === '..') return null
-    try {
-      const decoded = decodeURIComponent(seg)
-      if (decoded === '.' || decoded === '..' || /[\x00-\x1f\x7f/\\]/.test(decoded)) return null
-    } catch {
-      // Literal '%' in a filename segment is safe because encodeURIComponent re-encodes it.
-    }
+    if (!seg || seg === '.' || seg === '..' || hasUnsafeDecodedSegment(seg)) return null
   }
   return segments
 }
@@ -43,14 +56,16 @@ function isSafeTreeEntryPath(entryPath: string): boolean {
 }
 
 function cacheOptions(revalidate: number): { cache: 'no-store' } | { next: { revalidate: number } } {
-  if (!Number.isFinite(revalidate) || revalidate <= 0) return { cache: 'no-store' }
-  return { next: { revalidate } }
+  if (!Number.isFinite(revalidate)) return { cache: 'no-store' }
+  const seconds = Math.floor(revalidate)
+  if (seconds <= 0) return { cache: 'no-store' }
+  return { next: { revalidate: seconds } }
 }
 
 export function githubHeaders(): Record<string, string> {
   const headers: Record<string, string> = { accept: 'application/vnd.github+json' }
   const token = process.env.GITHUB_TOKEN?.trim()
-  if (token && !/[\s\x00-\x1f\x7f]/.test(token)) headers.authorization = `Bearer ${token}`
+  if (token && TOKEN_RE.test(token)) headers.authorization = `Bearer ${token}`
   return headers
 }
 
