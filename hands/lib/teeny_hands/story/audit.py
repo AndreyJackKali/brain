@@ -40,6 +40,7 @@ GH_REF = re.compile(
     r"(?!\.{1,2}#)(?![.][gG][iI][tT]#)[A-Za-z0-9._-]{1,100}(?<![.][gG][iI][tT])#[1-9][0-9]*"
 )
 _DRIVE_PREFIX = re.compile(r"\A[A-Za-z]:")
+_FORBIDDEN_FILE_ROOTS = frozenset({".git", "secrets"})
 
 #: The ledger tables a ref may name, each with the column its key is.
 TABLES = {
@@ -52,6 +53,10 @@ TABLES = {
     "stimuli": "id",
     "bounties": "id",
 }
+
+
+def _has_control(text: str) -> bool:
+    return any(ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F for ch in text)
 
 
 def _encodable(text: str) -> bool:
@@ -111,13 +116,19 @@ class Resolver:
         self.conn: sqlite3.Connection | None = None
         self.tables: set[str] = set()
         if path.is_file():
-            conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
             try:
-                self.tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-            except BaseException:
-                conn.close()
-                raise
-            self.conn = conn
+                conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+            except sqlite3.DatabaseError:
+                conn = None
+            if conn is not None:
+                try:
+                    self.tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+                    self.conn = conn
+                except sqlite3.DatabaseError:
+                    conn.close()
+                except BaseException:
+                    conn.close()
+                    raise
         self._archive: dict[str, Json] | None = None
 
     def close(self) -> None:
@@ -149,14 +160,22 @@ class Resolver:
                 self._archive = lore.archive()
             return None if key in self._archive else "no such evolve entry"
         if kind == "file":
+            if not _encodable(key) or _has_control(key):
+                return "unreadable file ref"
             if key.startswith(("/", "\\")) or _DRIVE_PREFIX.match(key) or Path(key).is_absolute():
                 return "outside the checkout"
             if key.endswith(("/", "\\")) or "\\" in key:
                 return "no such file"
+            raw_parts = [part for part in key.split("/") if part and part != "."]
+            if raw_parts and raw_parts[0].lower() in _FORBIDDEN_FILE_ROOTS:
+                return "outside the checkout"
             root = hand.root().resolve()
             try:
                 target = (root / key).resolve()
                 if not target.is_relative_to(root):
+                    return "outside the checkout"
+                rel_parts = target.relative_to(root).parts
+                if rel_parts and rel_parts[0].lower() in _FORBIDDEN_FILE_ROOTS:
                     return "outside the checkout"
                 return None if target.is_file() else "no such file"
             except (OSError, RuntimeError, ValueError):
@@ -189,7 +208,7 @@ def model_check(storyline: Json, beats: list[Json]) -> Json | None:
 
 
 def audit(key: str | None = None) -> Json:
-    if key is not None and not _encodable(key):
+    if key is not None and (not isinstance(key, str) or not _encodable(key)):
         raise hand.Refused("unknown storyline", storyline=_shown(key))
     conn = store.db()
     resolver: Resolver | None = None
@@ -211,13 +230,21 @@ def audit(key: str | None = None) -> Json:
                 beat_id = _safe_beat_id(beat.get("id"))
                 if beat.get("surface") == "x":
                     post_id = beat.get("post_id")
-                    if not isinstance(post_id, str) or not post_id.strip():
+                    if (
+                        not isinstance(post_id, str)
+                        or not post_id.strip()
+                        or post_id != post_id.strip()
+                        or not _encodable(post_id)
+                    ):
                         unsourced.append({"beat_id": beat_id, "ref": None,
                                           "why": "the post is not in the X ledger"})
                     elif resolver.resolve(f"x_posts:{post_id}") is not None:
                         unsourced.append({"beat_id": beat_id, "ref": _shown(f"x_posts:{post_id}"),
                                           "why": "the post is not in the X ledger"})
                 cited = beat.get("refs")
+                if isinstance(cited, (bool, int, float, str)):
+                    unsourced.append({"beat_id": beat_id, "ref": None, "why": "the beat's refs are not a list"})
+                    continue
                 if not cited:
                     unsourced.append({"beat_id": beat_id, "ref": None, "why": "the beat cites nothing"})
                     continue
