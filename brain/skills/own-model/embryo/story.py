@@ -22,12 +22,23 @@ import unicodedata
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from collections.abc import Iterable
+
 from clean import explicit, harmful, tidy  # noqa: E402
 from sample import ask, candidates, load  # noqa: E402
 
-_INVISIBLE = re.compile(r"[\ufeff\u200b\u200c\u200d]+")
-_SEGMENT_SPLIT = re.compile(r"(?:\r\n|\r|\n|\s+/\s+)")
+_INVISIBLE = re.compile(r"[\ufeff\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufff9-\ufffb]+")
+_SEGMENT_SPLIT = re.compile(r"(?:\r\n|[\r\n\u2028\u2029\x85]|\s+/\s+)")
 _EDGE_SLASH = re.compile(r"^(?:/\s+)+|(?:\s+/)+$")
+_APOSTROPHES = str.maketrans({
+    "\u2018": "'",
+    "\u2019": "'",
+    "\u201b": "'",
+    "\u02bc": "'",
+    "\u02b9": "'",
+    "\u2032": "'",
+    "\uff07": "'",
+})
 
 
 def _positive_int(value: str) -> int:
@@ -44,8 +55,8 @@ def _clean_beat(raw: str) -> str:
 
 
 def _straight(text: str) -> str:
-    """TEXT with its curly apostrophes made straight."""
-    return text.replace("\u2019", "'").replace("\u2018", "'").replace("\u02bc", "'")
+    """TEXT with its curly, prime, modifier, and fullwidth apostrophes made straight."""
+    return text.translate(_APOSTROPHES)
 
 
 def words(text: str) -> set[str]:
@@ -74,7 +85,9 @@ def _clean_candidate(raw: str) -> str:
 
 def pick(beat: str, cands: list[str]) -> str | None:
     """The candidate that keeps most of the beat, among those that may be used."""
-    if not isinstance(beat, str):
+    if not isinstance(beat, str) or not _clean_beat(beat):
+        return None
+    if isinstance(cands, (str, bytes)) or not isinstance(cands, Iterable):
         return None
     usable = [
         c
