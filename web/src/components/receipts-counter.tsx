@@ -1,22 +1,67 @@
-import { DIARY_REPO_URL, receiptCount, receiptLabel, receiptTime, type Receipts } from "@/lib/receipts"
+import { DIARY_REPO_URL, receiptCount, receiptLabel, receiptTime, type Receipt, type Receipts } from "@/lib/receipts"
 import { cn } from "@/lib/utils"
 
 const count = new Intl.NumberFormat("en-US").format
 const FALLBACK_RECEIPTS_URL = `${DIARY_REPO_URL}/tree/main/receipts`
+const UNSAFE_URL_CHAR = /[\s\u0000-\u001F\u007F-\u009F\u00AD\u061C\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/
 
 function safeReceiptsUrl(raw: unknown): string {
   if (typeof raw !== "string") return FALLBACK_RECEIPTS_URL
   const trimmed = raw.trim()
-  if (!trimmed || /[\s\x00-\x1f\x7f]/.test(trimmed)) return FALLBACK_RECEIPTS_URL
+  if (!trimmed || UNSAFE_URL_CHAR.test(trimmed)) return FALLBACK_RECEIPTS_URL
   try {
     const parsed = new URL(trimmed)
-    if ((parsed.protocol === "https:" || parsed.protocol === "http:") && parsed.hostname) {
+    if (
+      (parsed.protocol === "https:" || parsed.protocol === "http:")
+      && parsed.hostname
+      && !parsed.username
+      && !parsed.password
+      && !parsed.hostname.includes("%")
+      && !/%25/i.test(trimmed)
+    ) {
       return trimmed
     }
   } catch {
     // Fall through to canonical repository URL.
   }
   return FALLBACK_RECEIPTS_URL
+}
+
+function pickNewestReceipt(latest: unknown, head: number | null): Receipt | undefined {
+  if (head === null || head <= 0 || !Array.isArray(latest)) return undefined
+  let best: Receipt | undefined
+  for (const entry of latest) {
+    if (!entry || typeof entry !== "object") continue
+    const candidate = entry as Receipt
+    if (typeof candidate.kind !== "string" || candidate.kind.trim().length === 0) continue
+    if (
+      typeof candidate.seq !== "number"
+      || !Number.isSafeInteger(candidate.seq)
+      || candidate.seq <= 0
+      || candidate.seq > head
+    ) {
+      continue
+    }
+    if (!best || candidate.seq > best.seq) {
+      best = candidate
+    }
+  }
+  return best
+}
+
+function coalesceTally(tally: unknown): Array<{ kind: string; count: number }> {
+  if (!Array.isArray(tally)) return []
+  const merged = new Map<string, number>()
+  for (const row of tally) {
+    if (!row || typeof row !== "object") continue
+    const item = row as { kind?: unknown; count?: unknown }
+    if (typeof item.kind !== "string") continue
+    const kind = item.kind.trim()
+    if (!kind) continue
+    if (typeof item.count !== "number" || !Number.isSafeInteger(item.count) || item.count <= 0) continue
+    merged.set(kind, Math.min(Number.MAX_SAFE_INTEGER, (merged.get(kind) ?? 0) + item.count))
+  }
+  return Array.from(merged, ([kind, total]) => ({ kind, count: total }))
 }
 
 /**
@@ -35,9 +80,7 @@ export function ReceiptsCounter({ receipts }: { receipts: Receipts }) {
       : null
   const live = head !== null
   const repoUrl = safeReceiptsUrl(receipts.url)
-  const newest = Array.isArray(receipts.latest)
-    ? receipts.latest.find((entry) => Boolean(entry && typeof entry.kind === "string" && entry.kind.trim().length > 0))
-    : undefined
+  const newest = pickNewestReceipt(receipts.latest, head)
   const newestAt = newest && typeof newest.at === "string" ? receiptTime(newest.at).trim() : ""
   const win =
     live
@@ -49,19 +92,7 @@ export function ReceiptsCounter({ receipts }: { receipts: Receipts }) {
       ? receipts.window
       : null
   const windowFrom = win && typeof win.from === "string" ? receiptTime(win.from).trim() : ""
-  const tally = Array.isArray(receipts.tally)
-    ? receipts.tally.filter(
-        (row) =>
-          Boolean(
-            row
-            && typeof row.kind === "string"
-            && row.kind.trim().length > 0
-            && typeof row.count === "number"
-            && Number.isSafeInteger(row.count)
-            && row.count > 0,
-          ),
-      )
-    : []
+  const tally = coalesceTally(receipts.tally)
   return (
     <div className="flex flex-col gap-5">
       <div className="flex flex-col gap-2">
