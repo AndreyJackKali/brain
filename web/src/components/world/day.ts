@@ -212,21 +212,28 @@ export const BEAT: DutyId[] = [
 
 const DAY = 24 * 60
 const IST = 5 * 60 + 30
+const SLOT_TIME = /^([01]\d|2[0-3]):([0-5]\d)$/
+
+const mod = (n: number, m: number) => ((n % m) + m) % m
 
 /** Minutes past midnight, UTC. */
 export function slotStart(slot: Slot): number {
-  const [h, m] = slot.at.split(':').map(Number)
-  return (h * 60 + m - (slot.tz === 'IST' ? IST : 0) + DAY) % DAY
+  if (!slot || typeof slot.at !== 'string' || (slot.tz !== 'IST' && slot.tz !== 'UTC')) return Number.NaN
+  const match = SLOT_TIME.exec(slot.at)
+  if (!match) return Number.NaN
+  const h = Number(match[1])
+  const m = Number(match[2])
+  return mod(h * 60 + m - (slot.tz === 'IST' ? IST : 0), DAY)
 }
-
-const mod = (n: number, m: number) => ((n % m) + m) % m
 
 /** The booked job running at this moment, if there is one. The latest to start wins. */
 export function slotAt(ms: number): Slot | null {
   if (!Number.isFinite(ms)) return null
   const now = mod(ms / 60000, DAY)
   const since = (s: Slot) => mod(now - slotStart(s), DAY)
-  return SLOTS.filter((s) => since(s) < s.lasts).sort((a, b) => since(a) - since(b))[0] ?? null
+  return SLOTS
+    .filter((s) => Number.isFinite(s.lasts) && s.lasts > 0 && since(s) < Math.min(s.lasts, DAY))
+    .sort((a, b) => since(a) - since(b))[0] ?? null
 }
 
 export interface Shift {
@@ -252,7 +259,7 @@ export function shiftAt(ms: number): Shift {
   const duty = DUTIES[id]
   // Booked work is one long job, not a new one every turn.
   const key = booked ? `${slot.job}@${slot.at}` : `turn ${turn}`
-  if (id !== 'skills') return { key, id, duty, doing: duty.doing, screen: duty.screen }
+  if (id !== 'skills') return { key, id, duty, doing: duty.doing, screen: [...duty.screen] }
   // One tool a visit, in order, so sooner or later it is all of them.
   const visit = Math.floor(turn / BEAT.length) * PER_ROUND + BEAT.slice(0, at).filter((d) => d === 'skills').length
   const tool = INSTALLED[mod(visit, INSTALLED.length)]
