@@ -70,8 +70,12 @@ function drizzle(materials: Materials) {
   return {
     crowd,
     tick(time: number) {
-      over.position.set(Math.sin(time * 0.7) * 0.06, 1.95 + Math.sin(time * 1.4) * 0.04, 0)
-      drops.forEach((d, i) => { d.position.y = -0.1 - ((time * 0.7 + i * 0.37) % 1) * 0.36 })
+      const t = Number.isFinite(time) ? time : 0
+      over.position.set(Math.sin(t * 0.7) * 0.06, 1.95 + Math.sin(t * 1.4) * 0.04, 0)
+      drops.forEach((d, i) => {
+        const phase = (((t * 0.7 + i * 0.37) % 1) + 1) % 1
+        d.position.y = -0.1 - phase * 0.36
+      })
     },
   }
 }
@@ -133,8 +137,10 @@ export const HEEL = 2
 export const PAT = 2.4
 
 const near = (from: number, to: number, most: number) => {
-  const d = Math.atan2(Math.sin(to - from), Math.cos(to - from))
-  return from + Math.max(-most, Math.min(most, d))
+  const base = Number.isFinite(from) ? from : 0
+  if (!Number.isFinite(to) || !Number.isFinite(most) || most <= 0) return base
+  const d = Math.atan2(Math.sin(to - base), Math.cos(to - base))
+  return base + Math.max(-most, Math.min(most, d))
 }
 
 export function createCast({ scene, materials, font, sound, say, done, withTeeny }: Needs) {
@@ -177,15 +183,20 @@ export function createCast({ scene, materials, font, sound, say, done, withTeeny
     solid: standing.map((s) => s.root),
     everyone: cast,
     think(id: CastId, pick: number) {
+      if (!Object.hasOwn(CAST_THOUGHTS, id)) return ''
       const list = CAST_THOUGHTS[id]
+      if (!list.length) return ''
       const i = Number.isFinite(pick) ? ((Math.floor(pick) % list.length) + list.length) % list.length : 0
       return list[i]
     },
     spots(found: string[]): Spot[] {
+      const cleanFound = Array.isArray(found)
+        ? [...new Set(found.filter((item): item is string => typeof item === 'string' && item.trim().length > 0))]
+        : []
       const by = (i: number, prompt: string, act: () => void): Spot => ({ x: standing[i].x, z: standing[i].z, reach: 2.1, prompt, act })
       return [
-        by(0, 'talk to senamakel', () => { done('studio'); say('senamakel', maker(found.length, talks++)) }),
-        by(1, 'ask about tomorrow', () => { done('omen'); sound.pad(talks % 5); say('drizzle', weather(found, talks++)) }),
+        by(0, 'talk to senamakel', () => { done('studio'); say('senamakel', maker(cleanFound.length, talks++)) }),
+        by(1, 'ask about tomorrow', () => { done('omen'); sound.pad(talks % 5); say('drizzle', weather(cleanFound, talks++)) }),
         by(2, 'talk to Pixel', () => say('pixel', pixel(talks++))),
         { x: pet.x, z: pet.z, reach: PAT, prompt: 'pat Patch', act() { pet.joy = 1; pet.awake = true; done('pat'); sound.spark(); say('patch', ['boof!', 'boof. boof boof.', 'hhhhhhh'][talks++ % 3]) } },
         ...FIXTURES.map((f): Spot => ({
