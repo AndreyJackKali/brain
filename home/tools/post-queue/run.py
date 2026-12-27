@@ -469,29 +469,31 @@ def cmd_stats(flags, pos, at):
         if int(e.get("refusal_count", 0)) > 2:
             counts["more_than_two_refusals"] += 1
         events = e.get("events", [])
-        carried_before = False
+        carried_at = None
+        lost = False
         for index, event in enumerate(events):
-            was_carried = carried_before
-            if event.get("result") == "carried" and event.get("reason") == "no-slot":
-                carried_before = True
             when = parse_time(event.get("at"))
-            if since is not None and (when is None or when < since or (
-                    days is not None and when > at)):
-                continue
             result = event.get("result")
+            if days is not None:
+                if when is None or when > at:
+                    continue
+                # Only the last event through --now decides a loss. A later
+                # acknowledgement can undo expiry once it enters the window.
+                # A parked/rewrite status belongs only to the final refusal
+                # on file, never to an earlier retryable one.
+                terminal_refusal = (result == "refused" and index == len(events) - 1
+                                    and e.get("status") in ("parked", "needs-rewrite"))
+                carried_before = carried_at is not None and carried_at <= when
+                lost = when >= since and carried_before and (result == "expired" or terminal_refusal)
+                if result == "carried" and event.get("reason") == "no-slot":
+                    carried_at = when if carried_at is None or when < carried_at else carried_at
+            if since is not None and (when is None or when < since):
+                continue
             if result in RESULTS and days is not None:
                 counts[result] += 1
                 day = counts["by_day"].setdefault(
                     fmt_time(when)[:10], dict.fromkeys(RESULTS, 0))
                 day[result] += 1
-                # A loss is the entry's final event, after a no-slot carry:
-                # expiry, or a refusal that left it parked or needing a rewrite.
-                # A retryable refusal that later posts is not a lost post.
-                final = index == len(events) - 1
-                if (was_carried and final and (result == "expired" or (
-                        result == "refused"
-                        and e.get("status") in ("parked", "needs-rewrite")))):
-                    counts["no_slot_lost"] += 1
             if result == "carried" and event.get("reason") == "no-slot":
                 counts["no_slot_refused"] += 1
             if result == "posted" and days is not None and when is not None:
@@ -500,6 +502,8 @@ def cmd_stats(flags, pos, at):
                     wait = max(0, int((when - ready).total_seconds()))
                     counts["longest_ready_to_posted_seconds"] = max(
                         counts["longest_ready_to_posted_seconds"], wait)
+        if lost:
+            counts["no_slot_lost"] += 1
     print(json.dumps(counts, sort_keys=True))
     return 0
 

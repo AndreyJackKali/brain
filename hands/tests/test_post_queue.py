@@ -261,6 +261,40 @@ class PostQueueTest(unittest.TestCase):
         self.assertEqual(stats["by_day"], {})
         self.assertEqual(stats["longest_ready_to_posted_seconds"], 0)
 
+    def test_loss_at_cutoff_is_stable_until_the_late_acknowledgement(self):
+        entry = self.add("notes/late.md", expiry=T3)
+        self.run_tool("refused", entry["id"], "cap", "--now", T0)
+        self.run_tool("next", "--now", T3)
+        self.run_tool("sent", entry["id"], "--now", T4)
+        # The carry predates the window but still explains the loss.
+        _, past = self.run_tool("stats", "--days", "1", "--now", "2026-12-04T07:00:00Z")
+        self.assertEqual((past["carried"], past["expired"], past["posted"]), (0, 1, 0))
+        self.assertEqual(past["no_slot_lost"], 1)
+        _, now = self.run_tool("stats", "--days", "1", "--now", T4)
+        self.assertEqual((now["posted"], now["no_slot_lost"]), (1, 0))
+
+    def test_a_future_carry_cannot_explain_an_earlier_loss(self):
+        entry = self.add("notes/clock.md")
+        self.run_tool("refused", entry["id"], "cap", "--now", T3)
+        self.run_tool("refused", entry["id"], "voice", "--now", T1)
+        _, stats = self.run_tool("stats", "--days", "7", "--now", T2)
+        self.assertEqual((stats["carried"], stats["refused"], stats["no_slot_lost"]), (0, 1, 0))
+        _, both_in_window = self.run_tool("stats", "--days", "7", "--now", T4)
+        self.assertEqual(
+            (both_in_window["carried"], both_in_window["refused"], both_in_window["no_slot_lost"]),
+            (1, 1, 0),
+        )
+
+    def test_later_parking_does_not_make_a_retryable_refusal_final(self):
+        entry = self.add("notes/retry.md")
+        self.run_tool("refused", entry["id"], "cap", "--now", T0)
+        for when in (T1, T2, T3):
+            self.run_tool("refused", entry["id"], "other", "--now", when)
+        _, past = self.run_tool("stats", "--days", "7", "--now", T2)
+        self.assertEqual((past["refused"], past["no_slot_lost"]), (2, 0))
+        _, now = self.run_tool("stats", "--days", "7", "--now", T3)
+        self.assertEqual((now["refused"], now["no_slot_lost"]), (3, 1))
+
     def test_next_returns_at_most_one_due_entry(self):
         low = self.add("notes/draft-low.md", "1")
         high = self.add("notes/draft-high.md", "9")
