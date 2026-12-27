@@ -22,12 +22,17 @@ import unicodedata
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 
 from clean import explicit, harmful, tidy  # noqa: E402
 from sample import ask, candidates, load  # noqa: E402
 
-_INVISIBLE = re.compile(r"[\ufeff\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufff9-\ufffb]+")
+_MAX_CANDIDATES = 64
+_INVISIBLE = re.compile(
+    r"[\ufeff\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180e\u200b-\u200f"
+    r"\u202a-\u202e\u2060-\u206f\u2800\u3164\ufe00-\ufe0f\uffa0\ufff9-\ufffb"
+    r"\U000e0100-\U000e01ef]+"
+)
 _SEGMENT_SPLIT = re.compile(r"(?:\r\n|[\r\n\u2028\u2029\x85]|\s+/\s+)")
 _EDGE_SLASH = re.compile(r"^(?:/\s+)+|(?:\s+/)+$")
 _APOSTROPHES = str.maketrans({
@@ -45,8 +50,8 @@ def _positive_int(value: str) -> int:
     if not isinstance(value, str) or not value or len(value) > 9 or not value.isascii() or not value.isdigit():
         raise argparse.ArgumentTypeError("-n must be a positive ASCII integer")
     number = int(value)
-    if number < 1:
-        raise argparse.ArgumentTypeError("-n must be at least 1")
+    if number < 1 or number > _MAX_CANDIDATES:
+        raise argparse.ArgumentTypeError(f"-n must be between 1 and {_MAX_CANDIDATES}")
     return number
 
 
@@ -62,19 +67,20 @@ def _straight(text: str) -> str:
 def words(text: str) -> set[str]:
     """The words of TEXT, accented letters whole. An apostrophe counts only inside one:
     "don't" is a word, 'no' in quotes is no."""
-    normalized = unicodedata.normalize("NFC", _straight(text)).lower()
+    normalized = unicodedata.normalize("NFC", _INVISIBLE.sub("", _straight(text))).lower()
     return set(re.findall(r"[^\W_]+(?:'[^\W_]+)*", normalized))
 
 
 def _flagged(line: str) -> bool:
     """Whether clean's filters drop LINE. They spell "i'm" with a straight
-    apostrophe, and a curly one must not carry a line past them."""
-    plain = _straight(line)
+    apostrophe, and a curly one or zero-width filler must not carry a line past them."""
+    plain = unicodedata.normalize("NFC", _INVISIBLE.sub("", _straight(line)))
     return explicit(plain) or harmful(plain)
 
 
 def _clean_candidate(raw: str) -> str:
-    trimmed = _EDGE_SLASH.sub("", raw.strip())
+    stripped = _INVISIBLE.sub("", raw)
+    trimmed = _EDGE_SLASH.sub("", stripped.strip())
     parts = [
         cleaned
         for seg in _SEGMENT_SPLIT.split(trimmed)
@@ -106,12 +112,18 @@ def pick(beat: str, cands: list[str]) -> str | None:
     return max(usable, key=score)
 
 
-def main(argv: list[str]) -> int:
-    ap = argparse.ArgumentParser()
+def main(argv: Sequence[str]) -> int:
+    ap = argparse.ArgumentParser(allow_abbrev=False)
     ap.add_argument("beats", nargs="*")
     ap.add_argument("--beats", dest="beats_file")
     ap.add_argument("-n", type=_positive_int, default=6)
-    args = ap.parse_args(argv)
+    if (
+        isinstance(argv, (str, bytes, bytearray))
+        or not isinstance(argv, Sequence)
+        or not all(isinstance(arg, str) for arg in argv)
+    ):
+        ap.error("arguments must be a sequence of strings")
+    args = ap.parse_args(list(argv))
     beats = [cleaned for beat in args.beats if (cleaned := _clean_beat(beat))]
     if args.beats_file is not None:
         if not args.beats_file.strip():
@@ -129,10 +141,16 @@ def main(argv: list[str]) -> int:
             prompts.append((beat, ask("rewrite", beat)))
         except ValueError as exc:
             ap.error(str(exc))
+    if sys.stdout is None or getattr(sys.stdout, "closed", False):
+        return 1
     model, tok = load()
     for i, (beat, prompt) in enumerate(prompts, 1):
         line = pick(beat, candidates(model, tok, prompt, args.n))
-        print(f"{i}. {line or '(no usable line: rewrite the beat and try again)'}")
+        try:
+            print(f"{i}. {line or '(no usable line: rewrite the beat and try again)'}")
+            sys.stdout.flush()
+        except (BrokenPipeError, OSError, ValueError):
+            return 1
     return 0
 
 
