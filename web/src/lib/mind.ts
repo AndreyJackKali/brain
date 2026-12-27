@@ -5,11 +5,15 @@
  */
 
 import { readApi } from './api'
-import type { Totals } from './ledger'
+import { isValidTotals, type Totals } from './ledger'
 
 export type Trigger = 'mention' | 'chart' | 'morning' | 'moon' | 'calendar' | 'task' | 'narrative' | 'article' | 'quote' | 'lore'
 export type Tone = 'friendly' | 'neutral' | 'negative' | 'hostile' | 'confused'
 export type Outcome = 'posted' | 'dry-run' | 'skipped' | 'held' | 'failed'
+
+const TRIGGERS = new Set<Trigger>(['mention', 'chart', 'morning', 'moon', 'calendar', 'task', 'narrative', 'article', 'quote', 'lore'])
+const TONES = new Set<Tone>(['friendly', 'neutral', 'negative', 'hostile', 'confused'])
+const OUTCOMES = new Set<Outcome>(['posted', 'dry-run', 'skipped', 'held', 'failed'])
 
 export interface ToolCall {
   name: string
@@ -52,24 +56,48 @@ export interface MindFeed {
   reflections: Reflection[]
 }
 
-function isFiniteCount(v: unknown): boolean {
-  return typeof v === 'number' && Number.isFinite(v) && v >= 0
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v)
+}
+
+function isWholeCount(v: unknown): v is number {
+  return typeof v === 'number' && Number.isSafeInteger(v) && v >= 0
+}
+
+function isStringArray(v: unknown): v is string[] {
+  return Array.isArray(v) && v.every((item) => typeof item === 'string')
+}
+
+function isValidToolCall(v: unknown): v is ToolCall {
+  return isPlainObject(v) && typeof v.name === 'string' && v.name.trim().length > 0 && typeof v.result === 'string'
+}
+
+function isValidReflection(v: unknown): v is Reflection {
+  if (!isPlainObject(v)) return false
+  if (typeof v.id !== 'string' || !v.id) return false
+  if (typeof v.at !== 'string' || Number.isNaN(Date.parse(v.at))) return false
+  if (!TRIGGERS.has(v.trigger as Trigger) || !TONES.has(v.tone as Tone) || !OUTCOMES.has(v.outcome as Outcome)) {
+    return false
+  }
+  if (typeof v.incoming !== 'string' || typeof v.thinking !== 'string' || typeof v.said !== 'string') return false
+  if (!isStringArray(v.recalled) || !isStringArray(v.declined)) return false
+  if (!Array.isArray(v.tools) || !v.tools.every(isValidToolCall)) return false
+  if (v.outcomeNote !== undefined && typeof v.outcomeNote !== 'string') return false
+  return true
 }
 
 function isValidMindPayload(body: unknown): body is MindFeed {
-  if (!body || typeof body !== 'object' || Array.isArray(body)) return false
-  const rec = body as Record<string, unknown>
-  if (typeof rec.generatedAt !== 'string' || Number.isNaN(Date.parse(rec.generatedAt))) return false
-  if (!Array.isArray(rec.reflections)) return false
-  const st = rec.status
-  if (!st || typeof st !== 'object' || Array.isArray(st)) return false
-  const status = st as Record<string, unknown>
+  if (!isPlainObject(body)) return false
+  if (typeof body.generatedAt !== 'string' || Number.isNaN(Date.parse(body.generatedAt))) return false
+  if (!Array.isArray(body.reflections) || !body.reflections.every(isValidReflection)) return false
+  if (body.totals !== undefined && !isValidTotals(body.totals)) return false
+  if (!isPlainObject(body.status)) return false
+  const status = body.status
   if (status.mode !== 'langgraph' && status.mode !== 'simple') return false
-  if (typeof status.dryRun !== 'boolean' || typeof status.model !== 'string') return false
-  const q = status.queue
-  if (!q || typeof q !== 'object' || Array.isArray(q)) return false
-  const queue = q as Record<string, unknown>
-  return isFiniteCount(queue.pending) && isFiniteCount(queue.done) && isFiniteCount(queue.failed)
+  if (typeof status.dryRun !== 'boolean' || typeof status.model !== 'string' || !status.model.trim()) return false
+  if (!isPlainObject(status.queue)) return false
+  const queue = status.queue
+  return isWholeCount(queue.pending) && isWholeCount(queue.done) && isWholeCount(queue.failed)
 }
 
 /** The live feed is GET /mind on the bot. Unreachable, it is empty and says so. */
