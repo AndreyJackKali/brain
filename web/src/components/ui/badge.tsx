@@ -26,25 +26,60 @@ const badgeVariants = cva(
   }
 )
 
+type BadgeVariant = NonNullable<VariantProps<typeof badgeVariants>["variant"]>
+
+type BadgeState = {
+  slot: "badge"
+  variant: BadgeVariant
+}
+
+type BadgeProps = Omit<useRender.ComponentProps<"span">, "className"> &
+  VariantProps<typeof badgeVariants> & {
+    className?: string | ((state: BadgeState) => string | undefined)
+  }
+
+const VALID_VARIANTS = new Set<string>([
+  "default",
+  "secondary",
+  "destructive",
+  "outline",
+  "ghost",
+  "link",
+])
+
 function Badge({
   className,
   variant = "default",
   render,
   ...props
-}: useRender.ComponentProps<"span"> & VariantProps<typeof badgeVariants>) {
+}: BadgeProps) {
+  const resolvedVariant: BadgeVariant =
+    typeof variant === "string" && VALID_VARIANTS.has(variant)
+      ? (variant as BadgeVariant)
+      : "default"
+  const baseClassName = badgeVariants({ variant: resolvedVariant })
+  const badgeState: BadgeState = {
+    slot: "badge",
+    variant: resolvedVariant,
+  }
+  const resolvedClassName =
+    typeof className === "function"
+      ? cn(baseClassName, className(badgeState))
+      : cn(baseClassName, className)
+  const safeProps = { ...props } as Record<string, unknown>
+  delete safeProps["data-slot"]
+  delete safeProps["data-variant"]
+
   return useRender({
     defaultTagName: "span",
     props: mergeProps<"span">(
       {
-        className: cn(badgeVariants({ variant }), className),
+        className: resolvedClassName,
       },
-      props
+      safeProps as useRender.ComponentProps<"span">
     ),
     render,
-    state: {
-      slot: "badge",
-      variant,
-    },
+    state: badgeState,
   })
 }
 
