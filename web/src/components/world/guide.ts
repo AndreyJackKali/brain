@@ -17,6 +17,7 @@ export function createGuide({ scene, fonts, open }: { scene: THREE.Scene; fonts:
     g.fillText('?', 96, 104)
   }
   const map = new THREE.CanvasTexture(canvas)
+  map.colorSpace = THREE.SRGBColorSpace
   const shape = new THREE.PlaneGeometry(1.05, 1.05)
   const random = seeded(12)
   const marks = TOPICS.map((t) => {
@@ -35,18 +36,26 @@ export function createGuide({ scene, fonts, open }: { scene: THREE.Scene; fonts:
   paint()
   return {
     see(id: TopicId) {
+      if (disposed) return [...seen]
       if (valid.has(id) && !seen.includes(id)) seen = [...seen, id]
       paint()
       return [...seen]
     },
     load(ids: TopicId[]) {
+      if (disposed) return
       const list = Array.isArray(ids) ? ids : []
       seen = [...new Set(list.filter((id) => valid.has(id)))]
       paint()
     },
-    spots: (): Spot[] => marks.map(({ t, mark }) => ({
-      x: mark.position.x, z: mark.position.z, reach: 1.9, prompt: `read about ${t.name}`, act: () => open(t.id),
-    })),
+    spots: (): Spot[] => (disposed ? [] : marks.map(({ t, mark }) => ({
+      x: mark.position.x,
+      z: mark.position.z,
+      reach: 1.9,
+      prompt: `read about ${t.name}`,
+      act: () => {
+        if (!disposed) open(t.id)
+      },
+    }))),
     tick(clock: number, face: number) {
       if (disposed || !Number.isFinite(clock) || !Number.isFinite(face)) return
       marks.forEach((m) => {
