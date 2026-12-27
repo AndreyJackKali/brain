@@ -14,6 +14,7 @@ default set; it can never add a board outside SAFE_BOARDS. /pol/, /b/,
 
 from __future__ import annotations
 
+import ipaddress
 import re
 import time
 import urllib.parse
@@ -53,7 +54,8 @@ SAFE_BOARDS: dict[str, str] = {
 DEFAULT_BOARDS = ("x", "lit", "sci", "tv", "g", "diy")
 
 _BOARD = re.compile(r"\A[a-z0-9]{1,6}\Z")
-_ASCII_DIGITS = re.compile(r"\A[0-9]+\Z")
+_ASCII_DIGITS = re.compile(r"\A[1-9][0-9]*\Z")
+_DNS_LABEL = re.compile(r"\A[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\Z")
 _MAX_NO = 10**12
 _last_request: list[float | None] = [None]
 
@@ -67,6 +69,36 @@ def _invalid_url_char(ch: str) -> bool:
         or 0xD800 <= code <= 0xDFFF
         or ch in ("?", "#", ";", "\\")
     )
+
+
+def _has_non_hspace_control(text: str) -> bool:
+    for ch in text:
+        if ch in (" ", "\t"):
+            continue
+        code = ord(ch)
+        if ch.isspace() or code < 32 or 0x7F <= code <= 0x9F or 0xD800 <= code <= 0xDFFF or ch == "\ufeff":
+            return True
+    return False
+
+
+def _valid_host(host: str, hostport: str) -> bool:
+    if not host or "%" in host or "%" in hostport:
+        return False
+    if hostport.startswith("["):
+        try:
+            ipaddress.ip_address(host)
+            return True
+        except ValueError:
+            return False
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        pass
+    if len(host) > 253 or not host.isascii():
+        return False
+    labels = host.split(".")
+    return all(bool(_DNS_LABEL.fullmatch(label)) for label in labels)
 
 
 def _base() -> str:
@@ -83,7 +115,13 @@ def _base() -> str:
     if parts.username is not None or parts.password is not None:
         raise hand.HandError("CHAN_API_BASE must be https without credentials")
     hostport = parts.netloc.rsplit("@", 1)[-1]
-    if hostport.endswith(":") or port == 0 or any(seg in (".", "..") for seg in parts.path.split("/")):
+    if (
+        hostport.endswith(":")
+        or port == 0
+        or not _valid_host(host, hostport)
+        or "//" in parts.path
+        or any(urllib.parse.unquote(seg) in (".", "..") for seg in parts.path.split("/"))
+    ):
         raise hand.HandError("CHAN_API_BASE is not a valid URL")
     if not ((scheme == "https" and host) or (scheme == "http" and host in _LOCAL)) or parts.query or parts.fragment:
         raise hand.HandError("CHAN_API_BASE must be https without query or fragment")
@@ -108,12 +146,12 @@ def pace() -> None:
 
 
 def _trim_board_slashes(raw: str) -> str:
-    return raw.strip().removeprefix("/").removesuffix("/").lower()
+    return raw.strip(" \t").removeprefix("/").removesuffix("/").lower()
 
 
 def board(value: object, what: str = "BOARD") -> str:
     """A board Teeny may read, without slashes: "/x/" is "x"."""
-    if not isinstance(value, str):
+    if not isinstance(value, str) or _has_non_hspace_control(value):
         raise hand.HandError(f'"{what}" must be a 4chan board, like x or lit')
     name = _trim_board_slashes(value)
     if not _BOARD.fullmatch(name):
@@ -128,9 +166,9 @@ def boards(value: str | None = None) -> list[str]:
     DEFAULT_BOARDS. A board outside SAFE_BOARDS in CHAN_BOARDS is skipped;
     one named in VALUE is an error."""
     if value is not None:
-        if not isinstance(value, str):
+        if not isinstance(value, str) or _has_non_hspace_control(value):
             raise hand.HandError('"BOARDS" must name a board Teeny reads, like x or lit')
-        names = list(dict.fromkeys(board(v) for v in value.split(",") if v.strip()))
+        names = list(dict.fromkeys(board(v) for v in value.split(",") if v.strip(" \t")))
         if not names:
             raise hand.HandError('"BOARDS" must name a board Teeny reads, like x or lit')
         return names
@@ -149,7 +187,9 @@ def thread_no(value: object, what: str = "NO") -> int:
     if isinstance(value, int):
         number = value
     elif isinstance(value, str):
-        raw = value.strip()
+        if _has_non_hspace_control(value):
+            raise hand.HandError(f'"{what}" must be a 4chan thread number')
+        raw = value.strip(" \t")
         if not _ASCII_DIGITS.fullmatch(raw) or len(raw) > 12:
             raise hand.HandError(f'"{what}" must be a 4chan thread number')
         number = int(raw)
