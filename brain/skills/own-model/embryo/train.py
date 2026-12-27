@@ -56,6 +56,10 @@ from clean import CHAT_PROMPTS, SYSTEM, explicit, harmful, keep, lr_at, setup, w
 VOICE_TASKS = ("rewrite", "summarize", "post", "reply", "news")
 #: The most of an answer a chat row trains on.
 ANSWER_TOKENS = 300
+DEFAULT_MIX = {
+    "rewrite": 0.20, "summarize": 0.08, "reply": 0.13, "post": 0.15, "news": 0.07, "longform": 0.03,
+    "script": 0.05, "conspiracy": 0.12, "anon": 0.04, "doom": 0.06, "viral": 0.07,
+}
 
 
 def unfrozen_layers(layers, unfrozen: int) -> list:
@@ -68,13 +72,19 @@ def unfrozen_layers(layers, unfrozen: int) -> list:
 
 
 def row_weight(row: dict) -> float:
-    """Sampling weight for a chat row; negative, empty, or boolean likes never crash sqrt."""
+    """Sampling weight for a chat row; negative, empty, non-finite, or boolean likes never crash sqrt."""
     raw_likes = row.get("likes")
-    if isinstance(raw_likes, bool) or raw_likes is None:
-        likes = 0
-    else:
-        likes = max(0, int(raw_likes or 0))
-    return math.sqrt(1 + likes) * (2.0 if row.get("spicy") else 1.0)
+    likes = 0
+    if not isinstance(raw_likes, bool) and raw_likes is not None and raw_likes != "":
+        try:
+            parsed = float(raw_likes)
+        except (TypeError, ValueError, OverflowError):
+            parsed = 0.0
+        if math.isfinite(parsed) and parsed > 0:
+            likes = int(parsed)
+    spicy = row.get("spicy")
+    is_spicy = spicy if isinstance(spicy, bool) else (spicy not in (None, 0, 0.0, "", "0", "false", "False"))
+    return math.sqrt(1 + likes) * (2.0 if is_spicy else 1.0)
 
 
 def resume_weights_match(saved_weights: dict | None, expected_names: list[str]) -> bool:
@@ -84,7 +94,7 @@ def resume_weights_match(saved_weights: dict | None, expected_names: list[str]) 
 
 def parse_chat_lines(lines) -> tuple[list[dict], int]:
     """Parse JSONL chat rows, stripping a leading UTF-8 BOM, skipping blank lines,
-    and dropping responses flagged by keep, explicit, or harmful."""
+    and dropping malformed rows or responses flagged by keep, explicit, or harmful."""
     rows, dropped = [], 0
     for idx, line in enumerate(lines):
         if idx == 0 and line.startswith("\ufeff"):
@@ -92,12 +102,54 @@ def parse_chat_lines(lines) -> tuple[list[dict], int]:
         if not line.strip():
             continue
         r = json.loads(line)
-        resp = r["response"]
+        if not isinstance(r, dict):
+            dropped += 1
+            continue
+        task, prompt, resp = r.get("task"), r.get("prompt"), r.get("response")
+        if (not isinstance(task, str) or not task.strip()
+                or not isinstance(prompt, str) or not prompt.strip()
+                or not isinstance(resp, str) or not resp.strip()):
+            dropped += 1
+            continue
         if keep(resp) is not None or explicit(resp) or harmful(resp):
             dropped += 1
             continue
         rows.append(r)
     return rows, dropped
+
+
+def resolve_eos_id(tok) -> int:
+    """Return a scalar non-negative integer EOS/pad token id from a tokenizer."""
+    for candidate in (getattr(tok, "eos_token_id", None), getattr(tok, "pad_token_id", None)):
+        if isinstance(candidate, (list, tuple)):
+            candidate = candidate[0] if candidate else None
+        if not isinstance(candidate, bool) and isinstance(candidate, int) and candidate >= 0:
+            return candidate
+    raise ValueError("tokenizer must define a non-negative integer eos_token_id or pad_token_id")
+
+
+def validate_mix(raw_mix: str | dict | None) -> dict:
+    """Parse and validate MIX as a JSON object (falling back to DEFAULT_MIX when empty)."""
+    parsed = json.loads(raw_mix) if isinstance(raw_mix, str) else ({} if raw_mix is None else raw_mix)
+    if not isinstance(parsed, dict):
+        raise ValueError(f"MIX must be a JSON object, got {type(parsed).__name__}")
+    return dict(parsed) if parsed else dict(DEFAULT_MIX)
+
+
+def checkpoint_improved(candidate: float, current_best: float, min_delta: float = 1e-4) -> bool:
+    """True when candidate is finite and beats current_best (or current_best was NaN)."""
+    if not isinstance(candidate, (int, float)) or not math.isfinite(candidate):
+        return False
+    if not isinstance(current_best, (int, float)) or not math.isfinite(current_best):
+        return True
+    return candidate < current_best - min_delta
+
+
+def format_sample_output(text: str) -> str:
+    """Join non-empty decoded lines onto a single slash-separated sample line."""
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n").strip()
+    parts = [part.strip() for part in normalized.split("\n") if part.strip()]
+    return " / ".join(parts)
 
 
 def prepare_prompt(prompt: str) -> str:
@@ -169,9 +221,7 @@ def main() -> None:
     LR1, LR2 = float(os.environ.get("LR1", "5e-5")), float(os.environ.get("LR2", "5e-5"))
     STEPS1, STEPS2 = int(os.environ.get("STEPS1", "300")), int(os.environ.get("STEPS2", "900"))
     MAX_MINUTES = float(os.environ.get("MAX_MINUTES", "18"))
-    MIX = json.loads(os.environ.get("MIX", "{}")) or {
-        "rewrite": .20, "summarize": .08, "reply": .13, "post": .15, "news": .07, "longform": .03, "script": .05,
-        "conspiracy": .12, "anon": .04, "doom": .06, "viral": .07}
+    MIX = validate_mix(os.environ.get("MIX", "{}"))
 
     os.makedirs(OUT, exist_ok=True)
     torch.set_num_threads(THREADS)
@@ -197,7 +247,7 @@ def main() -> None:
 
     tok = AutoTokenizer.from_pretrained(BASE)
     tok.chat_template = with_system(tok.chat_template)
-    EOS = tok.eos_token_id
+    EOS = resolve_eos_id(tok)
     TEXTS = sorted(glob.glob(f"{BOOKS}/*.txt")) + (sorted(glob.glob(f"{EXTRA}/*.txt")) if EXTRA else [])
 
     # ---- data ----
@@ -361,10 +411,10 @@ def main() -> None:
         def eval1():
             e = eval_books(model)
             loss_row("books", st["step"], None, e)
-            if e < st["best"] - 1e-4:
+            if checkpoint_improved(e, st["best"]):
                 st["best"], st["best_snap"], st["bad"] = e, snapshot(), 0
                 torch.save(st["best_snap"], f"{OUT}/best1.pt")
-            else:
+            elif math.isfinite(e):
                 st["bad"] += 1
             log(event="eval1", step=st["step"], books=e, best=st["best"], bad=st["bad"])
             return st["bad"] >= 3
@@ -404,10 +454,10 @@ def main() -> None:
         def eval2():
             e = eval_chat(model)
             loss_row("chat", st["step"], None, e["voice"])
-            if e["voice"] < st["best"] - 1e-4:
+            if checkpoint_improved(e["voice"], st["best"]):
                 st["best"], st["best_snap"], st["bad"] = e["voice"], snapshot(), 0
                 torch.save(st["best_snap"], f"{OUT}/best2.pt")
-            else:
+            elif math.isfinite(e["voice"]):
                 st["bad"] += 1
             log(event="eval2", step=st["step"], **e, best=st["best"], bad=st["bad"])
             return st["bad"] >= 4
@@ -448,11 +498,11 @@ def main() -> None:
     @torch.no_grad()
     def sample(m, prompt, n=6):
         m.eval()
-        text = tok.apply_chat_template([{"role": "user", "content": prompt}], tokenize=False, add_generation_prompt=True)
+        text = tok.apply_chat_template([{"role": "user", "content": prepare_prompt(prompt)}], tokenize=False, add_generation_prompt=True)
         x = tok(text, return_tensors="pt", add_special_tokens=False).input_ids
         out = m.generate(x, do_sample=True, temperature=0.8, top_p=0.9, repetition_penalty=1.1, no_repeat_ngram_size=4,
                          max_new_tokens=90, num_return_sequences=n, pad_token_id=EOS)
-        return [tok.decode(o[x.shape[1]:], skip_special_tokens=True).strip().replace("\n", " / ") for o in out]
+        return [format_sample_output(tok.decode(o[x.shape[1]:], skip_special_tokens=True)) for o in out]
 
     random.seed(20261201)
     torch.manual_seed(20261201)
