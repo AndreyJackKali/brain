@@ -34,7 +34,7 @@ from . import store
 Json = dict[str, Any]
 
 #: A GitHub ref's form: gh:<owner/repo>#<n>, n a positive issue/PR number.
-GH_REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/(?!\.{1,2}#)[A-Za-z0-9._-]{1,100}#[0-9]*[1-9][0-9]*")
+GH_REF = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}/(?!\.{1,2}#)[A-Za-z0-9._-]{1,100}#[1-9][0-9]*")
 
 #: The ledger tables a ref may name, each with the column its key is.
 TABLES = {
@@ -90,7 +90,10 @@ class Resolver:
             return False
         if not all(_encodable(param) for param in params):
             return False
-        return self.conn.execute(f"SELECT 1 FROM {table} WHERE {where} LIMIT 1", params).fetchone() is not None
+        try:
+            return self.conn.execute(f"SELECT 1 FROM {table} WHERE {where} LIMIT 1", params).fetchone() is not None
+        except sqlite3.DatabaseError:
+            return False
 
     def resolve(self, ref: str) -> str | None:
         """None when REF resolves, "unchecked" when it cannot be checked
@@ -107,6 +110,10 @@ class Resolver:
                 self._archive = lore.archive()
             return None if key in self._archive else "no such evolve entry"
         if kind == "file":
+            if key.startswith(("/", "\\")) or Path(key).is_absolute():
+                return "outside the checkout"
+            if key.endswith(("/", "\\")):
+                return "no such file"
             root = hand.root().resolve()
             try:
                 target = (root / key).resolve()
@@ -148,14 +155,17 @@ def audit(key: str | None = None) -> Json:
         if key is not None and not rows:
             raise hand.Refused("unknown storyline", storyline=key)
         out, unsourced_total, unchecked = [], 0, []
+        model_checked = False
         for row in rows:
-            told = store.beats(conn, row["key"])
+            row_key = row["key"]
+            shown_key = _shown(row_key)
+            told = store.beats(conn, row_key) if isinstance(row_key, str) and _encodable(row_key) else []
             unsourced = []
             refs = 0
             for beat in told:
                 if beat["surface"] == "x":
                     post_id = beat.get("post_id")
-                    if not isinstance(post_id, str) or not post_id:
+                    if not isinstance(post_id, str) or not post_id.strip():
                         unsourced.append({"beat_id": beat["id"], "ref": None,
                                           "why": "the post is not in the X ledger"})
                     elif resolver.resolve(f"x_posts:{post_id}") is not None:
@@ -172,14 +182,16 @@ def audit(key: str | None = None) -> Json:
                     refs += 1
                     why = resolver.resolve(ref)
                     if why == "unchecked":
-                        unchecked.append({"storyline": row["key"], "beat_id": beat["id"], "ref": _shown(ref)})
+                        unchecked.append({"storyline": shown_key, "beat_id": beat["id"], "ref": _shown(ref)})
                     elif why is not None:
                         unsourced.append({"beat_id": beat["id"], "ref": _shown(ref), "why": why})
             unsourced_total += len(unsourced)
             checked = model_check(dict(row), told)
-            out.append({"key": row["key"], "status": row["status"], "beats": len(told), "refs": refs,
+            if checked is not None:
+                model_checked = True
+            out.append({"key": shown_key, "status": _shown(row["status"]), "beats": len(told), "refs": refs,
                         "unsourced": unsourced, **({"model": checked} if checked is not None else {})})
-        return {"storylines": out, "unsourced": unsourced_total, "unchecked": unchecked, "model_checked": False,
+        return {"storylines": out, "unsourced": unsourced_total, "unchecked": unchecked, "model_checked": model_checked,
                 "clean": unsourced_total == 0}
     finally:
         if resolver is not None:
