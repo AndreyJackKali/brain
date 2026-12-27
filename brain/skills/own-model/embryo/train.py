@@ -49,12 +49,16 @@ import random
 import re
 import sys
 import time
+import unicodedata
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from clean import CHAT_PROMPTS, SYSTEM, explicit, harmful, keep, lr_at, setup, with_system  # noqa: E402
 
-_INVISIBLE = re.compile(r"[\ufeff\u200b-\u200d\u2060]")
+_INVISIBLE_FILLERS = "\u115f\u1160\u17b4\u17b5\u180e\u2800\u3164\uffa0"
+_INVISIBLE = re.compile(r"[\ufeff\u00ad\u200b-\u200f\u2060-\u2069\ufe00-\ufe0f" + _INVISIBLE_FILLERS + r"]")
+_UNICODE_BREAKS = ("\r\n", "\r", "\u2028", "\u2029", "\x85")
+_MAX_LIKES = 10_000_000
 _APOSTROPHES = str.maketrans({
     "\u2018": "'",
     "\u2019": "'",
@@ -84,17 +88,35 @@ def unfrozen_layers(layers, unfrozen: int) -> list:
     return list(layers[-unfrozen:])
 
 
+def _parse_capped_likes(raw_likes: object) -> int:
+    if isinstance(raw_likes, bool) or raw_likes is None or raw_likes == "":
+        return 0
+    if isinstance(raw_likes, int):
+        return min(raw_likes, _MAX_LIKES) if raw_likes > 0 else 0
+    if isinstance(raw_likes, float):
+        return min(int(raw_likes), _MAX_LIKES) if math.isfinite(raw_likes) and raw_likes > 0 else 0
+    if isinstance(raw_likes, str):
+        text = _INVISIBLE.sub("", raw_likes).strip()
+        if not text:
+            return 0
+        lowered = text.lower()
+        if "inf" in lowered or "nan" in lowered:
+            return 0
+        try:
+            parsed = float(text)
+        except OverflowError:
+            return 0 if text.startswith("-") else _MAX_LIKES
+        except ValueError:
+            return 0
+        if math.isinf(parsed):
+            return _MAX_LIKES if parsed > 0 else 0
+        return min(int(parsed), _MAX_LIKES) if math.isfinite(parsed) and parsed > 0 else 0
+    return 0
+
+
 def row_weight(row: dict) -> float:
     """Sampling weight for a chat row; negative, empty, non-finite, or boolean likes never crash sqrt."""
-    raw_likes = row.get("likes")
-    likes = 0
-    if not isinstance(raw_likes, bool) and raw_likes is not None and raw_likes != "":
-        try:
-            parsed = float(raw_likes)
-        except (TypeError, ValueError, OverflowError):
-            parsed = 0.0
-        if math.isfinite(parsed) and parsed > 0:
-            likes = int(parsed)
+    likes = _parse_capped_likes(row.get("likes"))
     spicy = row.get("spicy")
     if isinstance(spicy, bool):
         is_spicy = spicy
@@ -121,8 +143,43 @@ def resume_weights_match(saved_weights: dict | None, expected_names: list[str]) 
     return isinstance(saved_weights, dict) and set(saved_weights.keys()) == set(expected_names)
 
 
-def _clean_text(value: object) -> str:
-    return _INVISIBLE.sub("", value).strip() if isinstance(value, str) else ""
+def _is_variation_or_format(ch: str) -> bool:
+    code = ord(ch)
+    if 0xFE00 <= code <= 0xFE0F or 0xE0100 <= code <= 0xE01EF:
+        return True
+    return ch in _INVISIBLE_FILLERS or unicodedata.category(ch) == "Cf"
+
+
+def _has_forbidden_control(value: str, *, allow_newlines: bool) -> bool:
+    for ch in value:
+        code = ord(ch)
+        if 0xD800 <= code <= 0xDFFF or 0x7F <= code <= 0x9F:
+            return True
+        if code < 0x20:
+            if allow_newlines and ch in ("\t", "\n", "\r"):
+                continue
+            return True
+    return False
+
+
+def _has_visible_content(value: str) -> bool:
+    for ch in value:
+        cat = unicodedata.category(ch)
+        if ch.isspace() or _is_variation_or_format(ch) or cat in ("Cc", "Cs", "Zl", "Zp", "Mn", "Mc", "Me"):
+            continue
+        return True
+    return False
+
+
+def _strip_invisibles(value: str) -> str:
+    return "".join(ch for ch in _INVISIBLE.sub("", value) if not _is_variation_or_format(ch))
+
+
+def _clean_text(value: object, *, allow_newlines: bool = False) -> str:
+    if not isinstance(value, str) or _has_forbidden_control(value, allow_newlines=allow_newlines):
+        return ""
+    cleaned = _strip_invisibles(value).strip()
+    return cleaned if _has_visible_content(cleaned) else ""
 
 
 def _screen_violates(text: str) -> bool:
@@ -152,12 +209,13 @@ def parse_chat_lines(lines) -> tuple[list[dict], int]:
             dropped += 1
             continue
         task, prompt, resp = r.get("task"), r.get("prompt"), r.get("response")
-        clean_task = _clean_text(task)
-        clean_prompt = _clean_text(prompt)
-        clean_resp = _clean_text(resp)
+        clean_task = _clean_text(task, allow_newlines=False)
+        clean_prompt = _clean_text(prompt, allow_newlines=True)
+        clean_resp = _clean_text(resp, allow_newlines=True)
         if not clean_task or not clean_prompt or not clean_resp:
             dropped += 1
             continue
+        assert isinstance(resp, str)
         if _screen_violates(resp) or _screen_violates(clean_resp):
             dropped += 1
             continue
@@ -192,6 +250,8 @@ def validate_mix(raw_mix: str | dict | None) -> dict:
         if isinstance(share, bool) or not isinstance(share, (int, float)) or not math.isfinite(share) or share < 0:
             raise ValueError(f"MIX share for {clean_key!r} must be a finite number >= 0, got {share!r}")
         normalized[clean_key] = float(share)
+    if sum(normalized.values()) <= 0:
+        raise ValueError("MIX must define at least one task with positive share")
     return normalized
 
 
@@ -208,8 +268,14 @@ def checkpoint_improved(candidate: float, current_best: float, min_delta: float 
 
 def format_sample_output(text: str) -> str:
     """Join non-empty decoded lines onto a single slash-separated sample line."""
-    normalized = text.replace("\r\n", "\n").replace("\r", "\n").strip()
-    parts = [part.strip() for part in normalized.split("\n") if part.strip()]
+    normalized = text
+    for sep in _UNICODE_BREAKS:
+        normalized = normalized.replace(sep, "\n")
+    parts: list[str] = []
+    for raw_part in normalized.split("\n"):
+        cleaned = _strip_invisibles(raw_part).strip()
+        if cleaned and _has_visible_content(cleaned):
+            parts.append(cleaned)
     return " / ".join(parts)
 
 
