@@ -5,18 +5,38 @@ export function createSound() {
   let context: AudioContext | null = null
   let muted = false
   const note = (hz: number, seconds = 0.25, type: OscillatorType = 'triangle', gain = 0.12, delay = 0) => {
-    if (!context || context.state === 'closed' || muted || !Number.isFinite(hz) || hz <= 0) return
-    const t = context.currentTime + delay
-    const o = context.createOscillator()
-    const g = context.createGain()
-    o.type = type
-    o.frequency.value = hz
-    g.gain.setValueAtTime(0, t)
-    g.gain.linearRampToValueAtTime(gain, t + 0.012)
-    g.gain.exponentialRampToValueAtTime(0.0001, t + seconds)
-    o.connect(g).connect(context.destination)
-    o.start(t)
-    o.stop(t + seconds + 0.02)
+    if (
+      !context ||
+      context.state !== 'running' ||
+      muted ||
+      !Number.isFinite(hz) ||
+      hz <= 0 ||
+      !Number.isFinite(seconds) ||
+      seconds <= 0 ||
+      !Number.isFinite(gain) ||
+      gain <= 0 ||
+      !Number.isFinite(delay) ||
+      delay < 0
+    ) return
+    try {
+      const t = context.currentTime + delay
+      const o = context.createOscillator()
+      const g = context.createGain()
+      o.type = type
+      o.frequency.value = hz
+      g.gain.setValueAtTime(0, t)
+      g.gain.linearRampToValueAtTime(gain, t + 0.012)
+      g.gain.exponentialRampToValueAtTime(0.0001, t + seconds)
+      o.connect(g).connect(context.destination)
+      o.onended = () => {
+        try { o.disconnect() } catch {}
+        try { g.disconnect() } catch {}
+      }
+      o.start(t)
+      o.stop(t + seconds + 0.02)
+    } catch {
+      // Ignore transient Web Audio state races during tab teardown.
+    }
   }
   return {
     /** Call from a click or a key press, or the browser won't allow it. */
@@ -28,7 +48,7 @@ export function createSound() {
         context = null
       }
     },
-    mute(on: boolean) { muted = on },
+    mute(on: boolean) { muted = Boolean(on) },
     /** The five JAM pads: a scale with no wrong neighbours. */
     pad: (i: number) => {
       if (!Number.isInteger(i) || i < 0 || i >= PAD_NOTES.length) return
