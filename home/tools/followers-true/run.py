@@ -57,10 +57,11 @@ class StateError(Exception):
 
 def state_path():
     path = os.environ.get("FOLLOWERS_TRUE_FILE")
-    if path:
+    if path and path.strip():
         return path
-    cli = os.environ.get("TEENY_CLI")
-    base = os.path.join(os.path.dirname(cli), "..", "work") if cli else "work"
+    cli = (os.environ.get("TEENY_CLI") or "").strip()
+    cli_dir = os.path.dirname(cli)
+    base = os.path.join(cli_dir, "..", "work") if cli_dir else "work"
     return os.path.join(base, "followers-true.jsonl")
 
 
@@ -87,7 +88,7 @@ def _env_float(name, default, *, allow_zero=False):
 
 def read_raw():
     """The newest raw count and when it was read: (int, str)."""
-    cli = os.environ.get("TEENY_CLI", "bin/teeny")
+    cli = (os.environ.get("TEENY_CLI") or "").strip() or "bin/teeny"
     try:
         timeout = _env_float("FOLLOWERS_TRUE_READ_TIMEOUT", CALL_TIMEOUT_SECS)
     except ValueError as exc:
@@ -98,6 +99,9 @@ def read_raw():
         raise ReadFailed(f"pulse timed out after {timeout:g}s") from None
     except (OSError, ValueError) as exc:
         raise ReadFailed(f"could not run {cli}: {exc}") from None
+    if proc.returncode != 0:
+        snippet = (proc.stdout + proc.stderr).decode("utf-8", errors="replace").strip()[:200]
+        raise ReadFailed(f"pulse exited {proc.returncode}: {snippet}" if snippet else f"pulse exited {proc.returncode}")
     try:
         answer = json.loads(proc.stdout.decode("utf-8"))
     except RecursionError:
@@ -113,7 +117,9 @@ def read_raw():
             value = row.get("value")
             if not is_count(value):
                 raise ReadFailed(f"{METRIC} is not a count: {value!r}")
-            return value, str(row.get("read_at") or "")
+            raw_read_at = row.get("read_at")
+            read_at = raw_read_at.strip() if isinstance(raw_read_at, str) else ""
+            return value, read_at
     raise ReadFailed(f"pulse has no {METRIC}")
 
 
@@ -177,7 +183,8 @@ def judge(rows, raw):
     gap = abs(raw - median)
     if not (gap > MAX_SHARE * median and gap > MAX_ABS):
         line.update(accepted=raw, verdict="accepted")
-    elif last is not None and last.get("pending") and agree(raw, last["raw"]):
+    elif (last is not None and last.get("verdict") == "rejected"
+          and last.get("pending") is True and agree(raw, last["raw"])):
         line.update(accepted=raw, verdict="confirmed", pending_raw=last["raw"])
     else:
         # Implausible: kept as rejected, and pending until the next run
@@ -256,14 +263,17 @@ def record():
 
 
 def summary(rows, days, at=None):
-    since = (at or now()) - dt.timedelta(days=days)
+    ref = at or now()
+    if ref.tzinfo is None:
+        ref = ref.replace(tzinfo=dt.timezone.utc)
+    since = ref - dt.timedelta(days=days)
     picked = []
     for row in rows:
         try:
             when = dt.datetime.strptime(str(row.get("at")), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
         except ValueError:
             continue
-        if when >= since:
+        if since <= when <= ref:
             picked.append(row)
     values = [row["accepted"] for row in picked]
     steps = [abs(b - a) for a, b in zip(values, values[1:])]
