@@ -50,7 +50,15 @@ export const PLATFORMS: Platform[] = [
   { id: 'shout', sign: 'SHOUT', x: -52, z: 52, y: 1, w: 14, d: 14, color: '#3fb6ff', walls: true },
 ]
 
-export const byId = Object.fromEntries(PLATFORMS.map((p) => [p.id, p])) as Record<PlatformId, Platform>
+for (const p of PLATFORMS) Object.freeze(p)
+Object.freeze(PLATFORMS)
+
+export const byId = Object.freeze(
+  Object.assign(
+    Object.create(null) as Record<PlatformId, Platform>,
+    Object.fromEntries(PLATFORMS.map((p) => [p.id, p])),
+  ),
+)
 
 /** The loop, in the order the arrows run. */
 export const LOOP: PlatformId[] = ['template', 'memory', 'plan', 'dock', 'act', 'pods', 'reflect', 'warden']
@@ -345,6 +353,11 @@ export const BLOCKS: Block[] = [
   }),
 ]
 
+for (const b of BRIDGES) Object.freeze(b)
+Object.freeze(BRIDGES)
+for (const blk of BLOCKS) Object.freeze(blk)
+Object.freeze(BLOCKS)
+
 /** Whether a body of this radius can stand here. */
 export function canStand(x: number, z: number, radius = 0.5, gateOpen = false): boolean {
   if (!Number.isFinite(x) || !Number.isFinite(z) || !Number.isFinite(radius) || radius < 0) return false
@@ -352,6 +365,7 @@ export function canStand(x: number, z: number, radius = 0.5, gateOpen = false): 
   if (Math.hypot(x, z) < SHAFT_RADIUS + radius) return false
   if (!gateOpen && z < byId.gate.z - byId.gate.d / 2 + 1.2 + radius) return false
   return !BLOCKS.some((b) => {
+    if (Math.abs(x - b.x) <= b.hw && Math.abs(z - b.z) <= b.hd) return true
     const dx = Math.max(0, Math.abs(x - b.x) - b.hw)
     const dz = Math.max(0, Math.abs(z - b.z) - b.hd)
     return dx * dx + dz * dz < radius * radius
