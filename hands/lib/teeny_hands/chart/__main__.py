@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 import os
+import select
 import sys
 from typing import Any
 import unicodedata
@@ -55,10 +56,32 @@ def _has_control_or_invisible(value: str) -> bool:
     return False
 
 
+def _stdout_fd_broken(stream: Any) -> bool:
+    try:
+        fd = stream.fileno()
+    except (AttributeError, OSError, ValueError):
+        return False
+    if not isinstance(fd, int) or fd < 0:
+        return True
+    try:
+        os.fstat(fd)
+    except OSError:
+        return True
+    if hasattr(select, "poll"):
+        poller = select.poll()
+        poller.register(fd, select.POLLOUT)
+        for _, event in poller.poll(0):
+            if event & (select.POLLERR | select.POLLNVAL):
+                return True
+    return False
+
+
 def _silence_broken_stdout(stream: Any) -> None:
     try:
         fd = stream.fileno()
     except (AttributeError, OSError, ValueError):
+        return
+    if not isinstance(fd, int) or fd < 0 or not _stdout_fd_broken(stream):
         return
     devnull = -1
     try:
@@ -67,7 +90,7 @@ def _silence_broken_stdout(stream: Any) -> None:
     except OSError:
         pass
     finally:
-        if devnull >= 0:
+        if devnull >= 0 and devnull != fd:
             try:
                 os.close(devnull)
             except OSError:
@@ -77,8 +100,13 @@ def _silence_broken_stdout(stream: Any) -> None:
 def _safe_emit_bad_args(orig_out: Any) -> int:
     if orig_out is None or bool(getattr(orig_out, "closed", False)):
         return 1
+    if _stdout_fd_broken(orig_out):
+        _silence_broken_stdout(orig_out)
+        return 1
     try:
         hand.emit({"ok": False, "error": "bad arguments to hands/chart"})
+        if not getattr(orig_out, "closed", False):
+            orig_out.flush()
     except (BrokenPipeError, OSError, ValueError):
         _silence_broken_stdout(orig_out)
     except (AttributeError, UnicodeEncodeError):
@@ -90,6 +118,9 @@ def run(argv: Sequence[str] | None = None) -> int:
     """Run the chart CLI with bounded argv validation and closed-stream guards."""
     raw_args: Any = sys.argv[1:] if argv is None else argv
     orig_out = sys.stdout
+    if orig_out is not None and not getattr(orig_out, "closed", False) and _stdout_fd_broken(orig_out):
+        _silence_broken_stdout(orig_out)
+        return 1
     if (
         not isinstance(raw_args, Sequence)
         or isinstance(raw_args, (str, bytes, bytearray, memoryview, range))
@@ -106,14 +137,24 @@ def run(argv: Sequence[str] | None = None) -> int:
             sys.stdout = _MissingStdout()  # type: ignore[assignment]
         if replace_err:
             sys.stderr = _NullStderr()  # type: ignore[assignment]
-        code = int(main(list(raw_args)))
+        try:
+            code = int(main(list(raw_args)))
+        except SystemExit as exc:
+            code = 0 if exc.code is None else (exc.code if isinstance(exc.code, int) else 1)
         if sys.stdout is orig_out and orig_out is not None and not getattr(orig_out, "closed", False):
             orig_out.flush()
+            if _stdout_fd_broken(orig_out):
+                _silence_broken_stdout(orig_out)
+                return 1
         return code
     except KeyboardInterrupt:
         return 130
-    except (BrokenPipeError, OSError, ValueError):
+    except BrokenPipeError:
         _silence_broken_stdout(orig_out)
+        return 1
+    except (OSError, ValueError):
+        if orig_out is not None and _stdout_fd_broken(orig_out):
+            _silence_broken_stdout(orig_out)
         return 1
     except UnicodeEncodeError:
         return _safe_emit_bad_args(orig_out)
