@@ -20,6 +20,7 @@ from . import reads
 
 
 _MAX_SEED_LEN = 128
+_MAX_INT_DIGITS = 64
 
 
 def _has_control_or_surrogate(value: str) -> bool:
@@ -31,9 +32,11 @@ def _has_control_or_surrogate(value: str) -> bool:
 
 def _bounded(low: int, high: int, what: str):
     def parse(value: str) -> int:
+        if not isinstance(value, str):
+            raise argparse.ArgumentTypeError(f"{what} is {low}..{high}")
         neg = low < 0 and value.startswith("-")
         digits = value[1:] if neg else value
-        if not digits or not digits.isascii() or not digits.isdigit():
+        if not digits or len(digits) > _MAX_INT_DIGITS or not digits.isascii() or not digits.isdigit():
             raise argparse.ArgumentTypeError(f"{what} is {low}..{high}")
         if neg and all(ch == "0" for ch in digits):
             raise argparse.ArgumentTypeError(f"{what} is {low}..{high}")
@@ -49,7 +52,7 @@ def _bounded(low: int, high: int, what: str):
 
 
 def _boards(value: str) -> str:
-    if not value.strip() or _has_control_or_surrogate(value):
+    if not isinstance(value, str) or not value.strip() or _has_control_or_surrogate(value) or not value.isprintable():
         raise argparse.ArgumentTypeError("--boards must name one or more comma-separated boards")
     parts = [part.strip() for part in value.split(",")]
     if any(not part for part in parts):
@@ -58,7 +61,14 @@ def _boards(value: str) -> str:
 
 
 def _seed(value: str) -> str:
-    if not value or not value.strip() or len(value) > _MAX_SEED_LEN or _has_control_or_surrogate(value) or not value.isprintable():
+    if (
+        not isinstance(value, str)
+        or not value
+        or not value.strip()
+        or len(value) > _MAX_SEED_LEN
+        or _has_control_or_surrogate(value)
+        or not value.isprintable()
+    ):
         raise argparse.ArgumentTypeError(f"--seed is 1..{_MAX_SEED_LEN} printable characters")
     return value
 
@@ -88,4 +98,11 @@ def parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str]) -> int:
-    return hand.run("chan", parser(), argv)
+    if not isinstance(argv, (list, tuple)) or not all(isinstance(arg, str) for arg in argv):
+        hand.emit({"ok": False, "error": "bad arguments to hands/chan"})
+        return 1
+    try:
+        return hand.run("chan", parser(), list(argv))
+    except UnicodeEncodeError:
+        hand.emit({"ok": False, "error": "bad arguments to hands/chan"})
+        return 1
