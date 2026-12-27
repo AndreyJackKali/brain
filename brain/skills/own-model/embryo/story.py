@@ -30,13 +30,30 @@ def words(text: str) -> set[str]:
     return set(re.findall(r"[a-z0-9]+(?:'[a-z0-9]+)*", text.replace("\u2019", "'").replace("\u2018", "'").lower()))
 
 
+_SEGMENT_SPLIT = re.compile(r"(?:\r\n|\r|\n|\s+/\s+)")
+
+
+def _clean_candidate(raw: str) -> str:
+    parts = [cleaned for seg in _SEGMENT_SPLIT.split(raw) if (cleaned := tidy(seg))]
+    return tidy(" ".join(parts)) if parts else ""
+
+
 def pick(beat: str, cands: list[str]) -> str | None:
     """The candidate that keeps most of the beat, among those that may be used."""
-    usable = [c for c in (tidy(c) for c in cands) if 15 < len(c) < 320 and not explicit(c) and not harmful(c)]
+    usable = [
+        c
+        for c in (_clean_candidate(c) for c in cands)
+        if 15 < len(c) < 320 and not explicit(c) and not harmful(c)
+    ]
     if not usable:
         return None
     want = words(beat)
-    return max(usable, key=lambda c: len(want & words(c)))
+
+    def score(cand: str) -> tuple[int, int, int]:
+        cw = words(cand)
+        return (len(want & cw), -len(cw - want), -len(cand))
+
+    return max(usable, key=score)
 
 
 def main(argv: list[str]) -> int:
@@ -47,11 +64,11 @@ def main(argv: list[str]) -> int:
     args = ap.parse_args(argv)
     if args.n < 1:
         ap.error("-n must be at least 1")
-    beats = [beat.strip() for beat in args.beats if beat.strip()]
+    beats = [" ".join(beat.split()) for beat in args.beats if beat.strip()]
     if args.beats_file:
         try:
             with open(args.beats_file, encoding="utf-8-sig") as fh:
-                beats += [line.strip() for line in fh if line.strip()]
+                beats += [" ".join(line.split()) for line in fh if line.strip()]
         except (OSError, UnicodeDecodeError, ValueError) as exc:
             ap.error(f"cannot read --beats {args.beats_file!r}: {exc}")
     if not beats:
