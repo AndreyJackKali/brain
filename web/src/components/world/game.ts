@@ -159,6 +159,12 @@ export function canOrbitCamera(phase: Phase, shopping: boolean): boolean {
   return phase === 'play' && !shopping
 }
 
+/** Clamps a frame delta in seconds to [0, 0.05] and zeroes non-finite or backward timestamps. */
+export function clampFrameDelta(now: number, last: number): number {
+  if (!Number.isFinite(now) || !Number.isFinite(last)) return 0
+  return Math.min(0.05, Math.max(0, (now - last) / 1000))
+}
+
 export function createWorld(canvas: HTMLCanvasElement, overlay: Overlay, fonts: Fonts, still: boolean, saved: { look: Look; purse: Purse; seen: TopicId[] }, onHud: (change: Partial<Hud>) => void): World {
   const coarse = window.matchMedia('(pointer: coarse)').matches
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance', stencil: false })
@@ -573,18 +579,31 @@ export function createWorld(canvas: HTMLCanvasElement, overlay: Overlay, fonts: 
   const up = (e: KeyboardEvent) => keys.delete(e.code)
   const blur = () => keys.clear()
   const grab = (e: PointerEvent) => {
-    if (!canOrbitCamera(phase, shopping)) return
+    if (!canOrbitCamera(phase, shopping) || drag !== null) return
     drag = { id: e.pointerId, x: e.clientX, y: e.clientY }
-    canvas.setPointerCapture(e.pointerId)
+    try {
+      canvas.setPointerCapture(e.pointerId)
+    } catch {
+      // Ignore synthetic or ended pointers.
+    }
   }
   const pull = (e: PointerEvent) => {
     if (!drag || drag.id !== e.pointerId) return
+    if (!Number.isFinite(e.clientX) || !Number.isFinite(e.clientY)) return
     want.yaw -= (e.clientX - drag.x) * 0.005
     want.pitch = Math.min(1.2, Math.max(0.16, want.pitch + (e.clientY - drag.y) * 0.004))
     drag.x = e.clientX
     drag.y = e.clientY
   }
-  const drop = () => { drag = null }
+  const drop = (e: PointerEvent) => {
+    if (!drag || drag.id !== e.pointerId) return
+    drag = null
+    try {
+      canvas.releasePointerCapture?.(e.pointerId)
+    } catch {
+      // Ignore if pointer capture was already released.
+    }
+  }
   const zoom = (e: WheelEvent) => {
     if (!canOrbitCamera(phase, shopping)) return
     e.preventDefault()
@@ -905,14 +924,17 @@ export function createWorld(canvas: HTMLCanvasElement, overlay: Overlay, fonts: 
   let slow = 0
   let tier = 0
   const loop = (now: number) => {
+    if (disposed) return
     frame = requestAnimationFrame(loop)
-    const took = (now - last) / 1000
-    last = now
-    tick(Math.min(took, 0.05))
+    const dt = clampFrameDelta(now, last)
+    const rawTook = Number.isFinite(now) && Number.isFinite(last) ? (now - last) / 1000 : 0
+    if (Number.isFinite(now)) last = now
+    tick(dt)
+    if (disposed) return
     renderer.info.reset()
     composer.render()
     // A machine that can't keep up gives away the expensive things first.
-    if (!document.hidden && took < 1) slow = slow * 0.97 + (took > 0.03 ? 1 : 0) * 0.03
+    if (!document.hidden && rawTook >= 0 && rawTook < 1) slow = slow * 0.97 + (rawTook > 0.03 ? 1 : 0) * 0.03
     if (slow > 0.72 && tier < 3) {
       tier++
       slow = 0
@@ -926,7 +948,15 @@ export function createWorld(canvas: HTMLCanvasElement, overlay: Overlay, fonts: 
 
   const world: World = {
     mirror, begin, again, act, wake, hop,
-    stick(x, y) { stick.x = x; stick.y = y },
+    stick(x, y) {
+      if (shopping || !Number.isFinite(x) || !Number.isFinite(y)) {
+        stick.x = 0
+        stick.y = 0
+        return
+      }
+      stick.x = Math.min(1, Math.max(-1, x))
+      stick.y = Math.min(1, Math.max(-1, y))
+    },
     dress(next) { look_ = next; hero.dress(look_, purse.wearing) },
     hat(id) {
       const next = pickHat(purse, id)
