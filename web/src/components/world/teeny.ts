@@ -8,7 +8,7 @@ import { textBoard, writing, type Fonts } from './textures'
 /** Me, getting on with it: to work by the clock, or along with you if you ask. */
 
 /** Where I stand to say hello when you come in. */
-export const HELLO: [number, number] = [2.7, 6.4]
+export const HELLO: readonly [number, number] = Object.freeze([2.7, 6.4])
 const STROLL = 3.9
 const HURRY = 6.6
 /** Nearer than this and I look at you, not at the screen. */
@@ -39,6 +39,7 @@ export function createTeeny({ body, fonts, now = () => Date.now() }: { body: Ret
   let following = false
   let hello = 0
   let look = 0
+  let searched = false
   let trail: [number, number][] = []
   let bed = 0
   const place = () => {
@@ -51,6 +52,7 @@ export function createTeeny({ body, fonts, now = () => Date.now() }: { body: Ret
     me.yaw = shift.duty.yaw
     me.speed = 0
     path = []
+    searched = false
     bound = shift.key
   }
   clockIn()
@@ -58,9 +60,14 @@ export function createTeeny({ body, fonts, now = () => Date.now() }: { body: Ret
   // The screen I work at. It hangs in the air in front of me, wherever I am.
   const board = textBoard([], fonts, '#04121f')
   const screen = new THREE.Group()
+  const faces: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>[] = []
   for (const back of [false, true]) {
-    const face = new THREE.Mesh(new THREE.PlaneGeometry(1.5, 1.03), new THREE.MeshBasicMaterial({ map: board.texture, transparent: true, opacity: 0.92 }))
+    const face = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.5, 1.03),
+      new THREE.MeshBasicMaterial({ map: board.texture, transparent: true, opacity: 0.92 }),
+    )
     face.rotation.y = back ? Math.PI : 0
+    faces.push(face)
     screen.add(face)
   }
   // Off one shoulder, so it can be read past me.
@@ -69,6 +76,7 @@ export function createTeeny({ body, fonts, now = () => Date.now() }: { body: Ret
   screen.scale.setScalar(0)
   body.root.add(screen)
   let painted = ''
+  let disposed = false
 
   /** Walks towards a point. True once there. */
   const step = (tx: number, tz: number, speed: number, dt: number) => {
@@ -84,7 +92,10 @@ export function createTeeny({ body, fonts, now = () => Date.now() }: { body: Ret
   }
 
   const along = (speed: number, dt: number) => {
-    if (path.length && step(path[0][0], path[0][1], speed, dt)) path.shift()
+    if (path.length && step(path[0][0], path[0][1], speed, dt)) {
+      path.shift()
+      if (!path.length) searched = false
+    }
   }
 
   const follow = (dt: number, px: number, pz: number) => {
@@ -96,12 +107,17 @@ export function createTeeny({ body, fonts, now = () => Date.now() }: { body: Ret
     if (gap > 7) {
       // Too far to see footsteps: work out a way, and keep checking it.
       look -= dt
-      if (look <= 0 || !path.length) { path = findPath([me.x, me.z], [px, pz]); look = 1 }
+      if (look <= 0 || (!path.length && !searched)) {
+        path = findPath([me.x, me.z], [px, pz])
+        look = 1
+        searched = true
+      }
       trail = []
       along(HURRY * 1.45, dt)
       return
     }
     path = []
+    searched = false
     const tail = trail[trail.length - 1]
     if (!tail || Math.hypot(tail[0] - px, tail[1] - pz) > 0.35) {
       trail.push([px, pz])
@@ -126,6 +142,7 @@ export function createTeeny({ body, fonts, now = () => Date.now() }: { body: Ret
       ;[me.x, me.z] = HELLO
       me.speed = 0
       path = []
+      searched = false
       bound = ''
       hello = Number.isNaN(seconds) ? 0 : Math.max(0, seconds)
       bed = 0
@@ -135,6 +152,7 @@ export function createTeeny({ body, fonts, now = () => Date.now() }: { body: Ret
       following = Boolean(on)
       hello = 0
       path = []
+      searched = false
       trail = []
       bound = ''
       look = 0
@@ -145,10 +163,21 @@ export function createTeeny({ body, fonts, now = () => Date.now() }: { body: Ret
       me.speed = 0
       hello = 0
       path = []
+      searched = false
       trail = []
       bound = ''
       bed = 0
       look = 0
+    },
+    dispose() {
+      if (disposed) return
+      disposed = true
+      body.root.remove(screen)
+      for (const face of faces) {
+        face.geometry.dispose()
+        face.material.dispose()
+      }
+      board.texture.dispose()
     },
     tick(dt: number, clock: number, px: number, pz: number, there: boolean, mood: 'happy' | 'cross' | 'shock') {
       const stepDt = Number.isFinite(dt) && dt > 0 ? dt : 0
@@ -158,6 +187,7 @@ export function createTeeny({ body, fonts, now = () => Date.now() }: { body: Ret
       if (!Number.isFinite(me.x) || !Number.isFinite(me.z)) {
         ;[me.x, me.z] = place()
         path = []
+        searched = false
         trail = []
         bound = shift.key
       }
