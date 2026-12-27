@@ -36,6 +36,13 @@ _THEMATIC_BREAK_RE = re.compile(r"^(?:\*[ \t]*){3,}$|^(?:-[ \t]*){3,}$|^(?:_[ \t
 _SETEXT_UNDERLINE_RE = re.compile(r"^(?:=+|-+)[ \t]*$")
 _LIST_ANY_RE = re.compile(r"^(?:[-*+]|[0-9]{1,9}[.)])(?:[ \t]+.*|$)")
 _LIST_INTERRUPT_RE = re.compile(r"^(?:[-*+]|1[.)])[ \t]+\S")
+_RAW_HTML_TAG_RE = re.compile(
+    r"(?:"
+    r"<[A-Za-z][A-Za-z0-9-]*(?:\s+[A-Za-z_:][A-Za-z0-9_.:-]*(?:\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s\"'=<>`]+))?)*\s*/?>"
+    r"|</[A-Za-z][A-Za-z0-9-]*\s*>"
+    r"|<[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*>"
+    r")"
+)
 
 
 def _indent_cols(s):
@@ -78,12 +85,119 @@ def _comment_close_end(s, open_pos):
     return end + 3 if end != -1 else -1
 
 
+def _skip_link_ws(s, pos):
+    n = len(s)
+    start = pos
+    saw_nl = False
+    while pos < n and s[pos] in " \t\n":
+        if s[pos] == "\n":
+            if saw_nl:
+                return -1
+            saw_nl = True
+        pos += 1
+    return pos
+
+
+def _link_tail_end(s, paren_pos):
+    """If s[paren_pos:] opens a valid CommonMark inline link `(dest \"title\")`, return index after `)` else -1."""
+    n = len(s)
+    if paren_pos >= n or s[paren_pos] != "(":
+        return -1
+    i = _skip_link_ws(s, paren_pos + 1)
+    if i == -1:
+        return -1
+    if i < n and s[i] == ")":
+        return i + 1
+
+    # Parse optional destination
+    had_dest = False
+    if i < n and s[i] == "<":
+        had_dest = True
+        i += 1
+        while i < n:
+            if s[i] == "\\" and i + 1 < n and s[i + 1] in _ASCII_PUNCT:
+                i += 2
+                continue
+            if s[i] in "<\n":
+                return -1
+            if s[i] == ">":
+                i += 1
+                break
+            i += 1
+        else:
+            return -1
+    elif i < n and s[i] not in "\"'":
+        had_dest = True
+        depth = 0
+        start_dest = i
+        while i < n:
+            ch = s[i]
+            if ch == "\\" and i + 1 < n and s[i + 1] in _ASCII_PUNCT:
+                i += 2
+                continue
+            if ch in " \t\n" or ord(ch) < 0x20 or ord(ch) == 0x7F:
+                break
+            if ch == "(":
+                depth += 1
+                if depth > 32:
+                    return -1
+            elif ch == ")":
+                if depth == 0:
+                    break
+                depth -= 1
+            i += 1
+        if depth != 0 or i == start_dest:
+            return -1
+
+    ws_after = _skip_link_ws(s, i)
+    if ws_after == -1:
+        return -1
+    if ws_after < n and s[ws_after] == ")":
+        return ws_after + 1
+    if had_dest and ws_after == i:
+        return -1
+    i = ws_after
+
+    # Parse optional title
+    if i < n and s[i] in "\"'(":
+        closer = ")" if s[i] == "(" else s[i]
+        opener = s[i]
+        i += 1
+        saw_nl = False
+        while i < n:
+            ch = s[i]
+            if ch == "\\" and i + 1 < n and s[i + 1] in _ASCII_PUNCT:
+                i += 2
+                saw_nl = False
+                continue
+            if opener == "(" and ch == "(":
+                return -1
+            if ch == closer:
+                i += 1
+                break
+            if ch == "\n":
+                if saw_nl:
+                    return -1
+                saw_nl = True
+            elif ch not in " \t":
+                saw_nl = False
+            i += 1
+        else:
+            return -1
+        i = _skip_link_ws(s, i)
+        if i == -1:
+            return -1
+
+    return i + 1 if (i < n and s[i] == ")") else -1
+
+
 def _strip_inline_comments(text):
-    """Remove CommonMark inline <!-- ... --> spans outside code spans and backslash escapes."""
+    """Remove CommonMark inline <!-- ... --> spans outside code spans, raw HTML tags, links, and escapes."""
     if "<!--" not in text:
         return text
     out = []
     i, n = 0, len(text)
+    open_brackets = 0
     while i < n:
         ch = text[i]
         if ch == "\\" and i + 1 < n and text[i + 1] in _ASCII_PUNCT:
@@ -115,10 +229,32 @@ def _strip_inline_comments(text):
             out.append(ticks)
             i += run
             continue
+        if ch == "[":
+            open_brackets += 1
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "]" and open_brackets > 0:
+            open_brackets -= 1
+            if i + 1 < n and text[i + 1] == "(":
+                tail_end = _link_tail_end(text, i + 1)
+                if tail_end != -1:
+                    out.append(text[i:tail_end])
+                    i = tail_end
+                    continue
+            out.append(ch)
+            i += 1
+            continue
         if text.startswith("<!--", i):
             close_end = _comment_close_end(text, i)
             if close_end != -1:
                 i = close_end
+                continue
+        if ch == "<":
+            m = _RAW_HTML_TAG_RE.match(text, i)
+            if m is not None:
+                out.append(text[i:m.end()])
+                i = m.end()
                 continue
         out.append(ch)
         i += 1
@@ -141,9 +277,10 @@ def _visible_blocks(page):
     in_block_comment = False
     para_lines = []
     para_blockquote = False
+    para_in_list = False
 
     def flush_paragraph():
-        nonlocal para_lines, para_blockquote
+        nonlocal para_lines, para_blockquote, para_in_list
         if not para_lines:
             return
         raw = "\n".join(para_lines)
@@ -156,6 +293,7 @@ def _visible_blocks(page):
                     lines.append(part)
         para_lines = []
         para_blockquote = False
+        para_in_list = False
 
     for idx, line in enumerate(page.splitlines()):
         if idx == 0:
@@ -216,10 +354,12 @@ def _visible_blocks(page):
                 para_lines.append(line)
                 continue
 
-            if (para_lines and _LIST_INTERRUPT_RE.match(stripped_lead)) or (
-                not para_lines and _LIST_ANY_RE.match(stripped_lead)
+            if (
+                ((not para_lines or para_in_list) and _LIST_ANY_RE.match(stripped_lead))
+                or (para_lines and _LIST_INTERRUPT_RE.match(stripped_lead))
             ):
                 flush_paragraph()
+                para_in_list = True
                 para_lines.append(line)
                 continue
 

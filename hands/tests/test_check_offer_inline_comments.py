@@ -155,6 +155,32 @@ class CheckOfferInlineCommentsTest(unittest.TestCase):
         self.assertFalse(ok)
         self.assertEqual(missing, ["README does not link to docs/offer.md"])
 
+    def test_raw_html_tag_attributes_and_link_titles_do_not_open_comments(self) -> None:
+        page = self.dir / "offer.md"
+        readme = self.dir / "README.md"
+        page.write_text(
+            VALID_PAGE.replace("[order](https://example.com)", "<b>Order: <!-- [order](https://example.com) --></b>"),
+            encoding="utf-8",
+        )
+        readme.write_text(
+            'Docs: <span title="<!--">example</span> [offer](docs/offer.md) <!-- real comment -->\n',
+            encoding="utf-8",
+        )
+        ok, missing = self.co.check_offer(page, readme)
+        self.assertFalse(ok)
+        self.assertEqual(missing, ["offer page is missing '[order]'"])
+
+        page.write_text(VALID_PAGE, encoding="utf-8")
+        readme.write_text('[x](a "<!--") [offer](docs/offer.md) <!-- live -->\n', encoding="utf-8")
+        self.assertEqual(self.co.check_offer(page, readme), (True, []))
+
+    def test_sibling_ordered_list_item_flushes_open_list_paragraph(self) -> None:
+        page = self.dir / "offer.md"
+        readme = self.dir / "README.md"
+        page.write_text(VALID_PAGE, encoding="utf-8")
+        readme.write_text("1. Draft <!--\n2. [offer](docs/offer.md) -->\n", encoding="utf-8")
+        self.assertEqual(self.co.check_offer(page, readme), (True, []))
+
 
 if __name__ == "__main__":
     unittest.main()
