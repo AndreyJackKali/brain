@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import itertools
 import os
+import select
 import sys
 import unicodedata
 
@@ -51,10 +52,32 @@ def _has_bad_path_char(path: str) -> bool:
     return not has_visible_base
 
 
+def _stdout_fd_broken(stream) -> bool:
+    try:
+        fd = stream.fileno()
+    except (AttributeError, OSError, ValueError):
+        return False
+    if not isinstance(fd, int) or fd < 0:
+        return True
+    try:
+        os.fstat(fd)
+    except OSError:
+        return True
+    if hasattr(select, "poll"):
+        poller = select.poll()
+        poller.register(fd, select.POLLOUT)
+        for _, event in poller.poll(0):
+            if event & (select.POLLERR | select.POLLNVAL):
+                return True
+    return False
+
+
 def _silence_broken_stdout(stream) -> None:
     try:
         fd = stream.fileno()
     except (AttributeError, OSError, ValueError):
+        return
+    if not isinstance(fd, int) or fd < 0 or not _stdout_fd_broken(stream):
         return
     devnull = -1
     try:
@@ -63,7 +86,7 @@ def _silence_broken_stdout(stream) -> None:
     except OSError:
         pass
     finally:
-        if devnull >= 0:
+        if devnull >= 0 and devnull != fd:
             try:
                 os.close(devnull)
             except OSError:
@@ -85,11 +108,18 @@ def _print_stdout(message: str) -> bool:
     out = sys.stdout
     if out is None or getattr(out, "closed", False):
         return False
+    if _stdout_fd_broken(out):
+        _silence_broken_stdout(out)
+        return False
     try:
         print(message, file=out)
         out.flush()
-    except (AttributeError, OSError, UnicodeEncodeError, ValueError):
+    except BrokenPipeError:
         _silence_broken_stdout(out)
+        return False
+    except (AttributeError, OSError, UnicodeEncodeError, ValueError):
+        if _stdout_fd_broken(out):
+            _silence_broken_stdout(out)
         return False
     return True
 
@@ -131,12 +161,27 @@ def main(argv):
     out = sys.stdout
     if out is None or getattr(out, "closed", False):
         return 1
-    try:
-        code = config.main(args)
-        out.flush()
-        return code
-    except (AttributeError, OSError, UnicodeEncodeError, ValueError):
+    if _stdout_fd_broken(out):
         _silence_broken_stdout(out)
+        return 1
+    try:
+        code = int(config.main(args))
+        if not getattr(out, "closed", False):
+            out.flush()
+            if _stdout_fd_broken(out):
+                _silence_broken_stdout(out)
+                return 1
+        return code
+    except KeyboardInterrupt:
+        return 130
+    except SystemExit as exc:
+        return 0 if exc.code is None else (exc.code if isinstance(exc.code, int) else 1)
+    except BrokenPipeError:
+        _silence_broken_stdout(out)
+        return 1
+    except (AttributeError, OSError, UnicodeEncodeError, ValueError):
+        if _stdout_fd_broken(out):
+            _silence_broken_stdout(out)
         return 1
 
 
