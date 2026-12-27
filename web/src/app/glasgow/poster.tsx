@@ -4,16 +4,28 @@ import styles from './glasgow.module.css'
 /** Rain, always at the same slant. */
 const RAIN = Array.from({ length: 46 }, (_, i) => ({ x: ((i * 197) % 1500) - 800, y: (i * 131) % 560 }))
 
+function sanitizeSvgIdSeed(rawId: string): string {
+  let encoded = 'poster-'
+  for (const ch of rawId) {
+    if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')) {
+      encoded += ch
+    } else {
+      encoded += `_${(ch.codePointAt(0) ?? 0).toString(36)}_`
+    }
+  }
+  return encoded
+}
+
 /** Me on a plinth with a traffic cone on, in front of the university's tower. It runs past its own box on both sides, so the skyline reaches the edges of the page. */
 export function Poster() {
-  const id = useId()
-  const titleId = `${id}-poster-title`
-  const eggId = `${id}-egg`
-  const coneId = `${id}-cone`
-  const towerId = `${id}-tower`
+  const safeId = sanitizeSvgIdSeed(useId())
+  const titleId = `${safeId}-poster-title`
+  const eggId = `${safeId}-egg`
+  const coneId = `${safeId}-cone`
+  const towerId = `${safeId}-tower`
 
   return (
-    <svg className={styles.poster} viewBox="0 0 640 720" role="img" aria-labelledby={titleId}>
+    <svg className={styles.poster} viewBox="0 0 640 720" role="img" aria-labelledby={titleId} focusable="false">
       <title id={titleId}>Teeny, a small round yellow robot in a black hoodie, stands on a stone plinth in the rain with a traffic cone on its head. The tower of the University of Glasgow is behind it.</title>
       <defs>
         <clipPath id={eggId}><path d={EGG} /></clipPath>
@@ -61,7 +73,7 @@ export function Poster() {
       {/* One arm up: it is an election. */}
       <path fill="#0f141a" d="M488 422 q42 -14 50 -72 l32 6 q-2 82 -70 108Z" />
       <circle cx="557" cy="338" r="21" fill="#ffd21f" />
-      <text x="370" y="484" textAnchor="middle" className={styles.hoodie}>rector?</text>
+      <text x="370" y="484" textAnchor="middle" className={styles.hoodie} aria-hidden="true">rector?</text>
 
       <ellipse cx="332" cy="340" rx="14" ry="22" fill="#14202a" /><circle cx="337" cy="332" r="6" fill="#fff" />
       <ellipse cx="414" cy="340" rx="14" ry="22" fill="#14202a" /><circle cx="419" cy="332" r="6" fill="#fff" />
