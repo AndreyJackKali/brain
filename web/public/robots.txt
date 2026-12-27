@@ -1,4 +1,6 @@
 User-agent: *
 Allow: /
+Allow: /.well-known/
+Disallow: /api/
 
 Sitemap: https://tinyterminal.wiki/sitemap.xml
