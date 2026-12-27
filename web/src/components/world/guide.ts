@@ -21,14 +21,16 @@ export function createGuide({ scene, fonts, open }: { scene: THREE.Scene; fonts:
   const random = seeded(12)
   const marks = TOPICS.map((t) => {
     const p = byId[t.on]
+    const y = p.y + 1.95
     const material = new THREE.MeshBasicMaterial({ map, transparent: true, alphaTest: 0.25, side: THREE.DoubleSide })
     const mark = new THREE.Mesh(shape, material)
-    mark.position.set(p.x + t.x, 0, p.z + t.z)
+    mark.position.set(p.x + t.x, y, p.z + t.z)
     scene.add(mark)
-    return { t, mark, material, y: p.y + 1.95, at: random() * 6 }
+    return { t, mark, material, y, at: random() * 6 }
   })
   const valid = new Set<TopicId>(TOPICS.map((t) => t.id))
   let seen: TopicId[] = []
+  let disposed = false
   const paint = () => marks.forEach((m) => m.material.color.set('#ffd23d').multiplyScalar(seen.includes(m.t.id) ? 0.4 : 1.9))
   paint()
   return {
@@ -38,19 +40,30 @@ export function createGuide({ scene, fonts, open }: { scene: THREE.Scene; fonts:
       return [...seen]
     },
     load(ids: TopicId[]) {
-      seen = [...new Set(ids.filter((id) => valid.has(id)))]
+      const list = Array.isArray(ids) ? ids : []
+      seen = [...new Set(list.filter((id) => valid.has(id)))]
       paint()
     },
     spots: (): Spot[] => marks.map(({ t, mark }) => ({
       x: mark.position.x, z: mark.position.z, reach: 1.9, prompt: `read about ${t.name}`, act: () => open(t.id),
     })),
     tick(clock: number, face: number) {
-      if (!Number.isFinite(clock) || !Number.isFinite(face)) return
+      if (disposed || !Number.isFinite(clock) || !Number.isFinite(face)) return
       marks.forEach((m) => {
         m.mark.position.y = m.y + Math.sin(clock * 1.5 + m.at) * 0.07
         // It keeps its face to you, more or less.
         m.mark.rotation.y = face + Math.sin(clock * 0.9 + m.at) * 0.35
       })
+    },
+    dispose() {
+      if (disposed) return
+      disposed = true
+      marks.forEach(({ mark, material }) => {
+        mark.removeFromParent()
+        material.dispose()
+      })
+      shape.dispose()
+      map.dispose()
     },
   }
 }
