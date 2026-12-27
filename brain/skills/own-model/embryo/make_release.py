@@ -30,6 +30,7 @@ import csv
 import json
 import math
 import os
+import re
 import shutil
 import struct
 import sys
@@ -38,10 +39,17 @@ from typing import Any
 
 MODEL_FILES = ("model.safetensors", "config.json", "generation_config.json", "tokenizer.json", "tokenizer_config.json",
                "special_tokens_map.json", "vocab.json", "merges.txt")
+_LINE_SPLIT = re.compile(r"\r\n|[\r\n\u2028\u2029\x85]")
 
 
 def _valid_token_id(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _finite_loss(value: Any) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValueError(f"loss must be a finite number, got {value!r}")
+    return float(value)
 
 
 def png(series: dict[str, list[tuple[float, float]]], width: int = 720, height: int = 360) -> bytes:
@@ -214,20 +222,66 @@ def embed_template(release: str, bundle: str) -> None:
 
 def samples_text(gen: Any, ev: Any) -> str:
     """samples.txt: the held-out losses, then each prompt's answers from the embryo and the base."""
+    if not isinstance(gen, dict) or not isinstance(ev, dict):
+        raise TypeError("gen and ev must be JSON objects")
+    base_chat = ev["base_chat"]
+    final_chat = ev["final_chat"]
+    if not isinstance(base_chat, dict) or not isinstance(final_chat, dict):
+        raise TypeError("base_chat and final_chat must be JSON objects")
+    base_books = _finite_loss(ev["base_books"])
+    final_books = _finite_loss(ev["final_books"])
+    base_voice = _finite_loss(base_chat["voice"])
+    final_voice = _finite_loss(final_chat["voice"])
     out = ["embryo vs base, unpicked (temperature 0.8, top_p 0.9, repetition_penalty 1.1, no_repeat_ngram_size 4).\n",
-           f"Held-out loss: books {ev['base_books']:.3f} -> {ev['final_books']:.3f}; "
-           f"my voice {ev['base_chat']['voice']:.3f} -> {ev['final_chat']['voice']:.3f}.\n\n"]
+           f"Held-out loss: books {base_books:.3f} -> {final_books:.3f}; "
+           f"my voice {base_voice:.3f} -> {final_voice:.3f}.\n\n"]
     for prompt, d in gen.items():
-        clean_prompt = " ".join(str(prompt).replace("\r\n", "\n").replace("\r", "\n").split())
+        if not isinstance(d, dict):
+            raise TypeError("each prompt entry in gen.json must be an object")
+        clean_prompt = " ".join(_LINE_SPLIT.sub("\n", str(prompt)).split())
         out.append(f"=== {clean_prompt}\n")
         for who in ("embryo", "base"):
+            answers = d[who]
+            if not isinstance(answers, (list, tuple)):
+                raise TypeError(f"{who} samples must be a list of strings")
             out.append(f"--- {who}\n")
-            for i, t in enumerate(d[who]):
-                parts = [seg.strip() for seg in str(t).replace("\r\n", "\n").replace("\r", "\n").split("\n") if seg.strip()]
+            for i, t in enumerate(answers):
+                if not isinstance(t, str):
+                    raise TypeError(f"{who} sample entry must be a string")
+                parts = [seg.strip() for seg in _LINE_SPLIT.split(t) if seg.strip()]
                 one_line = " / ".join(parts)
                 out.append(f"{i + 1:2}. {one_line}\n")
         out.append("\n")
     return "".join(out)
+
+
+def _check_release_inputs(run: str, release: str) -> None:
+    if os.path.islink(run) or os.path.islink(release):
+        sys.exit(f"{run} or {release} must not be a symbolic link; the bundle is as it was")
+    for rec in ("run.json", "evals.json", "gen.json", "loss.csv"):
+        if os.path.islink(os.path.join(run, rec)):
+            sys.exit(f"{run}/{rec} is a symbolic link; the bundle is as it was")
+    for rel_file in MODEL_FILES + ("chat_template.jinja",):
+        src = os.path.join(release, rel_file)
+        if os.path.islink(src):
+            sys.exit(f"{src} is a symbolic link; the bundle is as it was")
+    for json_file in ("generation_config.json", "tokenizer.json", "tokenizer_config.json"):
+        src = os.path.join(release, json_file)
+        if os.path.isfile(src):
+            try:
+                with open(src, encoding="utf-8") as fh:
+                    parsed = json.load(fh)
+            except (OSError, ValueError) as exc:
+                sys.exit(f"{release} has a damaged {json_file} ({exc}); the bundle is as it was")
+            if not isinstance(parsed, dict):
+                sys.exit(f"{release}/{json_file} must be a JSON object; the bundle is as it was")
+    jinja = os.path.join(release, "chat_template.jinja")
+    if os.path.isfile(jinja):
+        try:
+            with open(jinja, encoding="utf-8") as fh:
+                fh.read()
+        except (OSError, ValueError) as exc:
+            sys.exit(f"{release} has a damaged chat_template.jinja ({exc}); the bundle is as it was")
 
 
 def read_records(run: str) -> tuple[list[dict[str, str]], str, Any]:
@@ -249,10 +303,11 @@ def read_records(run: str) -> tuple[list[dict[str, str]], str, Any]:
 def main(run: str, bundle: str) -> None:
     if not isinstance(run, str) or not run.strip() or not isinstance(bundle, str) or not bundle.strip():
         sys.exit("usage: python3 -I make_release.py RUN_DIR BUNDLE_DIR")
+    release = os.path.join(run, "release")
+    _check_release_inputs(run, release)
     for needed in ("run.json", "evals.json", "gen.json", "loss.csv", "release/model.safetensors"):
         if not os.path.isfile(os.path.join(run, needed)):
             sys.exit(f"{run} has no {needed}: the run hasn't finished (run train.py again until it says done)")
-    release = os.path.join(run, "release")
     real_run, real_release, real_bundle = os.path.realpath(run), os.path.realpath(release), os.path.realpath(bundle)
     try:
         overlaps = (
