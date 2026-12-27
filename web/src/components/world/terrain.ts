@@ -328,8 +328,10 @@ const MAKE: Record<PropKind, (b: Batch, random: () => number, color: string) => 
       const g = blade.clone().scale(size, size, size)
       g.rotateY(Math.PI / 2)
       g.rotateZ(-lean)
-      b.add('leaf', g.toNonIndexed(), new THREE.Color('#3f9a35').lerp(new THREE.Color('#a4dc4e'), random() * 0.7), 0, 0.66, 0, 0, a)
+      b.add('leaf', g, new THREE.Color('#3f9a35').lerp(new THREE.Color('#a4dc4e'), random() * 0.7), 0, 0.66, 0, 0, a)
+      g.dispose()
     }
+    blade.dispose()
   },
   rack(b, random, color) {
     b.box('metal', '#23262f', 1.06, 2.3, 0.96, 0, 1.15, 0)
@@ -614,7 +616,10 @@ export function buildTerrain(materials: Materials, shared: Shared, fonts: Fonts)
   const random = seeded(77)
   const paths = conduitPaths()
   group.add(masonry(materials, paths))
-  group.add(new THREE.Mesh(mergeGeometries(paths.map(ribbon)), flowMaterial(shared)))
+  const ribbons = paths.map(ribbon)
+  const conduits = mergeGeometries(ribbons)
+  ribbons.forEach((r) => r.dispose())
+  group.add(new THREE.Mesh(conduits, flowMaterial(shared)))
 
   const batches = Object.fromEntries(PLATFORMS.map((p) => [p.id, new Batch()])) as Record<PlatformId, Batch>
   const pods: THREE.Vector3[] = []
@@ -779,7 +784,14 @@ export function buildTerrain(materials: Materials, shared: Shared, fonts: Fonts)
   return {
     group,
     pods,
-    say: (lines) => reflect.repaint(writing(lines, fonts)),
+    say(lines) {
+      if (!Array.isArray(lines)) return
+      const safe = lines.filter(
+        (item): item is [string, string] =>
+          Array.isArray(item) && typeof item[0] === 'string' && typeof item[1] === 'string',
+      )
+      reflect.repaint(writing(safe, fonts))
+    },
     tick(time, awake) {
       const t = Number.isFinite(time) ? time : 0
       const a = Number.isFinite(awake) ? Math.min(1, Math.max(0, awake)) : 0
