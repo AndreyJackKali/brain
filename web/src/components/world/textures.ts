@@ -4,7 +4,7 @@ import * as THREE from 'three'
 
 /** A seeded generator, so the world is the same every visit. */
 export function seeded(seed: number) {
-  let a = seed >>> 0
+  let a = (Number.isFinite(seed) ? seed : 0) >>> 0
   return () => {
     a = (a + 0x6d2b79f5) >>> 0
     let t = a
@@ -20,19 +20,22 @@ const SIZE = 256
 export function tileNoise(seed: number) {
   const random = seeded(seed)
   const table = Float32Array.from({ length: 4096 }, random)
-  const at = (x: number, y: number, n: number) => {
-    const span = Math.max(1, Math.floor(n))
-    return table[((((y % span) + span) % span) * 61 + (((x % span) + span) % span)) & 4095]
-  }
+  const at = (x: number, y: number, span: number) =>
+    table[((((y % span) + span) % span) * 61 + (((x % span) + span) % span)) & 4095]
   return (u: number, v: number, n: number) => {
-    const x = u * n
-    const y = v * n
+    const span = Number.isFinite(n) ? Math.max(1, Math.floor(n)) : 1
+    const su = Number.isFinite(u) ? u : 0
+    const sv = Number.isFinite(v) ? v : 0
+    const x = su * span
+    const y = sv * span
     const xi = Math.floor(x)
     const yi = Math.floor(y)
-    const fx = (x - xi) ** 2 * (3 - 2 * (x - xi))
-    const fy = (y - yi) ** 2 * (3 - 2 * (y - yi))
-    const top = at(xi, yi, n) * (1 - fx) + at(xi + 1, yi, n) * fx
-    const low = at(xi, yi + 1, n) * (1 - fx) + at(xi + 1, yi + 1, n) * fx
+    const dx = x - xi
+    const dy = y - yi
+    const fx = dx * dx * (3 - 2 * dx)
+    const fy = dy * dy * (3 - 2 * dy)
+    const top = at(xi, yi, span) * (1 - fx) + at(xi + 1, yi, span) * fx
+    const low = at(xi, yi + 1, span) * (1 - fx) + at(xi + 1, yi + 1, span) * fx
     return top * (1 - fy) + low * fy
   }
 }
@@ -41,7 +44,10 @@ export interface Surface { map: THREE.Texture; normalMap: THREE.Texture; roughne
 
 type Sample = { height: number; tone: number; rough: number }
 
+const clampByte = (value: number) => (Number.isFinite(value) ? Math.min(255, Math.max(0, value)) : 0)
+
 function surface(sample: (u: number, v: number) => Sample, bump: number): Surface {
+  const safeBump = Number.isFinite(bump) ? bump : 0
   const heights = new Float32Array(SIZE * SIZE)
   const albedo = new Uint8Array(SIZE * SIZE * 4)
   const rough = new Uint8Array(SIZE * SIZE * 4)
@@ -50,18 +56,19 @@ function surface(sample: (u: number, v: number) => Sample, bump: number): Surfac
     for (let x = 0; x < SIZE; x++) {
       const i = y * SIZE + x
       const s = sample(x / SIZE, y / SIZE)
-      heights[i] = s.height
-      albedo.set([s.tone * 255, s.tone * 252, s.tone * 246, 255].map((c) => Math.min(255, Math.max(0, c))), i * 4)
-      rough.set([255, Math.min(255, Math.max(0, s.rough * 255)), 0, 255], i * 4)
+      const tone = Number.isFinite(s.tone) ? s.tone : 0
+      heights[i] = Number.isFinite(s.height) ? s.height : 0
+      albedo.set([clampByte(tone * 255), clampByte(tone * 252), clampByte(tone * 246), 255], i * 4)
+      rough.set([255, clampByte(s.rough * 255), 0, 255], i * 4)
     }
   }
   const h = (x: number, y: number) => heights[((y + SIZE) % SIZE) * SIZE + ((x + SIZE) % SIZE)]
   for (let y = 0; y < SIZE; y++) {
     for (let x = 0; x < SIZE; x++) {
-      const dx = (h(x - 1, y) - h(x + 1, y)) * bump
-      const dy = (h(x, y - 1) - h(x, y + 1)) * bump
-      const l = Math.hypot(dx, dy, 1)
-      normal.set([(dx / l) * 127 + 128, (dy / l) * 127 + 128, (1 / l) * 127 + 128, 255], (y * SIZE + x) * 4)
+      const dx = (h(x - 1, y) - h(x + 1, y)) * safeBump
+      const dy = (h(x, y - 1) - h(x, y + 1)) * safeBump
+      const l = Math.hypot(dx, dy, 1) || 1
+      normal.set([clampByte((dx / l) * 127 + 128), clampByte((dy / l) * 127 + 128), clampByte((1 / l) * 127 + 128), 255], (y * SIZE + x) * 4)
     }
   }
   const make = (data: Uint8Array<ArrayBuffer>, srgb = false) => {
@@ -182,19 +189,21 @@ export function glyphs(): THREE.Texture {
 export interface Fonts { display: string; mono: string }
 
 function board(w: number, h: number, paint: (g: CanvasRenderingContext2D, w: number, h: number) => void) {
+  const cw = Number.isFinite(w) && w > 0 ? Math.max(1, Math.floor(w)) : 1
+  const ch = Number.isFinite(h) && h > 0 ? Math.max(1, Math.floor(h)) : 1
   const canvas = document.createElement('canvas')
-  canvas.width = w
-  canvas.height = h
+  canvas.width = cw
+  canvas.height = ch
   const texture = new THREE.CanvasTexture(canvas)
   texture.colorSpace = THREE.SRGBColorSpace
   texture.anisotropy = 8
   const g = canvas.getContext('2d')
   const repaint = (next = paint) => {
     if (!g) return
-    g.clearRect(0, 0, w, h)
+    g.clearRect(0, 0, cw, ch)
     g.save()
     try {
-      next(g, w, h)
+      next(g, cw, ch)
     } finally {
       g.restore()
     }
