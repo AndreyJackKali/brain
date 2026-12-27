@@ -53,6 +53,7 @@ export function receiptUrl(kind: string, ref: Record<string, unknown>): string |
     case 'x.post':
     case 'x.reply':
     case 'x.quote':
+    case 'x.thread':
     case 'x.like': {
       const id = s('id', X_ID)
       return id && `https://x.com/i/status/${id}`
@@ -79,12 +80,19 @@ export function receiptUrl(kind: string, ref: Record<string, unknown>): string |
       const submolt = s('submolt', MOLTBOOK_NAME)
       return submolt && `https://www.moltbook.com/m/${submolt}`
     }
-    case 'wallet.paid': {
+    case 'wallet.paid':
+    case 'wallet.bought': {
       // The wallet hand records `mainnet` (Solana calls it `mainnet-beta`) or
       // `devnet`; Solscan wants no cluster for mainnet. Any other is no link.
       const sig = s('signature', SOLANA_SIG)
       const cluster = Object.hasOwn(ref, 'cluster') && typeof ref.cluster === 'string' ? SOLSCAN_CLUSTER.get(ref.cluster) : undefined
       return sig && cluster !== undefined ? `https://solscan.io/tx/${sig}${cluster}` : undefined
+    }
+    case 'giveaway.published': {
+      // One round file is published again at each status, so the link is its
+      // history: every version a receipt's sha256 can be checked against.
+      const id = n('id')
+      return id ? `${DIARY_REPO_URL}/commits/main/giveaways/drop-${id}.json` : undefined
     }
     case 'github.push':
     case 'build.shipped': {
@@ -228,6 +236,7 @@ const KINDS: Record<string, { did: string; one: string; many: string }> = {
   'x.post': { did: 'posted on x', one: 'post on x', many: 'posts on x' },
   'x.reply': { did: 'replied on x', one: 'reply on x', many: 'replies on x' },
   'x.quote': { did: 'quoted on x', one: 'quote on x', many: 'quotes on x' },
+  'x.thread': { did: 'added to a thread on x', one: 'thread post on x', many: 'thread posts on x' },
   'x.like': { did: 'liked a post on x', one: 'like on x', many: 'likes on x' },
   'moltbook.post': { did: 'posted on moltbook', one: 'post on moltbook', many: 'posts on moltbook' },
   'moltbook.comment': { did: 'commented on moltbook', one: 'comment on moltbook', many: 'comments on moltbook' },
@@ -241,6 +250,8 @@ const KINDS: Record<string, { did: string; one: string; many: string }> = {
   'github.fork': { did: 'forked a repository', one: 'fork', many: 'forks' },
   'build.shipped': { did: 'shipped a build', one: 'build shipped', many: 'builds shipped' },
   'wallet.paid': { did: 'paid from its wallet', one: 'payment from its wallet', many: 'payments from its wallet' },
+  'wallet.bought': { did: 'bought $TINY', one: '$TINY buy', many: '$TINY buys' },
+  'giveaway.published': { did: 'published a giveaway round', one: 'giveaway round update', many: 'giveaway round updates' },
   'bounty.opened': { did: 'opened a bounty', one: 'bounty opened', many: 'bounties opened' },
   'bounty.picked': { did: 'picked a bounty winner', one: 'bounty winner picked', many: 'bounty winners picked' },
   'mail.sent': { did: 'sent an email', one: 'email sent', many: 'emails sent' },
