@@ -62,7 +62,22 @@ class CheckOfferInlineCommentsTest(unittest.TestCase):
             ],
         )
 
-    def test_multiline_inline_comment_after_text_hides_section_and_link(self) -> None:
+    def test_same_paragraph_multiline_inline_comment_hides_link(self) -> None:
+        page = self.dir / "offer.md"
+        readme = self.dir / "README.md"
+        page.write_text(
+            VALID_PAGE.replace(
+                "[order](https://example.com)",
+                "Draft note: <!--\nhidden draft link\n[order](https://example.com)\n-->",
+            ),
+            encoding="utf-8",
+        )
+        readme.write_text("[offer](docs/offer.md)\n", encoding="utf-8")
+        ok, missing = self.co.check_offer(page, readme)
+        self.assertFalse(ok)
+        self.assertEqual(missing, ["offer page is missing '[order]'"])
+
+    def test_atx_heading_interrupts_open_inline_comment_paragraph(self) -> None:
         page = self.dir / "offer.md"
         readme = self.dir / "README.md"
         page.write_text(
@@ -72,24 +87,73 @@ class CheckOfferInlineCommentsTest(unittest.TestCase):
             encoding="utf-8",
         )
         readme.write_text("[offer](docs/offer.md)\n", encoding="utf-8")
+        self.assertEqual(self.co.check_offer(page, readme), (True, []))
+
+    def test_indented_paragraph_continuation_strips_comment_while_indented_code_stays_literal(self) -> None:
+        page = self.dir / "offer.md"
+        readme = self.dir / "README.md"
+        page.write_text(
+            VALID_PAGE.replace(
+                "[order](https://example.com)",
+                "Order link:\n    <!-- [order](https://example.com) -->",
+            ),
+            encoding="utf-8",
+        )
+        readme.write_text("Order docs:\n    <!-- see docs/offer.md -->\n", encoding="utf-8")
         ok, missing = self.co.check_offer(page, readme)
         self.assertFalse(ok)
         self.assertEqual(
             missing,
             [
-                "offer page is missing '## Price'",
                 "offer page is missing '[order]'",
+                "README does not link to docs/offer.md",
             ],
         )
+
+        # After a blank line, 4 spaces starts an indented code block rather than a paragraph continuation.
+        page.write_text(VALID_PAGE, encoding="utf-8")
+        readme.write_text("Intro\n\n    <!-- docs/offer.md -->\n", encoding="utf-8")
+        self.assertEqual(self.co.check_offer(page, readme), (True, []))
+
+    def test_comment_removal_inside_paragraph_does_not_fabricate_heading(self) -> None:
+        page = self.dir / "offer.md"
+        readme = self.dir / "README.md"
+        page.write_text(
+            VALID_PAGE.replace("## Price", "Draft <!-- hidden\n--> ## Price"),
+            encoding="utf-8",
+        )
+        readme.write_text("[offer](docs/offer.md)\n", encoding="utf-8")
+        ok, missing = self.co.check_offer(page, readme)
+        self.assertFalse(ok)
+        self.assertEqual(missing, ["offer page is missing '## Price'"])
 
     def test_heading_with_trailing_inline_comment_and_code_span_comment_still_pass(self) -> None:
         page = self.dir / "offer.md"
         readme = self.dir / "README.md"
-        annotated = VALID_PAGE.replace("## Price", "## Price <!-- verified 2026-12 -->")
-        annotated += "\nInline syntax example: `<!-- not a comment` and `[order]`\n"
+        annotated = VALID_PAGE.replace("[order](https://example.com)", "soon").replace(
+            "## Price", "## Price <!-- verified 2026-12 -->"
+        )
+        annotated += (
+            "\nInline syntax example: `<!-- not a comment` and [order](https://example.com) <!-- live -->\n"
+        )
         page.write_text(annotated, encoding="utf-8")
-        readme.write_text("Read [offer](docs/offer.md) <!-- live -->\n", encoding="utf-8")
+        readme.write_text(
+            "Example: `<!--\nend` [offer](docs/offer.md) <!-- real comment -->\n",
+            encoding="utf-8",
+        )
         self.assertEqual(self.co.check_offer(page, readme), (True, []))
+
+    def test_backslash_escaped_comment_opener_remains_literal(self) -> None:
+        page = self.dir / "offer.md"
+        readme = self.dir / "README.md"
+        page.write_text(VALID_PAGE, encoding="utf-8")
+        readme.write_text(r"Docs: \<!-- [offer](docs/offer.md) -->" + "\n", encoding="utf-8")
+        self.assertEqual(self.co.check_offer(page, readme), (True, []))
+
+        readme.write_text(r"Docs: \\<!-- [offer](docs/offer.md) -->" + "\n", encoding="utf-8")
+        ok, missing = self.co.check_offer(page, readme)
+        self.assertFalse(ok)
+        self.assertEqual(missing, ["README does not link to docs/offer.md"])
 
 
 if __name__ == "__main__":

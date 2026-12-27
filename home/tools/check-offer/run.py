@@ -11,6 +11,7 @@ JSON object: {"ok": true|false, "missing": [...]}.
 """
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -30,6 +31,12 @@ REQUIRED_SECTIONS = (
     "[order]",
 )
 
+_ASCII_PUNCT = frozenset("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~")
+_THEMATIC_BREAK_RE = re.compile(r"^(?:\*[ \t]*){3,}$|^(?:-[ \t]*){3,}$|^(?:_[ \t]*){3,}$")
+_SETEXT_UNDERLINE_RE = re.compile(r"^(?:=+|-+)[ \t]*$")
+_LIST_ANY_RE = re.compile(r"^(?:[-*+]|[0-9]{1,9}[.)])(?:[ \t]+.*|$)")
+_LIST_INTERRUPT_RE = re.compile(r"^(?:[-*+]|1[.)])[ \t]+\S")
+
 
 def _indent_cols(s):
     col = 0
@@ -43,6 +50,24 @@ def _indent_cols(s):
     return col
 
 
+def _is_atx_heading(stripped_lead):
+    if not stripped_lead or stripped_lead[0] != "#":
+        return False
+    hashes = len(stripped_lead) - len(stripped_lead.lstrip("#"))
+    return 1 <= hashes <= 6 and (
+        hashes == len(stripped_lead) or stripped_lead[hashes] in " \t"
+    )
+
+
+def _is_opening_fence(candidate):
+    if not candidate or candidate[0] not in "`~":
+        return None, 0
+    run = len(candidate) - len(candidate.lstrip(candidate[0]))
+    if run >= 3 and not (candidate[0] == "`" and "`" in candidate[run:]):
+        return candidate[0], run
+    return None, 0
+
+
 def _comment_close_end(s, open_pos):
     """Index right after the closing '>' of an HTML comment opened at open_pos, or -1."""
     if s.startswith("<!-->", open_pos):
@@ -53,102 +78,166 @@ def _comment_close_end(s, open_pos):
     return end + 3 if end != -1 else -1
 
 
-def _strip_inline_comments(line, in_inline_comment):
-    """Remove inline <!-- ... --> spans outside backtick code spans on one non-indented line."""
+def _strip_inline_comments(text):
+    """Remove CommonMark inline <!-- ... --> spans outside code spans and backslash escapes."""
+    if "<!--" not in text:
+        return text
     out = []
-    i, n = 0, len(line)
+    i, n = 0, len(text)
     while i < n:
-        if in_inline_comment:
-            end = line.find("-->", i)
-            if end == -1:
-                return "".join(out), True
-            i = end + 3
-            in_inline_comment = False
+        ch = text[i]
+        if ch == "\\" and i + 1 < n and text[i + 1] in _ASCII_PUNCT:
+            out.append(text[i:i + 2])
+            i += 2
             continue
-        if line[i] == "`":
+        if ch == "`":
             run = 1
-            while i + run < n and line[i + run] == "`":
+            while i + run < n and text[i + run] == "`":
                 run += 1
             ticks = "`" * run
             j = i + run
             closed = -1
             while j < n:
-                k = line.find(ticks, j)
+                k = text.find(ticks, j)
                 if k == -1:
                     break
                 end_k = k + run
-                if (k == i + run or line[k - 1] != "`") and (end_k == n or line[end_k] != "`"):
+                if (k == i + run or text[k - 1] != "`") and (end_k == n or text[end_k] != "`"):
                     closed = end_k
                     break
-                while end_k < n and line[end_k] == "`":
+                while end_k < n and text[end_k] == "`":
                     end_k += 1
                 j = end_k
             if closed != -1:
-                out.append(line[i:closed])
+                out.append(text[i:closed])
                 i = closed
                 continue
-            out.append(line[i:i + run])
+            out.append(ticks)
             i += run
             continue
-        if line.startswith("<!--", i):
-            close_end = _comment_close_end(line, i)
-            if close_end == -1:
-                return "".join(out), True
-            i = close_end
-            continue
-        out.append(line[i])
+        if text.startswith("<!--", i):
+            close_end = _comment_close_end(text, i)
+            if close_end != -1:
+                i = close_end
+                continue
+        out.append(ch)
         i += 1
-    return "".join(out), False
+    return "".join(out)
 
 
-def _visible_lines(page):
-    """Lines outside fenced code blocks and HTML comments.
+def _visible_blocks(page):
+    """Return (visible_lines, headings) outside fenced code blocks and HTML comments.
 
-    Fence rules follow CommonMark 0.31.2 section 4.5: an opening fence is
-    indented 0-3 spaces with a run of at least three backticks or tildes,
-    and a backtick fence's info string must not contain a backtick, so an
-    inline-code line like ```example``` never opens a block. A block closes
-    only on a line indented 0-3 spaces of the same fence character, at least
-    as long as the opening run, with only optional spaces or tabs after it.
+    Block boundaries follow CommonMark 0.31.2: fenced code blocks (section 4.5),
+    type-2 HTML comment blocks (section 4.6), ATX headings (section 4.2), blank
+    lines, thematic breaks / setext underlines, blockquotes, and list starters
+    are classified before stripping inline comments within each paragraph or
+    heading block.
     """
     lines = []
+    headings = set()
     fence_char = None
     fence_len = 0
     in_block_comment = False
-    in_inline_comment = False
+    para_lines = []
+    para_blockquote = False
+
+    def flush_paragraph():
+        nonlocal para_lines, para_blockquote
+        if not para_lines:
+            return
+        raw = "\n".join(para_lines)
+        cleaned = _strip_inline_comments(raw)
+        if cleaned == raw:
+            lines.extend(para_lines)
+        else:
+            for part in cleaned.splitlines():
+                if part.strip():
+                    lines.append(part)
+        para_lines = []
+        para_blockquote = False
+
     for idx, line in enumerate(page.splitlines()):
         if idx == 0:
             line = line.removeprefix("\ufeff")
         if in_block_comment:
             in_block_comment = "-->" not in line
             continue
-        if in_inline_comment and not line.strip():
-            # CommonMark inline HTML comments cannot cross a blank paragraph break.
-            in_inline_comment = False
         cols = _indent_cols(line)
         stripped_lead = line.lstrip(" \t") if cols <= 3 else ""
         candidate = stripped_lead.rstrip(" \t")
-        if fence_char is None:
-            # A CommonMark type-2 HTML comment block opens at 0-3 columns with <!--
-            # and spans through the entire line containing -->.
-            if not in_inline_comment and candidate.startswith("<!--"):
+
+        if fence_char is not None:
+            if candidate and set(candidate) == {fence_char} and len(candidate) >= fence_len:
+                fence_char = None
+                fence_len = 0
+            continue
+
+        if not line.strip():
+            flush_paragraph()
+            lines.append(line)
+            continue
+
+        if cols <= 3:
+            if candidate.startswith("<!--"):
+                flush_paragraph()
                 in_block_comment = _comment_close_end(candidate, 0) == -1
                 continue
-            if not in_inline_comment and candidate and candidate[0] in "`~":
-                run = len(candidate) - len(candidate.lstrip(candidate[0]))
-                if run >= 3 and not (candidate[0] == "`" and "`" in candidate[run:]):
-                    fence_char, fence_len = candidate[0], run
-                    continue
-            if in_inline_comment or (cols <= 3 and "<!--" in line):
-                was_inline = in_inline_comment
-                cleaned, in_inline_comment = _strip_inline_comments(line, in_inline_comment)
-                if cleaned.strip() or not (was_inline or "<!--" in line):
+
+            f_char, f_len = _is_opening_fence(candidate)
+            if f_char is not None:
+                flush_paragraph()
+                fence_char, fence_len = f_char, f_len
+                continue
+
+            if _is_atx_heading(stripped_lead):
+                flush_paragraph()
+                cleaned = _strip_inline_comments(line)
+                if cleaned.strip() or "<!--" not in line:
                     lines.append(cleaned)
+                    if _indent_cols(cleaned) <= 3 and _is_atx_heading(cleaned.lstrip(" \t")):
+                        headings.add(cleaned.strip())
+                continue
+
+            if para_lines and _SETEXT_UNDERLINE_RE.match(stripped_lead):
+                flush_paragraph()
+                lines.append(line)
+                continue
+
+            if _THEMATIC_BREAK_RE.match(stripped_lead):
+                flush_paragraph()
+                lines.append(line)
+                continue
+
+            if stripped_lead.startswith(">"):
+                if not para_blockquote:
+                    flush_paragraph()
+                    para_blockquote = True
+                para_lines.append(line)
+                continue
+
+            if (para_lines and _LIST_INTERRUPT_RE.match(stripped_lead)) or (
+                not para_lines and _LIST_ANY_RE.match(stripped_lead)
+            ):
+                flush_paragraph()
+                para_lines.append(line)
+                continue
+
+            para_lines.append(line)
+        else:
+            # 4+ columns continues an open paragraph; otherwise it is an indented code block.
+            if para_lines:
+                para_lines.append(line)
             else:
                 lines.append(line)
-        elif candidate and set(candidate) == {fence_char} and len(candidate) >= fence_len:
-            fence_char = None
-            fence_len = 0
+
+    flush_paragraph()
+    return lines, headings
+
+
+def _visible_lines(page):
+    """Lines outside fenced code blocks and HTML comments."""
+    lines, _ = _visible_blocks(page)
     return lines
 
 
@@ -159,12 +248,7 @@ def check_offer(page_path, readme_path):
         page = Path(page_path).read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError, ValueError) as e:
         return False, [f"cannot read offer page {page_path}: {e}"]
-    lines = _visible_lines(page)
-    headings = {
-        line.strip()
-        for line in lines
-        if _indent_cols(line) <= 3
-    }
+    lines, headings = _visible_blocks(page)
     text = "\n".join(lines)
     for section in REQUIRED_SECTIONS:
         # A required heading must be a heading: as a substring, "## Price"
