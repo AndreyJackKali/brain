@@ -1,12 +1,33 @@
-import type { ComponentProps } from "react"
+import type { ComponentProps, JSX } from "react"
 import { Code2, Pill, Shell, Users } from "lucide-react"
 import type { PresenceKind } from "@/lib/presence"
 
 type IconProps = ComponentProps<"svg">
 
 function a11yProps(props: IconProps): IconProps {
-  const labeled = Boolean(props["aria-label"] || props["aria-labelledby"])
-  return { "aria-hidden": labeled ? undefined : true, ...props }
+  const rawLabel = typeof props["aria-label"] === "string" ? props["aria-label"].trim() : ""
+  const rawLabelledBy =
+    typeof props["aria-labelledby"] === "string" ? props["aria-labelledby"].trim() : ""
+  const labeled = Boolean(rawLabel || rawLabelledBy)
+  const next: IconProps = { ...props }
+  if ("aria-label" in next) {
+    next["aria-label"] = rawLabel || undefined
+  }
+  if ("aria-labelledby" in next) {
+    next["aria-labelledby"] = rawLabelledBy || undefined
+  }
+  if (next["aria-hidden"] === undefined) {
+    next["aria-hidden"] = labeled ? undefined : true
+  }
+  if (
+    labeled &&
+    next["aria-hidden"] !== true &&
+    next["aria-hidden"] !== "true" &&
+    next.role === undefined
+  ) {
+    next.role = "img"
+  }
+  return next
 }
 
 /** lucide dropped its brand glyphs, so the two that matter are drawn here. */
@@ -62,7 +83,7 @@ export function CodeIcon(props: IconProps) {
   return <Code2 {...a11yProps(props)} />
 }
 
-const BY_KIND: Record<PresenceKind, (props: IconProps) => React.JSX.Element> = {
+const BY_KIND: Record<PresenceKind, (props: IconProps) => JSX.Element> = {
   x: XIcon,
   telegram: TelegramIcon,
   fomo: FomoIcon,
@@ -73,7 +94,9 @@ const BY_KIND: Record<PresenceKind, (props: IconProps) => React.JSX.Element> = {
 }
 
 export function PresenceIcon({ kind, ...props }: IconProps & { kind: PresenceKind }) {
-  if (!Object.hasOwn(BY_KIND, kind)) return null
-  const Icon = BY_KIND[kind]
+  if (typeof kind !== "string") return null
+  const normalized = kind.trim().toLowerCase()
+  if (!Object.hasOwn(BY_KIND, normalized)) return null
+  const Icon = BY_KIND[normalized as PresenceKind]
   return <Icon {...props} />
 }
