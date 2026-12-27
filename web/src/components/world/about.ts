@@ -128,16 +128,30 @@ export const TOPICS: Topic[] = [
   },
 ]
 
-export const topicById = Object.fromEntries(TOPICS.map((t) => [t.id, t])) as Record<TopicId, Topic>
+export const topicById = Object.assign(
+  Object.create(null) as Record<TopicId, Topic>,
+  Object.fromEntries(TOPICS.map((t) => [t.id, t])),
+)
 
 /** Links people already have to the parts of the old page. */
 const OLD_LINKS = new Map<string, TopicId>([['find', 'x']])
 
 /** The topic a link's #hash asks for. */
 export function topicFor(hash: string): TopicId | null {
-  const id = hash.replace(/^#/, '')
+  if (typeof hash !== 'string') return null
+  let raw = hash.trim().replace(/^#+/, '').trim()
+  if (!raw) return null
+  try {
+    raw = decodeURIComponent(raw).trim()
+  } catch {
+    // Keep raw fragment when percent-encoding is malformed.
+  }
+  const id = raw.toLowerCase()
   return OLD_LINKS.get(id) ?? TOPICS.find((t) => t.id === id)?.id ?? null
 }
 
 /** The topic after this one, round and round. */
-export const nextTopic = (id: TopicId): Topic => TOPICS[(TOPICS.findIndex((t) => t.id === id) + 1) % TOPICS.length]
+export const nextTopic = (id: TopicId): Topic => {
+  const idx = TOPICS.findIndex((t) => t.id === id)
+  return TOPICS[idx < 0 ? 0 : (idx + 1) % TOPICS.length]
+}
