@@ -1,7 +1,8 @@
-"""Regression tests for hands/chart pre-closed FD 1 detection, caller exception isolation, and StringIO support."""
+"""Regression tests for hands/chart pre-closed FD 1 detection, stdout boundary tracking, and StringIO support."""
 from __future__ import annotations
 
 import contextlib
+import errno
 import importlib.machinery
 import importlib.util
 import io
@@ -11,8 +12,18 @@ import sys
 import unittest
 from unittest import mock
 
-REPO = Path(__file__).resolve().parents[2]
+REPO = Path(__file__).resolve().parents[3]
 SHIM_PATH = REPO / "hands" / "chart"
+
+
+class _EfbigOnWriteStdout(io.StringIO):
+    def write(self, s: str) -> int:
+        raise OSError(errno.EFBIG, "File too large")
+
+
+class _EfbigOnFlushStdout(io.StringIO):
+    def flush(self) -> None:
+        raise OSError(errno.EFBIG, "File too large")
 
 
 def _load_shim():
@@ -25,10 +36,17 @@ def _load_shim():
 
 
 class ChartShimFdAndFlushIsolationTest(unittest.TestCase):
-    def test_caller_exceptions_are_not_swallowed_and_do_not_clobber_healthy_stdout(self) -> None:
+    def test_caller_exceptions_including_broken_pipe_and_efbig_propagate_with_healthy_stdout(self) -> None:
         mod = _load_shim()
-        for exc in (ValueError("bad input"), AttributeError("missing field"), FileNotFoundError("missing state")):
-            with self.subTest(exc=type(exc).__name__):
+        cases = (
+            ValueError("bad input"),
+            AttributeError("missing field"),
+            FileNotFoundError("missing state"),
+            BrokenPipeError("unrelated socket pipe"),
+            OSError(errno.EFBIG, "unrelated scratch file limit"),
+        )
+        for exc in cases:
+            with self.subTest(exc=repr(exc)):
                 buf = io.StringIO()
                 with contextlib.redirect_stdout(buf), mock.patch.object(mod, "main", side_effect=exc):
                     with self.assertRaises(type(exc)):
@@ -36,7 +54,19 @@ class ChartShimFdAndFlushIsolationTest(unittest.TestCase):
                 buf.write("still-writable")
                 self.assertEqual(buf.getvalue(), "still-writable")
 
-    def test_redirect_stdout_stringio_system_exit_and_range_argv_work_cleanly(self) -> None:
+    def test_stdout_boundary_efbig_inside_main_is_handled_even_when_descriptor_remains_valid(self) -> None:
+        mod = _load_shim()
+        with contextlib.redirect_stdout(_EfbigOnWriteStdout()), mock.patch.object(
+            mod, "main", side_effect=lambda _argv: (sys.stdout.write("{}\n"), 0)[1]
+        ):
+            self.assertEqual(mod.run(["status"]), 1)
+
+        with contextlib.redirect_stdout(_EfbigOnFlushStdout()), mock.patch.object(
+            mod, "main", side_effect=lambda _argv: (sys.stdout.write("{}\n"), sys.stdout.flush(), 0)[2]
+        ):
+            self.assertEqual(mod.run(["status"]), 1)
+
+    def test_redirect_stdout_stringio_system_exit_messages_and_range_argv_work_cleanly(self) -> None:
         mod = _load_shim()
         self.assertEqual(mod.run(range(2)), 1)  # type: ignore[arg-type]
         self.assertEqual(mod.run(memoryview(b"ab")), 1)  # type: ignore[arg-type]
@@ -48,11 +78,15 @@ class ChartShimFdAndFlushIsolationTest(unittest.TestCase):
             self.assertEqual(mod.run(["probe"]), 0)
         self.assertEqual(buf.getvalue(), "ok:probe")
 
-        for exit_arg, expected in ((None, 0), (0, 0), (2, 2), ("fatal", 1)):
-            with contextlib.redirect_stdout(io.StringIO()), mock.patch.object(
-                mod, "main", side_effect=SystemExit(exit_arg)
+        for exit_arg, expected, err_expected in ((None, 0, ""), (0, 0, ""), (2, 2, ""), ("fatal", 1, "fatal\n")):
+            err_buf = io.StringIO()
+            with (
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(err_buf),
+                mock.patch.object(mod, "main", side_effect=SystemExit(exit_arg)),
             ):
                 self.assertEqual(mod.run(["probe"]), expected)
+            self.assertEqual(err_buf.getvalue(), err_expected)
 
     def test_preclosed_os_fd1_short_circuits_before_invoking_main(self) -> None:
         code = (
