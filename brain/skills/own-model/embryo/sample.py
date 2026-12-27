@@ -23,7 +23,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from clean import setup  # noqa: E402
+from clean import setup, with_system  # noqa: E402
 
 ASKS = {
     "rewrite": "rewrite this in your voice: {}",
@@ -33,7 +33,16 @@ ASKS = {
     "ask": "{}",
 }
 
-_INVISIBLE_EDGE = " \t\r\n\v\f\ufeff\u200b\u200c\u200d"
+_INVISIBLE_EDGE = " \t\r\n\v\f\u00a0\u00ad\x85\ufeff\u200b\u200c\u200d\u200e\u200f\u2028\u2029\u2060"
+_LINE_BREAKS = ("\r\n", "\r", "\u2028", "\u2029", "\x85")
+_MAX_THREADS = 1024
+
+
+def _split_lines(text: str) -> list[str]:
+    normalized = text
+    for sep in _LINE_BREAKS:
+        normalized = normalized.replace(sep, "\n")
+    return [line.strip(_INVISIBLE_EDGE) for line in normalized.split("\n") if line.strip(_INVISIBLE_EDGE)]
 
 
 def _positive_int(value: str) -> int:
@@ -85,7 +94,10 @@ def _pad_token_id(tok) -> int | None:
 
 
 def candidates(model, tok, user: str, n: int, max_new_tokens: int = 90) -> list[str]:
-    if not isinstance(user, str) or not user.strip(_INVISIBLE_EDGE):
+    if not isinstance(user, str):
+        raise ValueError("user prompt must not be blank")
+    clean_user = setup(user.strip(_INVISIBLE_EDGE)).strip(_INVISIBLE_EDGE)
+    if not clean_user:
         raise ValueError("user prompt must not be blank")
     if isinstance(n, bool) or not isinstance(n, int) or n < 1:
         raise ValueError(f"n must be a positive integer, got {n!r}")
@@ -93,7 +105,7 @@ def candidates(model, tok, user: str, n: int, max_new_tokens: int = 90) -> list[
         raise ValueError(f"max_new_tokens must be a positive integer, got {max_new_tokens!r}")
     import torch  # noqa: PLC0415
 
-    text = tok.apply_chat_template([{"role": "user", "content": user}], tokenize=False, add_generation_prompt=True)
+    text = tok.apply_chat_template([{"role": "user", "content": clean_user}], tokenize=False, add_generation_prompt=True)
     encoded = tok(text, return_tensors="pt", add_special_tokens=False)
     x, mask = encoded.input_ids, getattr(encoded, "attention_mask", None)
     dev = _model_device(model)
@@ -110,9 +122,8 @@ def candidates(model, tok, user: str, n: int, max_new_tokens: int = 90) -> list[
     prompt_len = shape[1] if len(shape) >= 2 else (shape[0] if len(shape) == 1 else len(x))
     results: list[str] = []
     for o in out:
-        decoded = tok.decode(o[prompt_len:], skip_special_tokens=True).replace("\r\n", "\n").replace("\r", "\n")
-        parts = [line.strip() for line in decoded.split("\n") if line.strip()]
-        results.append(" / ".join(parts))
+        decoded = tok.decode(o[prompt_len:], skip_special_tokens=True)
+        results.append(" / ".join(_split_lines(decoded)))
     return results
 
 
@@ -121,7 +132,7 @@ def unique(lines: list[str]) -> list[str]:
     for line in lines:
         if not isinstance(line, str):
             continue
-        cleaned = line.strip(_INVISIBLE_EDGE)
+        cleaned = setup(line.strip(_INVISIBLE_EDGE)).strip(_INVISIBLE_EDGE)
         if cleaned and cleaned not in seen:
             seen.add(cleaned)
             out.append(cleaned)
@@ -137,13 +148,19 @@ def load():
     if not stripped_threads or not stripped_threads.isascii() or not stripped_threads.isdigit():
         raise ValueError(f"THREADS must be a positive integer, got {raw_threads!r}")
     threads = int(stripped_threads)
-    if threads < 1:
-        raise ValueError(f"THREADS must be a positive integer, got {raw_threads!r}")
+    if threads < 1 or threads > _MAX_THREADS:
+        raise ValueError(f"THREADS must be between 1 and {_MAX_THREADS}, got {raw_threads!r}")
     torch.set_num_threads(threads)
-    name = os.environ.get("MODEL", "teenydroid/embryo").strip()
+    raw_name = os.environ.get("MODEL", "teenydroid/embryo")
+    if any(ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F for ch in raw_name):
+        raise ValueError("MODEL must be a non-blank printable identifier")
+    name = raw_name.strip()
     if not name:
-        raise ValueError("MODEL must not be blank")
-    return AutoModelForCausalLM.from_pretrained(name).eval(), AutoTokenizer.from_pretrained(name)
+        raise ValueError("MODEL must be a non-blank printable identifier")
+    tok = AutoTokenizer.from_pretrained(name)
+    if isinstance(getattr(tok, "chat_template", None), str):
+        tok.chat_template = with_system(tok.chat_template)
+    return AutoModelForCausalLM.from_pretrained(name).eval(), tok
 
 
 def main(argv: list[str]) -> int:
