@@ -107,7 +107,8 @@ def run(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None)
             return 1
         if env is not None:
             if not isinstance(env, Mapping) or not all(
-                isinstance(k, str) and isinstance(v, str) and "\x00" not in k and "\x00" not in v
+                isinstance(k, str) and k != "" and "=" not in k and isinstance(v, str)
+                and "\x00" not in k and "\x00" not in v
                 for k, v in env.items()
             ):
                 return 1
@@ -119,8 +120,9 @@ def run(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None)
             sys.stdout = proxy  # type: ignore[assignment]
         try:
             if env is not None:
+                requested_env = dict(env)
                 os.environ.clear()
-                os.environ.update(env)
+                os.environ.update(requested_env)
             code = int(module.main(args))
         except _StdoutBoundaryError:
             return 1
@@ -148,12 +150,8 @@ def run(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None)
             return 1
         try:
             out.flush()
-        except (BrokenPipeError, ValueError):
+        except (BrokenPipeError, OSError, UnicodeEncodeError, ValueError):
             return 1
-        except OSError as exc:
-            if exc.errno in _STDOUT_WRITE_ERRNOS or _stdout_fd_broken(out):
-                return 1
-            raise
         return code
     except KeyboardInterrupt:
         return 130

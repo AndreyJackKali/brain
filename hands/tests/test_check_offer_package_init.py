@@ -6,10 +6,12 @@ import errno
 import importlib
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -19,6 +21,11 @@ REPO = Path(__file__).resolve().parents[2]
 class _EfbigStdout(io.StringIO):
     def write(self, s: str) -> int:
         raise OSError(errno.EFBIG, "File too large")
+
+
+class _EagainOnFlushStdout(io.StringIO):
+    def flush(self) -> None:
+        raise BlockingIOError(errno.EAGAIN, "Resource temporarily unavailable")
 
 
 class CheckOfferPackageInitTest(unittest.TestCase):
@@ -32,7 +39,7 @@ class CheckOfferPackageInitTest(unittest.TestCase):
         finally:
             sys.path[:] = saved_path
 
-    def test_package_run_validates_complete_offer_rejects_bad_argv_and_handles_efbig_and_sigint(self) -> None:
+    def test_package_run_validates_offer_env_names_os_environ_snapshot_and_eagain_flush(self) -> None:
         pkg = self._import_pkg()
         self.assertIsNotNone(getattr(pkg, "__file__", None))
         with tempfile.TemporaryDirectory() as tmp:
@@ -50,7 +57,24 @@ class CheckOfferPackageInitTest(unittest.TestCase):
             for bad in ("--page", b"--page", range(0), memoryview(b""), [123], ["--page", "a\x00b"]):
                 self.assertEqual(pkg.run(bad), 1)  # type: ignore[arg-type]
 
+            for bad_env in ({"": "x"}, {"A=B": "x"}, {"K\x00": "x"}, {"K": "x\x00"}):
+                self.assertEqual(pkg.run(["--page", str(page), "--readme", str(readme)], env=bad_env), 1)
+
+            observed_env: dict[str, str] = {}
+            with mock.patch.dict(os.environ, {"CHECK_OFFER_SNAPSHOT_SENTINEL": "present"}, clear=False):
+                fake_mod = SimpleNamespace(
+                    main=lambda _args: (observed_env.update(os.environ), 0)[1]
+                )
+                with mock.patch.object(pkg, "load_run_module", return_value=fake_mod), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(pkg.run([], env=os.environ), 0)
+                self.assertEqual(observed_env.get("CHECK_OFFER_SNAPSHOT_SENTINEL"), "present")
+                self.assertEqual(os.environ.get("CHECK_OFFER_SNAPSHOT_SENTINEL"), "present")
+
             with contextlib.redirect_stdout(_EfbigStdout()):
+                self.assertEqual(pkg.run(["--page", str(page), "--readme", str(readme)]), 1)
+
+            with contextlib.redirect_stdout(_EagainOnFlushStdout()):
                 self.assertEqual(pkg.run(["--page", str(page), "--readme", str(readme)]), 1)
 
         with mock.patch.object(pkg, "load_run_module", side_effect=KeyboardInterrupt):
