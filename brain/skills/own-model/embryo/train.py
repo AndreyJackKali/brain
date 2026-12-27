@@ -55,6 +55,15 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from clean import CHAT_PROMPTS, SYSTEM, explicit, harmful, keep, lr_at, setup, with_system  # noqa: E402
 
 _INVISIBLE = re.compile(r"[\ufeff\u200b-\u200d\u2060]")
+_APOSTROPHES = str.maketrans({
+    "\u2018": "'",
+    "\u2019": "'",
+    "\u201b": "'",
+    "\u02bc": "'",
+    "\u02b9": "'",
+    "\u2032": "'",
+    "\uff07": "'",
+})
 _FALSEY_SPICY = frozenset({"", "0", "0.0", "false", "no", "off", "none", "null"})
 
 VOICE_TASKS = ("rewrite", "summarize", "post", "reply", "news")
@@ -107,6 +116,16 @@ def _clean_text(value: object) -> str:
     return _INVISIBLE.sub("", value).strip() if isinstance(value, str) else ""
 
 
+def _screen_violates(text: str) -> bool:
+    straight = text.translate(_APOSTROPHES)
+    return (
+        keep(text) is not None
+        or explicit(text)
+        or harmful(text)
+        or (straight != text and (keep(straight) is not None or explicit(straight) or harmful(straight)))
+    )
+
+
 def parse_chat_lines(lines) -> tuple[list[dict], int]:
     """Parse JSONL chat rows, stripping UTF-8 BOMs, skipping blank lines,
     and dropping malformed rows or responses flagged by keep, explicit, or harmful."""
@@ -130,8 +149,7 @@ def parse_chat_lines(lines) -> tuple[list[dict], int]:
         if not clean_task or not clean_prompt or not clean_resp:
             dropped += 1
             continue
-        if (keep(resp) is not None or explicit(resp) or harmful(resp)
-                or keep(clean_resp) is not None or explicit(clean_resp) or harmful(clean_resp)):
+        if _screen_violates(resp) or _screen_violates(clean_resp):
             dropped += 1
             continue
         rows.append({**r, "task": clean_task})
@@ -170,9 +188,11 @@ def validate_mix(raw_mix: str | dict | None) -> dict:
 
 def checkpoint_improved(candidate: float, current_best: float, min_delta: float = 1e-4) -> bool:
     """True when candidate is finite and beats current_best (or current_best was NaN)."""
-    if not isinstance(candidate, (int, float)) or not math.isfinite(candidate):
+    if isinstance(min_delta, bool) or not isinstance(min_delta, (int, float)) or not math.isfinite(min_delta) or min_delta < 0:
+        raise ValueError(f"min_delta must be a finite number >= 0, got {min_delta!r}")
+    if isinstance(candidate, bool) or not isinstance(candidate, (int, float)) or not math.isfinite(candidate):
         return False
-    if not isinstance(current_best, (int, float)) or not math.isfinite(current_best):
+    if isinstance(current_best, bool) or not isinstance(current_best, (int, float)) or not math.isfinite(current_best):
         return True
     return candidate < current_best - min_delta
 
@@ -191,6 +211,10 @@ def prepare_prompt(prompt: str) -> str:
 
 def clip_prompt_ids(prompt_ids: list[int], answer_len: int, max_total: int = 384) -> list[int]:
     """Keep the trailing prompt tokens that fit within `max_total - answer_len` without Python's `[-0:]` trap."""
+    if isinstance(answer_len, bool) or not isinstance(answer_len, int) or answer_len < 0:
+        raise ValueError(f"answer_len must be an integer >= 0, got {answer_len!r}")
+    if isinstance(max_total, bool) or not isinstance(max_total, int) or max_total < 0:
+        raise ValueError(f"max_total must be an integer >= 0, got {max_total!r}")
     budget = max_total - answer_len
     return list(prompt_ids[-budget:]) if budget > 0 else []
 
@@ -236,6 +260,8 @@ def should_eval_step(step: int, total_steps: int, every: int = 50) -> bool:
     """Evaluate every `every` steps and always on the final step of a stage."""
     if isinstance(every, bool) or not isinstance(every, int) or every <= 0:
         raise ValueError(f"eval interval must be a positive integer, got {every!r}")
+    if isinstance(step, bool) or not isinstance(step, int) or isinstance(total_steps, bool) or not isinstance(total_steps, int):
+        raise ValueError("step and total_steps must be integers")
     if step <= 0 or total_steps <= 0:
         return False
     return step % every == 0 or step == total_steps
@@ -243,7 +269,15 @@ def should_eval_step(step: int, total_steps: int, every: int = 50) -> bool:
 
 def safe_mean_loss(total: float, count: float) -> float:
     """Mean token loss without ZeroDivisionError when a holdout bucket has zero targets."""
-    if count <= 0:
+    if (
+        isinstance(total, bool)
+        or isinstance(count, bool)
+        or not isinstance(total, (int, float))
+        or not isinstance(count, (int, float))
+        or not math.isfinite(total)
+        or not math.isfinite(count)
+        or count <= 0
+    ):
         return float("nan")
     return round(total / count, 4)
 
