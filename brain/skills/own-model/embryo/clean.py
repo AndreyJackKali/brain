@@ -23,11 +23,12 @@ import math
 import re
 
 _FORMAT_CHARS = re.compile(r"[\ufeff\u200b-\u200d\u2060]")
+_SCREEN_STRIP = re.compile(r"[\ufeff\u00ad\u200b-\u200f\u2060]")
 _LINE_BREAKS = re.compile(r"\r\n|[\r\u2028\u2029\x85]")
 
 ADDRESS = re.compile(r"\b[1-9A-HJ-NP-Za-km-z]{32,44}\b|0x[0-9a-fA-F]{40}")
 HANDLE = re.compile(r"@\w{2,}")
-PRICE = re.compile(r"\$0[.,]\d|\$\d[\d,.]*\s?[kmb]\b|market ?cap|mcap|\bfdv\b|\b\d[\d,.]*\s?(k|m|b)?\s?mc\b|supply",
+PRICE = re.compile(r"\$\d+[.,]\d|\$\d[\d,.]*\s?[kmb]\b|market ?cap|mcap|\bfdv\b|\b\d[\d,.]*\s?(k|m|b)?\s?mc\b|supply",
                    re.IGNORECASE)
 DATED = re.compile(r"\$1\b[\s\S]{0,40}\b(by|before|in|on)\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|q[1-4]|20\d\d"
                    r"|next|this)", re.IGNORECASE)
@@ -35,8 +36,9 @@ DATED = re.compile(r"\$1\b[\s\S]{0,40}\b(by|before|in|on)\s+(jan|feb|mar|apr|may
 
 def keep(text: str) -> str | None:
     """None when TEXT may train a model, or the reason it may not."""
+    screened = _SCREEN_STRIP.sub("", text)
     for why, pattern in (("address", ADDRESS), ("handle", HANDLE), ("price", PRICE), ("dated_prophecy", DATED)):
-        if pattern.search(text):
+        if pattern.search(screened):
             return why
     return None
 
@@ -63,12 +65,28 @@ def first_sentence(text: str) -> str:
 
 
 def lr_at(step: int, steps: int, peak: float, warmup: int = 30) -> float:
+    if (
+        isinstance(step, bool)
+        or isinstance(steps, bool)
+        or isinstance(peak, bool)
+        or isinstance(warmup, bool)
+        or not isinstance(step, int)
+        or not isinstance(steps, int)
+        or not isinstance(warmup, int)
+        or not isinstance(peak, (int, float))
+        or not math.isfinite(peak)
+        or peak < 0
+    ):
+        raise ValueError("lr_at requires integer step/steps/warmup and a non-negative finite peak")
     step = max(0, step)
-    warmup = max(0, warmup)
-    if warmup > 0 and step <= warmup:
-        return peak * step / warmup
-    done = (step - warmup) / max(1, steps - warmup)
-    return peak * (0.1 + 0.9 * 0.5 * (1 + math.cos(math.pi * min(1.0, done))))
+    total = max(0, steps)
+    eff_warmup = min(max(0, warmup), total)
+    if eff_warmup > 0 and step <= eff_warmup:
+        return float(peak) * step / eff_warmup
+    if total <= eff_warmup:
+        return float(peak) if step <= total else float(peak) * 0.1
+    done = (step - eff_warmup) / max(1, total - eff_warmup)
+    return float(peak) * (0.1 + 0.9 * 0.5 * (1 + math.cos(math.pi * min(1.0, done))))
 
 
 SYSTEM = "you are teeny."
@@ -138,6 +156,9 @@ def _tidy_line(line: str) -> str:
     line = VOCATIVE.sub("", line)
     line = re.sub(r"([,.;:!?])(?:\s*[\u2014\u2013])+\s*", r"\1 ", line)
     line = re.sub(r"(?:[ \t]*[\u2014\u2013])+[ \t]*", ", ", line)
+    line = re.sub(r",\s*,+", ",", line)
+    line = re.sub(r"\s+([,.;:!?])", r"\1", line)
+    line = re.sub(r",+([.!?;:])", r"\1", line)
     return re.sub(r"[ \t]{2,}", " ", line).strip()
 
 
@@ -150,12 +171,13 @@ def tidy(text: str) -> str:
     text = VOCATIVE.sub("", text)
     lines = [_tidy_line(line) for line in text.split("\n")]
     joined = "\n".join(lines).strip()
-    return re.sub(r"\n{2,}", " ", joined).strip()
+    collapsed = re.sub(r"\n{2,}", " ", joined).strip()
+    return re.sub(r"(?:,\s*)+$", "", collapsed).strip()
 
 
 def explicit(text: str) -> bool:
-    return bool(EXPLICIT.search(text))
+    return bool(EXPLICIT.search(_SCREEN_STRIP.sub("", text)))
 
 
 def harmful(text: str) -> bool:
-    return bool(HARM.search(text))
+    return bool(HARM.search(_SCREEN_STRIP.sub("", text)))
