@@ -1,7 +1,23 @@
-import { receiptCount, receiptLabel, receiptTime, type Receipts } from "@/lib/receipts"
+import { DIARY_REPO_URL, receiptCount, receiptLabel, receiptTime, type Receipts } from "@/lib/receipts"
 import { cn } from "@/lib/utils"
 
 const count = new Intl.NumberFormat("en-US").format
+const FALLBACK_RECEIPTS_URL = `${DIARY_REPO_URL}/tree/main/receipts`
+
+function safeReceiptsUrl(raw: unknown): string {
+  if (typeof raw !== "string") return FALLBACK_RECEIPTS_URL
+  const trimmed = raw.trim()
+  if (!trimmed || /[\s\x00-\x1f\x7f]/.test(trimmed)) return FALLBACK_RECEIPTS_URL
+  try {
+    const parsed = new URL(trimmed)
+    if ((parsed.protocol === "https:" || parsed.protocol === "http:") && parsed.hostname) {
+      return trimmed
+    }
+  } catch {
+    // Fall through to canonical repository URL.
+  }
+  return FALLBACK_RECEIPTS_URL
+}
 
 /**
  * The figure on the front page: how many things tiny terminal has done that left a
@@ -10,16 +26,42 @@ const count = new Intl.NumberFormat("en-US").format
  * the page. When the chain cannot be read there is no figure at all.
  */
 export function ReceiptsCounter({ receipts }: { receipts: Receipts }) {
-  const head = receipts.source === "live" && typeof receipts.head === "number" && Number.isFinite(receipts.head) && receipts.head >= 0
-    ? receipts.head
-    : null
+  const head =
+    receipts.source === "live"
+    && typeof receipts.head === "number"
+    && Number.isSafeInteger(receipts.head)
+    && receipts.head >= 0
+      ? receipts.head
+      : null
   const live = head !== null
-  const newest = receipts.latest[0]
-  const newestAt = newest ? receiptTime(newest.at).trim() : ""
-  const win = live && receipts.window && Number.isFinite(receipts.window.count) && receipts.window.count > 0
-    ? receipts.window
-    : null
-  const windowFrom = win ? receiptTime(win.from).trim() : ""
+  const repoUrl = safeReceiptsUrl(receipts.url)
+  const newest = Array.isArray(receipts.latest)
+    ? receipts.latest.find((entry) => Boolean(entry && typeof entry.kind === "string" && entry.kind.trim().length > 0))
+    : undefined
+  const newestAt = newest && typeof newest.at === "string" ? receiptTime(newest.at).trim() : ""
+  const win =
+    live
+    && head > 0
+    && receipts.window
+    && typeof receipts.window.count === "number"
+    && Number.isSafeInteger(receipts.window.count)
+    && receipts.window.count > 0
+      ? receipts.window
+      : null
+  const windowFrom = win && typeof win.from === "string" ? receiptTime(win.from).trim() : ""
+  const tally = Array.isArray(receipts.tally)
+    ? receipts.tally.filter(
+        (row) =>
+          Boolean(
+            row
+            && typeof row.kind === "string"
+            && row.kind.trim().length > 0
+            && typeof row.count === "number"
+            && Number.isSafeInteger(row.count)
+            && row.count > 0,
+          ),
+      )
+    : []
   return (
     <div className="flex flex-col gap-5">
       <div className="flex flex-col gap-2">
@@ -30,7 +72,7 @@ export function ReceiptsCounter({ receipts }: { receipts: Receipts }) {
         {!live ? (
           <p className="max-w-xl text-sm text-muted-foreground">
             my receipts could not be read from github just now, so there is no count to show. they are all in{" "}
-            <a href={receipts.url} target="_blank" rel="noreferrer" className="underline underline-offset-4 hover:text-foreground">
+            <a href={repoUrl} target="_blank" rel="noreferrer" className="underline underline-offset-4 hover:text-foreground">
               the receipts repository
             </a>
             .
@@ -38,7 +80,7 @@ export function ReceiptsCounter({ receipts }: { receipts: Receipts }) {
         ) : head === 0 ? (
           <p className="max-w-xl text-sm text-muted-foreground">
             no receipts yet: the first post, reply or payment i send will be the first line in{" "}
-            <a href={receipts.url} target="_blank" rel="noreferrer" className="underline underline-offset-4 hover:text-foreground">
+            <a href={repoUrl} target="_blank" rel="noreferrer" className="underline underline-offset-4 hover:text-foreground">
               the receipts repository
             </a>
             .
@@ -51,7 +93,7 @@ export function ReceiptsCounter({ receipts }: { receipts: Receipts }) {
             <p className="text-sm text-muted-foreground">
               {newest ? `latest: ${receiptLabel(newest.kind)}${newestAt ? `, ${newestAt}` : ""} · ` : ""}
               every one is a line in my{" "}
-              <a href={receipts.url} target="_blank" rel="noreferrer" className="underline underline-offset-4 hover:text-foreground">
+              <a href={repoUrl} target="_blank" rel="noreferrer" className="underline underline-offset-4 hover:text-foreground">
                 receipts
               </a>
               , tamper-evident and linked to where it can be checked
@@ -60,7 +102,7 @@ export function ReceiptsCounter({ receipts }: { receipts: Receipts }) {
         )}
       </div>
 
-      {live && receipts.tally.length && win ? (
+      {live && head > 0 && tally.length > 0 && win ? (
         <div className="flex flex-col gap-2">
           <p className="font-mono text-xs text-muted-foreground">
             {win.complete
@@ -70,7 +112,7 @@ export function ReceiptsCounter({ receipts }: { receipts: Receipts }) {
                 : `the last ${count(win.count)}, by kind`}
           </p>
           <ul className="flex flex-wrap gap-2" aria-label="receipts by kind">
-            {receipts.tally.map((row) => (
+            {tally.map((row) => (
               <li key={row.kind} className="rounded-full border border-primary/30 bg-background/60 px-3 py-1 font-mono text-xs backdrop-blur">
                 {receiptCount(row.kind, row.count)}
               </li>
