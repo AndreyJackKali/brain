@@ -8,6 +8,7 @@ import type { Materials } from './materials'
 type V3 = [number, number, number]
 
 const smin = (a: number, b: number, k: number) => {
+  if (!Number.isFinite(k) || k <= 0) return Math.min(a, b)
   const h = Math.max(k - Math.abs(a - b), 0) / k
   return Math.min(a, b) - h * h * k * 0.25
 }
@@ -275,7 +276,7 @@ export function buildTeeny(materials: Materials, tint = YELLOW, wears?: Hoodie):
         arm.rotation.z = s * ((wears ? 0.5 : 0.3) + lift * 1.3 + go * 0.28)
         arm.rotation.x = Math.sin(step) * 0.9 * go * s
       })
-      const blink = time % 3.7 > 3.58 ? 0.08 : 1
+      const blink = (((time % 3.7) + 3.7) % 3.7) > 3.58 ? 0.08 : 1
       eyes.forEach((eye) => eye.scale.set(1, (mood === 'shock' ? 1.18 : 1) * blink, 1))
       smile.visible = mood !== 'shock'
       smile.scale.setScalar(mood === 'cross' ? 0.7 : 1)
@@ -444,7 +445,10 @@ export class Crowd {
     const material = { skin: materials.skin, blob: materials.skin, suit: materials.cloth, face: materials.gloss, shades: materials.gloss, arm: materials.cloth, hand: materials.skin, leg: materials.cloth, crate: materials.wood, tablet: materials.metal }
     for (const key of Object.keys(parts) as (keyof typeof parts)[]) {
       const list = nodes[key]
-      if (!list.length) continue
+      if (!list.length) {
+        parts[key].dispose()
+        continue
+      }
       const mesh = new THREE.InstancedMesh(parts[key], material[key], list.length)
       list.forEach(({ color }, i) => mesh.setColorAt(i, new THREE.Color(color)))
       mesh.castShadow = mesh.receiveShadow = true
@@ -476,14 +480,20 @@ export interface Look { skin: string; suit: string }
 
 export const FIRST_LOOK: Look = { skin: SKINS[0][1], suit: SUITS[0][1] }
 
+function sanitizeLook(l: Partial<Look> | null | undefined): Look {
+  const obj = l && typeof l === 'object' ? l : null
+  return {
+    skin: SKINS.find(([, c]) => c === obj?.skin)?.[1] ?? FIRST_LOOK.skin,
+    suit: SUITS.find(([, c]) => c === obj?.suit)?.[1] ?? FIRST_LOOK.suit,
+  }
+}
+
 /** Reads a look back from storage, falling back a field at a time. */
 export function readLook(raw: string | null): Look {
+  if (typeof raw !== 'string') return FIRST_LOOK
   try {
-    const l = JSON.parse(raw ?? '') as Partial<Look> | null
-    return {
-      skin: SKINS.find(([, c]) => c === l?.skin)?.[1] ?? FIRST_LOOK.skin,
-      suit: SUITS.find(([, c]) => c === l?.suit)?.[1] ?? FIRST_LOOK.suit,
-    }
+    const clean = raw.startsWith('\uFEFF') ? raw.slice(1) : raw
+    return sanitizeLook(JSON.parse(clean) as Partial<Look> | null)
   } catch {
     return FIRST_LOOK
   }
@@ -549,7 +559,8 @@ export function buildHero(materials: Materials): Hero {
     drawn: crowd.group,
     carry(on) { me.carry = on ? 'crate' : null },
     dress(look, hat) {
-      crowd.dye(look.skin, look.suit)
+      const safeLook = sanitizeLook(look)
+      crowd.dye(safeLook.skin, safeLook.suit)
       hatOn?.traverse((o) => { if (o instanceof THREE.Mesh) o.geometry.dispose() })
       hatOn?.removeFromParent()
       hatOn = null
