@@ -58,8 +58,30 @@ export function createFun({ scene, materials, hero, sound, say, award, done, wit
   const q = new THREE.Quaternion()
   const up = new THREE.Vector3(0, 1, 0)
 
+  const ownedGeometries: THREE.BufferGeometry[] = []
+  const ownedMaterials: THREE.Material[] = []
+  const trackGroupGeometries = (root: THREE.Object3D) => {
+    root.traverse((node) => {
+      if (node instanceof THREE.Mesh) ownedGeometries.push(node.geometry)
+    })
+  }
+  const addAndDispose = (
+    batch: Batch,
+    mat: Parameters<Batch['add']>[0],
+    geo: THREE.BufferGeometry,
+    color: THREE.ColorRepresentation,
+    x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0, gain = 1,
+  ) => {
+    batch.add(mat, geo, color, x, y, z, rx, ry, rz, gain)
+    geo.dispose()
+  }
+
   // --- loose sparks
-  const sparks = new THREE.InstancedMesh(new THREE.OctahedronGeometry(0.17, 0).scale(0.75, 1.25, 0.75), new THREE.MeshBasicMaterial({ color: new THREE.Color(2.4, 1.5, 0.3) }), SPARKS.length)
+  const sparksGeo = new THREE.OctahedronGeometry(0.17, 0).scale(0.75, 1.25, 0.75)
+  const sparksMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.4, 1.5, 0.3) })
+  ownedGeometries.push(sparksGeo)
+  ownedMaterials.push(sparksMat)
+  const sparks = new THREE.InstancedMesh(sparksGeo, sparksMat, SPARKS.length)
   sparks.frustumCulled = false
   group.add(sparks)
   const taken = new Set<number>()
@@ -67,11 +89,15 @@ export function createFun({ scene, materials, hero, sound, say, award, done, wit
   // --- JAM
   const pads = PADS.map(([x, z], i) => {
     const material = new THREE.MeshStandardMaterial({ color: new THREE.Color(PAD_COLORS[i]).multiplyScalar(0.45), emissive: PAD_COLORS[i], emissiveIntensity: 0.25, roughness: 0.25 })
-    const pad = new THREE.Mesh(new THREE.CylinderGeometry(PAD_RADIUS, PAD_RADIUS + 0.06, 0.12, 40), material)
+    const padGeo = new THREE.CylinderGeometry(PAD_RADIUS, PAD_RADIUS + 0.06, 0.12, 40)
+    const pad = new THREE.Mesh(padGeo, material)
     pad.position.set(x, floor(x, z) + 0.05, z)
     pad.receiveShadow = true
-    const rim = new THREE.Mesh(new THREE.TorusGeometry(PAD_RADIUS + 0.06, 0.06, 8, 40).rotateX(Math.PI / 2), materials.gloss)
+    const rimGeo = new THREE.TorusGeometry(PAD_RADIUS + 0.06, 0.06, 8, 40).rotateX(Math.PI / 2)
+    const rim = new THREE.Mesh(rimGeo, materials.gloss)
     rim.geometry.setAttribute('color', new THREE.BufferAttribute(new Float32Array(rim.geometry.getAttribute('position').count * 3).fill(0.12), 3))
+    ownedGeometries.push(padGeo, rimGeo)
+    ownedMaterials.push(material)
     pad.add(rim)
     group.add(pad)
     return { material, glow: 0 }
@@ -87,14 +113,16 @@ export function createFun({ scene, materials, hero, sound, say, award, done, wit
   // --- GROW
   const beds = BEDS.map(([x, z], i) => {
     const flower = new Batch()
-    flower.add('leaf', new THREE.CylinderGeometry(0.045, 0.07, 1.5, 8), '#4f9a35', 0, 0.75, 0)
-    for (const s of [-1, 1]) flower.add('leaf', new THREE.SphereGeometry(0.3, 12, 8).scale(1, 0.24, 0.5), '#7fcf45', s * 0.28, 0.5 + s * 0.09, 0, 0, 0, s * 0.5)
+    addAndDispose(flower, 'leaf', new THREE.CylinderGeometry(0.045, 0.07, 1.5, 8), '#4f9a35', 0, 0.75, 0)
+    for (const s of [-1, 1]) addAndDispose(flower, 'leaf', new THREE.SphereGeometry(0.3, 12, 8).scale(1, 0.24, 0.5), '#7fcf45', s * 0.28, 0.5 + s * 0.09, 0, 0, 0, s * 0.5)
     for (let k = 0; k < 8; k++) {
       const a = (k / 8) * Math.PI * 2
-      flower.add('leaf', new THREE.SphereGeometry(0.24, 12, 8).scale(0.6, 1.1, 0.22), PETALS[i], Math.cos(a) * 0.32, 1.68 + Math.sin(a) * 0.32, 0.03, 0, 0, a - Math.PI / 2, 1.15)
+      addAndDispose(flower, 'leaf', new THREE.SphereGeometry(0.24, 12, 8).scale(0.6, 1.1, 0.22), PETALS[i], Math.cos(a) * 0.32, 1.68 + Math.sin(a) * 0.32, 0.03, 0, 0, a - Math.PI / 2, 1.15)
     }
-    flower.add('glow', new THREE.SphereGeometry(0.2, 16, 12).scale(1, 1, 0.5), '#ffd76a', 0, 1.68, 0.08, 0, 0, 0, 1.2)
+    addAndDispose(flower, 'glow', new THREE.SphereGeometry(0.2, 16, 12).scale(1, 1, 0.5), '#ffd76a', 0, 1.68, 0.08, 0, 0, 0, 1.2)
     const plant = flower.build(materials)
+    flower.dispose()
+    trackGroupGeometries(plant)
     plant.position.set(x, floor(x, z) + 0.36, z)
     plant.rotation.set(-0.25, 0.6, 0)
     plant.visible = false
@@ -104,16 +132,18 @@ export function createFun({ scene, materials, hero, sound, say, award, done, wit
 
   // --- PLAY
   const ballSkin = new Batch()
-  ballSkin.add('gloss', new THREE.IcosahedronGeometry(BALL_RADIUS, 4), '#f6f1e6')
+  addAndDispose(ballSkin, 'gloss', new THREE.IcosahedronGeometry(BALL_RADIUS, 4), '#f6f1e6')
   const spots20Geo = new THREE.IcosahedronGeometry(BALL_RADIUS * 0.985, 0)
   const spots20 = spots20Geo.getAttribute('position')
   for (let i = 0; i < spots20.count; i += 3) {
     const at = new THREE.Vector3().fromBufferAttribute(spots20, i)
     const spot = new THREE.CircleGeometry(0.13, 5).applyQuaternion(q.setFromUnitVectors(new THREE.Vector3(0, 0, 1), at.clone().normalize()))
-    ballSkin.add('gloss', spot, '#ff4f7b', at.x * 1.025, at.y * 1.025, at.z * 1.025)
+    addAndDispose(ballSkin, 'gloss', spot, '#ff4f7b', at.x * 1.025, at.y * 1.025, at.z * 1.025)
   }
   spots20Geo.dispose()
   const ballMesh = ballSkin.build(materials)
+  ballSkin.dispose()
+  trackGroupGeometries(ballMesh)
   group.add(ballMesh)
   const ball: Ball = { x: BALL_START[0], z: BALL_START[1], vx: 0, vz: 0 }
   let restart = 0
@@ -122,8 +152,10 @@ export function createFun({ scene, materials, hero, sound, say, award, done, wit
 
   // --- RUN
   const ringShape = new THREE.TorusGeometry(1.75, 0.09, 10, 44)
+  ownedGeometries.push(ringShape)
   const rings = RINGS.map(([x, z], i) => {
     const material = new THREE.MeshBasicMaterial({ transparent: true })
+    ownedMaterials.push(material)
     const ring = new THREE.Mesh(ringShape, material)
     const [ax, az] = RINGS[Math.max(0, i - 1)]
     const [bx, bz] = RINGS[Math.min(RINGS.length - 1, i + 1)]
@@ -139,7 +171,11 @@ export function createFun({ scene, materials, hero, sound, say, award, done, wit
 
   // --- SHIP
   const beam = lightShaft([1, 0.7, 0.15], 2.2)
-  const mark = new THREE.Mesh(new THREE.TorusGeometry(0.95, 0.06, 8, 40).rotateX(Math.PI / 2), new THREE.MeshBasicMaterial({ color: new THREE.Color(2.4, 1.6, 0.4) }))
+  const markGeo = new THREE.TorusGeometry(0.95, 0.06, 8, 40).rotateX(Math.PI / 2)
+  const markMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.4, 1.6, 0.4) })
+  const mark = new THREE.Mesh(markGeo, markMat)
+  ownedGeometries.push(beam.geometry, markGeo)
+  ownedMaterials.push(beam.material as THREE.Material, markMat)
   beam.add(mark)
   beam.visible = false
   group.add(beam)
@@ -154,13 +190,17 @@ export function createFun({ scene, materials, hero, sound, say, award, done, wit
       new THREE.ConeGeometry(0.3 - i * 0.05, 1.1 - i * 0.12, 7).translate(0, 0.45, 0),
       new THREE.MeshBasicMaterial({ color: new THREE.Color(...([[2.6, 0.5, 0.06], [2.8, 1, 0.12], [3, 1.6, 0.3], [2.6, 0.7, 0.08]] as const)[i]), transparent: true, opacity: 0.8, blending: THREE.AdditiveBlending, depthWrite: false }),
     )
+    ownedGeometries.push(flame.geometry)
+    ownedMaterials.push(flame.material)
     flame.position.set(byId.nap.x - 2.8 + Math.cos(i * 2.1) * 0.15, byId.nap.y + 0.2, byId.nap.z + 2.8 + Math.sin(i * 2.1) * 0.15)
     group.add(flame)
     return flame
   })
   let sitting = false
+  let disposed = false
 
   const spots = (): Spot[] => {
+    if (disposed) return []
     const list: Spot[] = [
       { x: COUNTER[0], z: COUNTER[1], reach: 1.9, prompt: 'look at the hats', act: shop },
       {
@@ -257,7 +297,7 @@ export function createFun({ scene, materials, hero, sound, say, award, done, wit
       Object.assign(ball, { x: BALL_START[0], z: BALL_START[1], vx: 0, vz: 0 })
     },
     tick(dt: number, clock: number, px: number, pz: number, speed: number, playing: boolean) {
-      if (!Number.isFinite(dt) || dt < 0 || !Number.isFinite(clock) || !Number.isFinite(px) || !Number.isFinite(pz) || !Number.isFinite(speed)) return
+      if (disposed || !Number.isFinite(dt) || dt < 0 || !Number.isFinite(clock) || !Number.isFinite(px) || !Number.isFinite(pz) || !Number.isFinite(speed)) return
       const here = platformAt(px, pz)?.id ?? null
 
       SPARKS.forEach(([x, z], i) => {
@@ -365,6 +405,15 @@ export function createFun({ scene, materials, hero, sound, say, award, done, wit
         f.scale.set(1 + Math.sin(clock * 9 + i * 2) * 0.12, 0.85 + Math.sin(clock * 13 + i * 1.7) * 0.2 + Math.sin(clock * 7.3 + i) * 0.12, 1)
         f.rotation.set(Math.sin(clock * 5 + i) * 0.09, clock * 0.6 + i, Math.cos(clock * 4.4 + i) * 0.09)
       })
+    },
+    dispose() {
+      if (disposed) return
+      this.dropEverything()
+      disposed = true
+      group.removeFromParent()
+      sparks.dispose()
+      for (const geo of new Set(ownedGeometries)) geo.dispose()
+      for (const mat of new Set(ownedMaterials)) mat.dispose()
     },
   }
 }
