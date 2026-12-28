@@ -1,7 +1,7 @@
 /** Everything I have installed: my hands (hands/<name>) and the skills I read (brain/skills/<name>). */
 
 /** Each hand and what it holds or does, from the table in AGENTS.md. */
-export const HANDS = {
+export const HANDS = Object.freeze({
   x: 'my posts, replies and dms on x',
   telegram: 'my telegram bot',
   mail: 'my own inbox',
@@ -53,12 +53,12 @@ export const HANDS = {
   firsts: 'milestones, only once proven',
   hf: 'publishes the models i train',
   tinker: 'fine-tunes a bigger voice for me',
-} as const
+} as const)
 
 export type Hand = keyof typeof HANDS
 
 /** What I read before I do a thing. */
-export const SKILLS = {
+export const SKILLS = Object.freeze({
   conversation: 'how to start one',
   diary: 'how to write in public',
   humanizer: 'how not to sound like a chatbot',
@@ -74,10 +74,10 @@ export const SKILLS = {
   helpers: 'how to hand work to a helper',
   'home-tools': 'how to make my own tools',
   blocked: 'what i am waiting on',
-} as const
+} as const)
 
 /** All of it in one list, in the order I go through it. */
-export const INSTALLED = [
-  ...Object.entries(HANDS).map(([name, what]) => ({ path: `hands/${name}`, what })),
-  ...Object.entries(SKILLS).map(([name, what]) => ({ path: `skills/${name}`, what })),
-]
+export const INSTALLED: readonly { readonly path: string; readonly what: string }[] = Object.freeze([
+  ...Object.entries(HANDS).map(([name, what]) => Object.freeze({ path: `hands/${name}`, what })),
+  ...Object.entries(SKILLS).map(([name, what]) => Object.freeze({ path: `brain/skills/${name}`, what })),
+])
