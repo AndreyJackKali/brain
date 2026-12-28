@@ -83,7 +83,10 @@ def _shown(ref: Any) -> str:
     elif isinstance(ref, (bytes, bytearray, memoryview)):
         text = bytes(ref).decode("utf-8", "backslashreplace")
     else:
-        text = json.dumps(ref, default=_json_fallback)
+        try:
+            text = json.dumps(ref, default=_json_fallback)
+        except (TypeError, ValueError, OverflowError, RecursionError):
+            text = repr(ref)
     return text.encode("utf-8", "backslashreplace").decode("utf-8")
 
 
@@ -99,21 +102,29 @@ def _safe_beat_id(value: Any) -> int | str | None:
 
 def _load_beats_safe(conn: sqlite3.Connection, key: str) -> list[Json]:
     try:
-        return store.beats(conn, key)
+        loaded = store.beats(conn, key)
+        return [
+            item if isinstance(item, dict) else {"id": None, "post_id": None, "surface": None, "refs": item}
+            for item in loaded
+        ]
     except (TypeError, ValueError, OverflowError, OSError, RecursionError, sqlite3.DatabaseError):
-        rows = conn.execute(
-            "SELECT id, post_id, surface, refs FROM story_beats WHERE storyline = ? ORDER BY at DESC, id DESC",
-            (key,),
-        ).fetchall()
+        try:
+            rows = conn.execute(
+                "SELECT id, post_id, surface, refs FROM story_beats WHERE storyline = ? ORDER BY at DESC, id DESC",
+                (key,),
+            ).fetchall()
+        except sqlite3.DatabaseError:
+            return []
         out: list[Json] = []
         for row in rows:
             raw_refs = row["refs"]
-            if raw_refs is None or raw_refs == "":
+            if raw_refs is None or raw_refs == "" or raw_refs == b"":
                 refs: Any = []
-            elif isinstance(raw_refs, str):
+            elif isinstance(raw_refs, (str, bytes, bytearray, memoryview)):
                 try:
-                    refs = json.loads(raw_refs)
-                except (ValueError, RecursionError):
+                    raw_text = raw_refs if isinstance(raw_refs, str) else bytes(raw_refs).decode("utf-8")
+                    refs = json.loads(raw_text)
+                except (UnicodeDecodeError, ValueError, RecursionError):
                     refs = []
             else:
                 refs = raw_refs
@@ -126,10 +137,14 @@ class Resolver:
         path = hand.state_dir() / "hands.db"
         self.conn: sqlite3.Connection | None = None
         self.tables: set[str] = set()
-        if path.is_file():
+        try:
+            is_regular = path.is_file()
+        except OSError:
+            is_regular = False
+        if is_regular:
             try:
                 conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
-            except sqlite3.DatabaseError:
+            except (OSError, RuntimeError, ValueError, sqlite3.DatabaseError):
                 conn = None
             if conn is not None:
                 try:
@@ -171,8 +186,9 @@ class Resolver:
                 return "no such evolve entry"
             if self._archive is None:
                 try:
-                    self._archive = lore.archive()
-                except (OSError, ValueError):
+                    archive = lore.archive()
+                    self._archive = archive if isinstance(archive, dict) else {}
+                except (OSError, ValueError, TypeError, RecursionError):
                     self._archive = {}
             return None if key in self._archive else "no such evolve entry"
         if kind == "file":
