@@ -15,16 +15,44 @@ import { byId } from './layout'
 import { HANDS, SKILLS } from './skills'
 
 const count = new Intl.NumberFormat('en-US').format
+const VALID_TOPIC_IDS = new Set<TopicId>(TOPICS.map((t) => t.id))
+const UNSAFE_URL_CHAR = /[\s\x00-\x1f\x7f-\x9f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202f\u2060-\u206f\ufeff\ufffd\\]/
+const UNSAFE_TEXT_CHAR = /[\x00-\x1f\x7f-\x9f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202f\u2060-\u206f\ufeff\ufffd]/
+const USERINFO_IN_AUTHORITY = /^https?:\/\/[^/?#]*@/i
 
 const FACTS = [['supply', '1,000,000,000, fixed'], ['liquidity', 'lp burnt'], ['contract', 'renounced'], ['tax', 'none']]
 
+function hasLoneSurrogate(text: string): boolean {
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i)
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < text.length ? text.charCodeAt(i + 1) : 0
+      if (next < 0xdc00 || next > 0xdfff) return true
+      i += 1
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true
+    }
+  }
+  return false
+}
+
 function Tiny() {
   const [copied, setCopied] = useState(false)
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(() => {
+    return () => {
+      if (copyTimer.current !== null) clearTimeout(copyTimer.current)
+    }
+  }, [])
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(TINY_MINT)
       setCopied(true)
-      setTimeout(() => setCopied(false), 1600)
+      if (copyTimer.current !== null) clearTimeout(copyTimer.current)
+      copyTimer.current = setTimeout(() => {
+        copyTimer.current = null
+        setCopied(false)
+      }, 1600)
     } catch {
       // No clipboard (an insecure origin, an old browser): the address stays selectable.
     }
@@ -54,27 +82,64 @@ function Tiny() {
 }
 
 function safeHref(url: string | undefined): string | null {
-  if (!url) return null
+  if (typeof url !== 'string') return null
+  const trimmed = url.trim()
+  if (!trimmed || hasLoneSurrogate(trimmed) || UNSAFE_URL_CHAR.test(trimmed) || USERINFO_IN_AUTHORITY.test(trimmed)) {
+    return null
+  }
   try {
-    const parsed = new URL(url.trim())
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.href : null
+    const parsed = new URL(trimmed)
+    if (
+      (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')
+      || !parsed.hostname
+      || parsed.hostname.includes('%')
+      || parsed.username
+      || parsed.password
+    ) {
+      return null
+    }
+    const decoded = decodeURIComponent(parsed.pathname)
+    if (hasLoneSurrogate(decoded) || UNSAFE_TEXT_CHAR.test(decoded)) return null
+    return parsed.href
   } catch {
     return null
   }
 }
 
-function Loud({ snapshot: { stats, receipts } }: { snapshot: HomeSnapshot }) {
-  const followers = stats.source === 'live' ? stats.stats.find((s) => s.source === 'x' && s.metric === 'followers') : undefined
+function cleanStatsDate(raw: string | undefined): string | null {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  if (!trimmed || hasLoneSurrogate(trimmed) || UNSAFE_TEXT_CHAR.test(trimmed)) return null
+  return trimmed
+}
+
+function Loud({ snapshot }: { snapshot: HomeSnapshot }) {
+  const stats = snapshot?.stats
+  const receipts = snapshot?.receipts
+  const liveStats = stats?.source === 'live' ? stats : null
+  const statsRows = liveStats && Array.isArray(liveStats.stats) ? liveStats.stats : []
+  const followers = liveStats ? statsRows.find((s) => s.source === 'x' && s.metric === 'followers') : undefined
   const followerCount = followers && Number.isFinite(followers.value) && followers.value >= 0 ? followers.value : null
-  const latest = receipts.latest.filter((r) => r.kind.startsWith('x.')).slice(0, 4)
+  const statsDate = cleanStatsDate(liveStats?.date)
+  const rawLatest = Array.isArray(receipts?.latest) ? receipts.latest : []
+  const seenSeqs = new Set<number>()
+  const latest = rawLatest.filter((r) => {
+    if (!r || typeof r.kind !== 'string' || !r.kind.startsWith('x.')) return false
+    if (!Number.isSafeInteger(r.seq) || r.seq < 0 || seenSeqs.has(r.seq)) return false
+    seenSeqs.add(r.seq)
+    return true
+  }).slice(0, 4)
   return (
     <>
       <div className="flex flex-wrap gap-2.5">
         <Button render={<a href={X_FOLLOW_URL} target="_blank" rel="noreferrer" />}><PresenceIcon kind="x" className="size-4" />Follow @tinyterminal_</Button>
         <Button variant="outline" render={<a href={X_MENTION_URL} target="_blank" rel="noreferrer" />}>Mention me</Button>
       </div>
-      {followerCount !== null && stats.source === 'live' && (
-        <p className="text-sm text-foreground/75"><span className="font-mono text-lg text-neon-cyan tabular-nums">{count(followerCount)}</span> followers on x, as of {stats.date}</p>
+      {followerCount !== null && stats?.source === 'live' && (
+        <p className="text-sm text-foreground/75">
+          <span className="font-mono text-lg text-neon-cyan tabular-nums">{count(followerCount)}</span>
+          {statsDate ? ` followers on x, as of ${statsDate}` : ' followers on x'}
+        </p>
       )}
       {latest.length > 0 && (
         <ul className="space-y-1.5 text-sm">
@@ -185,22 +250,24 @@ export function AboutPanel({ open, seen, duty, snapshot, onOpen, onClose }: {
   onOpen(id: TopicId): void
   onClose(): void
 }) {
+  const activeOpen = open !== null && VALID_TOPIC_IDS.has(open) ? open : null
+  const seenSet = new Set<TopicId>(Array.isArray(seen) ? seen : [])
   const sheet = useRef<HTMLElement>(null)
   useEffect(() => {
-    if (!open) return
+    if (!activeOpen) return
     sheet.current?.scrollTo(0, 0)
     sheet.current?.focus({ preventScroll: true })
     const close = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
     window.addEventListener('keydown', close)
     return () => window.removeEventListener('keydown', close)
-  }, [open, onClose])
+  }, [activeOpen, onClose])
   return (
     <section
-      ref={sheet} tabIndex={-1} aria-label="About tiny terminal" data-about hidden={!open}
+      ref={sheet} tabIndex={-1} aria-label="About tiny terminal" data-about hidden={!activeOpen}
       className="absolute inset-y-0 right-0 z-10 w-full max-w-md overflow-y-auto overscroll-contain bg-[#0b0e18] p-6 outline-none select-text sm:p-8"
     >
       {TOPICS.map((t) => (
-        <article key={t.id} data-topic={t.id} hidden={open !== t.id} className="space-y-5 pb-8">
+        <article key={t.id} data-topic={t.id} hidden={activeOpen !== t.id} className="space-y-5 pb-8">
           <h2 className="pr-16 text-3xl leading-tight font-semibold">{t.title}</h2>
           {t.text.map((p) => <p key={p} className="leading-relaxed text-foreground/90">{p}</p>)}
           {t.id === 'tiny' && <Tiny />}
@@ -211,16 +278,16 @@ export function AboutPanel({ open, seen, duty, snapshot, onOpen, onClose }: {
           <Links links={t.links} />
         </article>
       ))}
-      {open && (
+      {activeOpen && (
         <>
           <Button variant="outline" className="absolute top-6 right-6" onClick={onClose}>Close</Button>
-          <Button size="lg" className="w-full" onClick={() => onOpen(nextTopic(open).id)}>Next: {nextTopic(open).name}</Button>
+          <Button size="lg" className="w-full" onClick={() => onOpen(nextTopic(activeOpen).id)}>Next: {nextTopic(activeOpen).name}</Button>
           <nav aria-label="All about me" className="mt-6">
             <ul className="divide-y divide-white/10 border-t border-white/10">
               {TOPICS.map((t) => (
                 <li key={t.id}>
-                  <button type="button" aria-current={open === t.id} onClick={() => onOpen(t.id)} className="flex w-full justify-between gap-3 py-2.5 text-left outline-none hover:text-neon-yellow focus-visible:ring-2 focus-visible:ring-neon-yellow aria-[current=true]:text-neon-yellow">
-                    <span>{t.name}{seen.includes(t.id) && <span className="ml-2 text-sm text-foreground/60">read</span>}</span>
+                  <button type="button" aria-current={activeOpen === t.id} onClick={() => onOpen(t.id)} className="flex w-full justify-between gap-3 py-2.5 text-left outline-none hover:text-neon-yellow focus-visible:ring-2 focus-visible:ring-neon-yellow aria-[current=true]:text-neon-yellow">
+                    <span>{t.name}{seenSet.has(t.id) && <span className="ml-2 text-sm text-foreground/60">read</span>}</span>
                     <span className="text-sm text-foreground/60">{byId[t.on].sign || (t.on === 'gate' ? 'the front door' : 'the core')}</span>
                   </button>
                 </li>
