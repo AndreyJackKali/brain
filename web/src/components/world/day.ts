@@ -210,11 +210,27 @@ export const BEAT: DutyId[] = [
   'guard', 'memory', 'evolve', 'x', 'moltbook', 'patch', 'model', 'harness', 'goals', 'skills', 'desk', 'hires', 'receipts', 'bars',
 ]
 
+for (const duty of Object.values(DUTIES)) {
+  Object.freeze(duty.screen)
+  Object.freeze(duty.thoughts)
+  Object.freeze(duty.say)
+  Object.freeze(duty.hands)
+  Object.freeze(duty)
+}
+Object.freeze(DUTIES)
+for (const slot of SLOTS) Object.freeze(slot)
+Object.freeze(SLOTS)
+for (const round of ROUNDS) Object.freeze(round)
+Object.freeze(ROUNDS)
+Object.freeze(BEAT)
+
 const DAY = 24 * 60
 const IST = 5 * 60 + 30
+const MAX_CLOCK_MS = 8.64e15
 const SLOT_TIME = /^([01]\d|2[0-3]):([0-5]\d)$/
 
 const mod = (n: number, m: number) => ((n % m) + m) % m
+const isValidClockMs = (ms: number) => Number.isFinite(ms) && Math.abs(ms) <= MAX_CLOCK_MS
 
 /** Minutes past midnight, UTC. */
 export function slotStart(slot: Slot): number {
@@ -228,11 +244,11 @@ export function slotStart(slot: Slot): number {
 
 /** The booked job running at this moment, if there is one. The latest to start wins. */
 export function slotAt(ms: number): Slot | null {
-  if (!Number.isFinite(ms)) return null
+  if (!isValidClockMs(ms)) return null
   const now = mod(ms / 60000, DAY)
   const since = (s: Slot) => mod(now - slotStart(s), DAY)
   return SLOTS
-    .filter((s) => Number.isFinite(s.lasts) && s.lasts > 0 && since(s) < Math.min(s.lasts, DAY))
+    .filter((s) => Object.hasOwn(DUTIES, s.duty) && Number.isFinite(s.lasts) && s.lasts > 0 && since(s) < Math.min(s.lasts, DAY))
     .sort((a, b) => since(a) - since(b))[0] ?? null
 }
 
@@ -249,8 +265,9 @@ const PER_ROUND = BEAT.filter((id) => id === 'skills').length
 
 /** What I'm doing at a moment. The same moment gives the same answer to everyone. */
 export function shiftAt(ms: number): Shift {
-  const safeMs = Number.isFinite(ms) ? ms : 0
-  const turn = Math.floor(safeMs / 1000 / TURN_SECONDS)
+  const safeMs = isValidClockMs(ms) ? ms : 0
+  const rawTurn = Math.floor(safeMs / 1000 / TURN_SECONDS)
+  const turn = rawTurn === 0 ? 0 : rawTurn
   const slot = slotAt(safeMs)
   // A booked job gets two turns in three: the five-minute checks don't stop for it. A dream does stop them.
   const booked = slot && (slot.duty === 'dream' || mod(turn, 3) !== 2)
