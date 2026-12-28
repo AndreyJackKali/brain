@@ -7,19 +7,49 @@
  * path taken off.
  */
 
-const UNSAFE_CHARS = /[\s\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202f\u2060-\u206f\ufeff\\]/
+const MAX_DECODE_DEPTH = 8
+const MAX_REVALIDATE_SECONDS = 31_536_000
+const UNSAFE_CHARS = /[\s\x00-\x1f\x7f-\x9f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202f\u2060-\u206f\ufeff\ufffd\\]/
+const UNSAFE_DECODED_CHAR = /[\x00-\x1f\x7f-\x9f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202f\u2060-\u206f\ufeff\ufffd]/
 const SCHEME_PREFIX = /^[a-zA-Z][a-zA-Z0-9+.-]*:/
 const USERINFO_IN_AUTHORITY = /^https?:\/\/[^/?#]*@/i
 
-function hasUnsafePathSegments(pathname: string): boolean {
-  if (!pathname) return false
-  const parts = pathname.split('/')
-  for (let i = 1; i < parts.length; i++) {
-    const seg = parts[i]
-    if (!seg || seg === '.' || seg === '..') return true
+function hasLoneSurrogate(text: string): boolean {
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i)
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < text.length ? text.charCodeAt(i + 1) : 0
+      if (next < 0xdc00 || next > 0xdfff) return true
+      i += 1
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true
+    }
+  }
+  return false
+}
+
+function hasUnsafeEncodedText(raw: string, forbidPathSeparators: boolean): boolean {
+  let current = raw
+  for (let depth = 0; depth < MAX_DECODE_DEPTH && current.includes('%'); depth += 1) {
     try {
-      const decoded = decodeURIComponent(seg)
-      if (decoded === '.' || decoded === '..' || /[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202f\u2060-\u206f\ufeff/\\]/.test(decoded)) return true
+      const decoded = decodeURIComponent(current)
+      if (
+        hasLoneSurrogate(decoded)
+        || UNSAFE_DECODED_CHAR.test(decoded)
+        || decoded.includes('\\')
+        || (forbidPathSeparators && (decoded === '.' || decoded === '..' || decoded.includes('/')))
+      ) {
+        return true
+      }
+      if (decoded === current) return false
+      current = decoded
+    } catch {
+      return true
+    }
+  }
+  if (current.includes('%')) {
+    try {
+      if (decodeURIComponent(current) !== current) return true
     } catch {
       return true
     }
@@ -27,13 +57,25 @@ function hasUnsafePathSegments(pathname: string): boolean {
   return false
 }
 
+function hasUnsafePathSegments(pathname: string): boolean {
+  if (!pathname) return false
+  const parts = pathname.split('/')
+  for (let i = 1; i < parts.length; i++) {
+    const seg = parts[i]
+    if (!seg || seg === '.' || seg === '..' || hasUnsafeEncodedText(seg, true)) return true
+  }
+  return false
+}
+
 export function apiUrl(path: string): string | undefined {
-  if (typeof path !== 'string' || UNSAFE_CHARS.test(path)) return undefined
+  if (typeof path !== 'string' || hasLoneSurrogate(path) || UNSAFE_CHARS.test(path)) return undefined
   if (path.startsWith('//') || SCHEME_PREFIX.test(path)) return undefined
   const api = process.env.MIND_API_URL?.trim()
   const feed = process.env.MIND_FEED_URL?.trim()
   const rawBase = api || feed
-  if (!rawBase || UNSAFE_CHARS.test(rawBase) || USERINFO_IN_AUTHORITY.test(rawBase)) return undefined
+  if (!rawBase || hasLoneSurrogate(rawBase) || UNSAFE_CHARS.test(rawBase) || USERINFO_IN_AUTHORITY.test(rawBase)) {
+    return undefined
+  }
   const rawAfterAuthority = rawBase.replace(/^https?:\/\/[^/?#]*/i, '')
   if (rawAfterAuthority && !rawAfterAuthority.startsWith('?') && !rawAfterAuthority.startsWith('#')) {
     if (hasUnsafePathSegments(rawAfterAuthority.replace(/\/+$/, ''))) return undefined
@@ -55,10 +97,18 @@ export function apiUrl(path: string): string | undefined {
   const splitIdx = path.search(/[?#]/)
   const rawPathPart = splitIdx === -1 ? path : path.slice(0, splitIdx)
   const queryAndHash = splitIdx === -1 ? '' : path.slice(splitIdx)
+  if (queryAndHash && hasUnsafeEncodedText(queryAndHash, false)) return undefined
   const normalizedPathPart = !rawPathPart ? '' : rawPathPart.startsWith('/') ? rawPathPart : `/${rawPathPart}`
   if (hasUnsafePathSegments(normalizedPathPart)) return undefined
 
   return `${parsed.origin}${basePath}${normalizedPathPart}${queryAndHash}`
+}
+
+function resolveCacheOptions(rev: number | undefined): { cache: 'no-store' } | { next: { revalidate: number } } {
+  if (rev === undefined || !Number.isFinite(rev)) return { next: { revalidate: 60 } }
+  const whole = Math.floor(rev)
+  if (whole <= 0) return { cache: 'no-store' }
+  return { next: { revalidate: Math.min(MAX_REVALIDATE_SECONDS, whole) } }
 }
 
 /**
@@ -72,11 +122,7 @@ export async function readApi<T>(
 ): Promise<T | undefined> {
   const url = apiUrl(path)
   if (!url) return undefined
-  const rev = options.revalidate
-  const cacheOpt =
-    rev !== undefined && Number.isFinite(rev) && rev <= 0
-      ? { cache: 'no-store' as const }
-      : { next: { revalidate: rev !== undefined && Number.isFinite(rev) ? rev : 60 } }
+  const cacheOpt = resolveCacheOptions(options.revalidate)
   try {
     const response = await fetch(url, {
       ...cacheOpt,
