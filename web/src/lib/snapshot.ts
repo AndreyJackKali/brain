@@ -18,12 +18,27 @@ export type HomeSnapshot = {
 }
 
 const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/
-const ISO_TIME = /^(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/
+const ISO_TIME = /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|([+-])(\d{2}):(\d{2}))$/
 const KIND = /^[a-z.-]{1,40}$/
-const UNSAFE_URL_CHAR = /[\u0000-\u001F\u007F-\u009F\u00AD\u061C\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/
+const UNSAFE_URL_CHAR =
+  /[\u0000-\u001F\u007F-\u009F\u00AD\u061C\u115F\u1160\u17B4\u17B5\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\u2800\u3164\uFEFF\uFFA0]/
 
 function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v)
+}
+
+function hasLoneSurrogate(text: string): boolean {
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i)
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < text.length ? text.charCodeAt(i + 1) : 0
+      if (next < 0xdc00 || next > 0xdfff) return true
+      i += 1
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true
+    }
+  }
+  return false
 }
 
 function validCalendarDate(v: unknown): v is string {
@@ -37,11 +52,30 @@ function validCalendarDate(v: unknown): v is string {
 function validIsoTimestamp(v: unknown): v is string {
   if (typeof v !== 'string') return false
   const match = ISO_TIME.exec(v)
-  return Boolean(match && validCalendarDate(match[1]) && !Number.isNaN(Date.parse(v)))
+  if (!match || !validCalendarDate(match[1])) return false
+  const hour = Number(match[2])
+  const minute = Number(match[3])
+  const second = match[4] === undefined ? 0 : Number(match[4])
+  if (hour > 23 || minute > 59 || second > 59) return false
+  if (match[5] !== 'Z') {
+    const oh = Number(match[7])
+    const om = Number(match[8])
+    if (oh > 23 || om > 59 || (match[6] === '-' && oh === 0 && om === 0)) return false
+  }
+  return !Number.isNaN(Date.parse(v))
 }
 
 function validHttpUrl(v: unknown): v is string {
-  if (typeof v !== 'string' || !v || v !== v.trim() || UNSAFE_URL_CHAR.test(v)) return false
+  if (
+    typeof v !== 'string'
+    || !v
+    || v !== v.trim()
+    || v.includes('\\')
+    || hasLoneSurrogate(v)
+    || UNSAFE_URL_CHAR.test(v)
+  ) {
+    return false
+  }
   try {
     const parsed = new URL(v)
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false
@@ -68,10 +102,10 @@ function validTallyItem(v: unknown): v is { kind: string; count: number } {
   return typeof v.count === 'number' && Number.isSafeInteger(v.count) && v.count >= 0
 }
 
-function validWindow(v: unknown): boolean {
+function validWindow(v: unknown, head: number): boolean {
   if (!isObject(v)) return false
   if (!validIsoTimestamp(v.from) && !validCalendarDate(v.from)) return false
-  if (typeof v.count !== 'number' || !Number.isSafeInteger(v.count) || v.count < 0) return false
+  if (typeof v.count !== 'number' || !Number.isSafeInteger(v.count) || v.count < 0 || v.count > head) return false
   return typeof v.complete === 'boolean'
 }
 
@@ -87,12 +121,13 @@ function validReceipts(v: unknown): boolean {
   }
   if (v.source === 'live') {
     if (typeof v.head !== 'number' || !Number.isSafeInteger(v.head) || v.head < 0) return false
+    if (v.head === 0 && (v.tally.length > 0 || v.window !== undefined)) return false
     const seenSeqs = new Set<number>()
     for (const item of v.latest) {
       if (!validReceiptItem(item) || item.seq > v.head || seenSeqs.has(item.seq)) return false
       seenSeqs.add(item.seq)
     }
-    if (v.window !== undefined && !validWindow(v.window)) return false
+    if (v.window !== undefined && !validWindow(v.window, v.head)) return false
   } else if (v.head !== undefined || v.window !== undefined || v.latest.length > 0 || v.tally.length > 0) {
     return false
   }
