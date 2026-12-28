@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+import errno
+import io
 import itertools
 import json
 import os
+import select
 import sys
 from typing import Any
 import unicodedata
@@ -15,6 +18,11 @@ _MAX_ARGV = 64
 _BAD_ARGS_PAYLOAD = {"error": "bad arguments to hands/story", "ok": False}
 _INVISIBLE_FILLERS = frozenset(
     {"\u115f", "\u1160", "\u17b4", "\u17b5", "\u180e", "\u2800", "\u3164", "\uffa0"}
+)
+_STDOUT_WRITE_ERRNOS = frozenset(
+    getattr(errno, name)
+    for name in ("EBADF", "EPIPE", "EIO", "ENOSPC", "EDQUOT", "EFBIG", "EINVAL", "ECONNRESET")
+    if hasattr(errno, name)
 )
 
 
@@ -63,21 +71,50 @@ def _has_bad_arg_char(arg: str) -> bool:
     return False
 
 
-def _silence_broken_stdout(stream: Any) -> None:
+def _stdout_fd_broken(stream: object) -> bool:
+    if stream is None or getattr(stream, "closed", False):
+        return True
+    try:
+        fd = stream.fileno()  # type: ignore[attr-defined]
+    except (AttributeError, io.UnsupportedOperation):
+        return not callable(getattr(stream, "write", None))
+    except (OSError, ValueError):
+        return True
+    if not isinstance(fd, int) or fd < 0:
+        return True
+    try:
+        os.fstat(fd)
+    except OSError:
+        return True
+    if hasattr(select, "poll"):
+        poller = select.poll()
+        poller.register(fd, select.POLLOUT)
+        for _, event in poller.poll(0):
+            if event & (select.POLLERR | select.POLLNVAL):
+                return True
+    return False
+
+
+def _silence_broken_stdout(stream: Any, *, force: bool = False) -> None:
     try:
         fd = stream.fileno()
     except (AttributeError, OSError, ValueError):
         return
-    devnull = -1
+    if not isinstance(fd, int) or fd < 0:
+        return
+    if not force and not _stdout_fd_broken(stream):
+        return
+    sink = -1
     try:
-        devnull = os.open(os.devnull, os.O_WRONLY)
-        os.dup2(devnull, fd)
+        sink = os.open(os.devnull, os.O_WRONLY)
+        if sink != fd:
+            os.dup2(sink, fd)
     except OSError:
         pass
     finally:
-        if devnull >= 0:
+        if sink >= 0 and sink != fd:
             try:
-                os.close(devnull)
+                os.close(sink)
             except OSError:
                 pass
 
@@ -90,49 +127,74 @@ def _emit_bad_args() -> int:
         out.write(json.dumps(_BAD_ARGS_PAYLOAD, sort_keys=True) + "\n")
         out.flush()
     except (AttributeError, OSError, UnicodeEncodeError, ValueError):
-        _silence_broken_stdout(out)
+        _silence_broken_stdout(out, force=True)
     return 1
 
 
 def run(argv: Sequence[str] | None = None) -> int:
     """Run the story CLI with bounded argv validation and safe stdio guards."""
-    raw_args: Any = sys.argv[1:] if argv is None else argv
-    out = sys.stdout
-    if out is None or getattr(out, "closed", False):
-        return 1
-    if (
-        isinstance(raw_args, (str, bytes, bytearray, memoryview, range))
-        or not isinstance(raw_args, Sequence)
-    ):
-        return _emit_bad_args()
-    bounded = list(itertools.islice(iter(raw_args), _MAX_ARGV + 1))
-    if (
-        len(bounded) > _MAX_ARGV
-        or not all(isinstance(arg, str) and not _has_bad_arg_char(arg) for arg in bounded)
-    ):
-        return _emit_bad_args()
-
-    err = sys.stderr
-    restore_err = False
-    if err is None or getattr(err, "closed", False):
-        sys.stderr = _NullStderr()  # type: ignore[assignment]
-        restore_err = True
     try:
-        code = cli.main(bounded)
-        try:
-            out.flush()
-        except (AttributeError, OSError, ValueError):
-            _silence_broken_stdout(out)
+        raw_args: Any = sys.argv[1:] if argv is None else argv
+        out = sys.stdout
+        if out is None or getattr(out, "closed", False):
             return 1
-        return code
+        if _stdout_fd_broken(out):
+            _silence_broken_stdout(out, force=True)
+            return 1
+        if (
+            isinstance(raw_args, (str, bytes, bytearray, memoryview, range))
+            or not isinstance(raw_args, Sequence)
+        ):
+            return _emit_bad_args()
+        bounded = list(itertools.islice(iter(raw_args), _MAX_ARGV + 1))
+        if (
+            len(bounded) > _MAX_ARGV
+            or not all(isinstance(arg, str) and not _has_bad_arg_char(arg) for arg in bounded)
+        ):
+            return _emit_bad_args()
+
+        err = sys.stderr
+        restore_err = False
+        if err is None or getattr(err, "closed", False):
+            sys.stderr = _NullStderr()  # type: ignore[assignment]
+            restore_err = True
+        try:
+            try:
+                code = cli.main(bounded)
+            except BrokenPipeError:
+                _silence_broken_stdout(out, force=True)
+                return 1
+            except OSError as exc:
+                if exc.errno in _STDOUT_WRITE_ERRNOS and (getattr(out, "closed", False) or _stdout_fd_broken(out)):
+                    _silence_broken_stdout(out, force=True)
+                    return 1
+                raise
+            except ValueError:
+                if getattr(out, "closed", False) or _stdout_fd_broken(out):
+                    _silence_broken_stdout(out, force=True)
+                    return 1
+                raise
+            try:
+                out.flush()
+            except BrokenPipeError:
+                _silence_broken_stdout(out, force=True)
+                return 1
+            except OSError as exc:
+                if exc.errno in _STDOUT_WRITE_ERRNOS or getattr(out, "closed", False) or _stdout_fd_broken(out):
+                    _silence_broken_stdout(out, force=True)
+                    return 1
+                raise
+            except ValueError:
+                if getattr(out, "closed", False) or _stdout_fd_broken(out):
+                    _silence_broken_stdout(out, force=True)
+                    return 1
+                raise
+            return code
+        finally:
+            if restore_err:
+                sys.stderr = err
     except KeyboardInterrupt:
         return 130
-    except (BrokenPipeError, OSError, ValueError):
-        _silence_broken_stdout(out)
-        return 1
-    finally:
-        if restore_err:
-            sys.stderr = err
 
 
 if __name__ == "__main__":
