@@ -85,9 +85,16 @@ export interface Teeny {
   trunk: THREE.Group
   /** speed 0 to 1 is standing to running. */
   pose(time: number, speed: number, air: number, mood: 'happy' | 'cross' | 'shock'): void
+  /** Releases per-instance geometries, chest print texture, and materials. */
+  dispose?(): void
 }
 
-const paint = (geometry: THREE.BufferGeometry, color: string) => new Batch().add('skin', geometry, color).geometry('skin')
+const paint = (geometry: THREE.BufferGeometry, color: string) => {
+  const b = new Batch().add('skin', geometry, color)
+  const merged = b.geometry('skin')
+  b.dispose()
+  return merged
+}
 
 /** Shrink-wrapped once and shared with the spares. */
 let teenyShape: THREE.BufferGeometry | undefined
@@ -180,7 +187,7 @@ function print({ font, word, ink }: Hoodie) {
 }
 
 /** Without a hoodie, it's a spare. */
-export function buildTeeny(materials: Materials, tint = YELLOW, wears?: Hoodie): Teeny {
+export function buildTeeny(materials: Materials, tint = YELLOW, wears?: Hoodie): Teeny & { dispose(): void } {
   const root = new THREE.Group()
   const trunk = new THREE.Group()
   root.add(trunk)
@@ -255,6 +262,7 @@ export function buildTeeny(materials: Materials, tint = YELLOW, wears?: Hoodie):
     return shoulder
   })
 
+  let disposed = false
   return {
     root, trunk,
     pose(time, speed, air, mood) {
@@ -282,6 +290,29 @@ export function buildTeeny(materials: Materials, tint = YELLOW, wears?: Hoodie):
       smile.scale.setScalar(mood === 'cross' ? 0.7 : 1)
       gasp.visible = mood === 'shock'
       brows.forEach((b) => { b.visible = mood === 'cross' })
+    },
+    dispose() {
+      if (disposed) return
+      disposed = true
+      const sharedSet = new Set<THREE.Material>(Object.values(materials))
+      const geos = new Set<THREE.BufferGeometry>()
+      const mats = new Set<THREE.Material>()
+      root.removeFromParent()
+      root.traverse((o) => {
+        if (o instanceof THREE.Mesh) {
+          if (o.geometry !== teenyShape) geos.add(o.geometry)
+          const list = Array.isArray(o.material) ? o.material : [o.material]
+          for (const mat of list) {
+            if (mat && !sharedSet.has(mat)) {
+              const map = (mat as THREE.MeshStandardMaterial).map
+              if (map) map.dispose()
+              mats.add(mat)
+            }
+          }
+        }
+      })
+      for (const geo of geos) geo.dispose()
+      for (const mat of mats) mat.dispose()
     },
   }
 }
@@ -466,6 +497,14 @@ export class Crowd {
       mesh.instanceMatrix.needsUpdate = true
     }
   }
+
+  /** Detaches instanced meshes and releases their merged part geometries idempotently. */
+  dispose() {
+    this.group.removeFromParent()
+    for (const w of this.workers) w.root.removeFromParent()
+    for (const { mesh } of this.drawn) mesh.geometry.dispose()
+    this.drawn = []
+  }
 }
 
 /** You: one of them, to look at. That is the disguise. */
@@ -478,7 +517,7 @@ export const SUITS = [
 ] as const
 export interface Look { skin: string; suit: string }
 
-export const FIRST_LOOK: Look = { skin: SKINS[0][1], suit: SUITS[0][1] }
+export const FIRST_LOOK: Look = Object.freeze({ skin: SKINS[0][1], suit: SUITS[0][1] })
 
 function sanitizeLook(l: Partial<Look> | null | undefined): Look {
   const obj = l && typeof l === 'object' ? l : null
@@ -506,6 +545,7 @@ export interface Hero {
   dress(look: Look, hat: HatId | null): void
   carry(on: boolean): void
   pose(time: number, speed: number, air: number, sitting: boolean): void
+  dispose?(): void
 }
 
 /** The top of a mascot's head, and how much further up each hat pushes the blob. */
@@ -549,7 +589,7 @@ const HAT: Record<HatId, (b: Batch) => void> = {
   },
 }
 
-export function buildHero(materials: Materials): Hero {
+export function buildHero(materials: Materials): Hero & { dispose(): void } {
   const crowd = new Crowd([{ livery: 'blue', carry: 'crate' }], materials)
   const [me] = crowd.workers
   me.carry = null
@@ -570,6 +610,7 @@ export function buildHero(materials: Materials): Hero {
       const b = new Batch()
       HAT[validHat](b)
       hatOn = b.build(materials)
+      b.dispose()
       hatOn.position.y = TOP
       me.trunk.add(hatOn)
     },
@@ -577,6 +618,12 @@ export function buildHero(materials: Materials): Hero {
       me.pose(time, speed, 0, { air, sitting })
       crowd.group.visible = me.root.visible
       crowd.sync()
+    },
+    dispose() {
+      hatOn?.traverse((o) => { if (o instanceof THREE.Mesh) o.geometry.dispose() })
+      hatOn?.removeFromParent()
+      hatOn = null
+      crowd.dispose()
     },
   }
 }
