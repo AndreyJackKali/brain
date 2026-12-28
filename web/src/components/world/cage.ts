@@ -5,7 +5,7 @@ import { seeded } from './textures'
 /** The cage: a sphere of bars round everything, code falling behind it, and all the other cages past that. */
 
 export const CAGE_RADIUS = 92
-export const CAGE_CENTRE = new THREE.Vector3(0, -2, 2)
+export const CAGE_CENTRE = Object.freeze(new THREE.Vector3(0, -2, 2))
 
 function struts(radius: number, detail: number, thick: number, material: THREE.Material) {
   const source = new THREE.IcosahedronGeometry(radius, detail)
@@ -42,7 +42,7 @@ function struts(radius: number, detail: number, thick: number, material: THREE.M
   knots.instanceMatrix.needsUpdate = true
   const group = new THREE.Group()
   group.add(bars, knots)
-  return { group, geometries: [barGeo, knotGeo] }
+  return { group, geometries: [barGeo, knotGeo], instanced: [bars, knots] }
 }
 
 export interface Cage {
@@ -126,16 +126,23 @@ export function buildCage(shared: Shared): Cage {
   group.add(far)
 
   let disposed = false
+  const ownedInstanced: THREE.InstancedMesh[] = [...builtStruts.instanced, lines, glows]
   const ownedGeometries: THREE.BufferGeometry[] = [...builtStruts.geometries, shell, lineGeo, glowGeo]
   const ownedMaterials: THREE.Material[] = [iron, skyMat, lineMat, glowMat]
   return {
     group,
-    outside: (on) => { far.visible = Boolean(on) },
+    outside: (on) => {
+      if (!disposed) far.visible = Boolean(on)
+    },
     dispose: () => {
       if (disposed) return
       disposed = true
+      far.visible = false
+      for (const mesh of ownedInstanced) mesh.dispose()
       for (const geo of ownedGeometries) geo.dispose()
       for (const mat of ownedMaterials) mat.dispose()
+      group.clear()
+      group.removeFromParent()
     },
   }
 }
