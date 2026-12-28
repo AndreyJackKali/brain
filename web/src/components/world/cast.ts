@@ -3,7 +3,7 @@ import type { TodoId } from './activities'
 import { buildTeeny, Crowd } from './bodies'
 import type { Spot } from './fun'
 import { Batch } from './kit'
-import { byId, groundAt, platformAt, PROPS } from './layout'
+import { byId, canStand, groundAt, platformAt, PROPS, slide } from './layout'
 import type { Materials } from './materials'
 import type { Sound } from './sound'
 import { CAST_THOUGHTS, FIXTURES, fixtureLine, maker, pixel, weather, type CastId } from './story'
@@ -39,7 +39,9 @@ function maker_(materials: Materials) {
     b.add('cloth', new THREE.CylinderGeometry(0.07, 0.07, 0.75, 12), '#f3ead6', x, 1.15, -0.5, -0.15, 0, tilt)
     b.add('cloth', new THREE.CylinderGeometry(0.073, 0.073, 0.08, 12), '#3d8bff', x, 1.15, -0.5, -0.15, 0, tilt)
   }
-  crowd.workers[0].trunk.add(b.build(materials))
+  const addons = b.build(materials)
+  b.dispose()
+  crowd.workers[0].trunk.add(addons)
   crowd.workers[0].root.scale.setScalar(1.18)
   return crowd
 }
@@ -53,11 +55,14 @@ function drizzle(materials: Materials) {
   b.add('gloss', new THREE.TorusGeometry(0.43, 0.06, 8, 24), '#d99f1c', 0, 0.96, 0, Math.PI / 2)
   for (let i = 0; i < 3; i++) b.add('gloss', ball(0.045, 10), '#5b2468', 0, 0.86 - i * 0.14, 0.57 + i * 0.07)
   const [me] = crowd.workers
-  me.trunk.add(b.build(materials))
+  const cape = b.build(materials)
+  b.dispose()
+  me.trunk.add(cape)
   me.root.scale.setScalar(0.92)
   const cloud = new Batch()
   for (const [x, y, r] of [[-0.22, 0, 0.17], [0, 0.08, 0.23], [0.23, 0.01, 0.18]]) cloud.add('skin', ball(r), '#dfe6ff', x, y, 0)
   const over = cloud.build(materials)
+  cloud.dispose()
   const drops = Array.from({ length: 5 }, (_, i) => {
     const drop = new THREE.Mesh(new THREE.OctahedronGeometry(0.035, 0).scale(1, 1.9, 1), new THREE.MeshBasicMaterial({ color: new THREE.Color(0.5, 1.2, 2.4) }))
     drop.position.set(-0.24 + i * 0.12, 0, ((i % 3) - 1) * 0.08)
@@ -87,12 +92,13 @@ function dog(materials: Materials) {
   root.add(trunk)
   const coat = '#f4ead8'
   const spot = '#a5643a'
-  trunk.add(new Batch()
+  const bodyBatch = new Batch()
     .add('skin', new THREE.CapsuleGeometry(0.27, 0.42, 8, 20).rotateX(Math.PI / 2), coat, 0, 0.44, -0.08)
     .add('skin', ball(0.2).scale(1, 0.75, 1.1), spot, 0.1, 0.6, -0.2)
     .add('cloth', new THREE.TorusGeometry(0.22, 0.045, 8, 22), '#e23b4e', 0, 0.62, 0.27, 1.05)
     .add('metal', new THREE.CylinderGeometry(0.06, 0.06, 0.02, 14), '#ffd23d', 0, 0.45, 0.46, Math.PI / 2)
-    .build(materials))
+  trunk.add(bodyBatch.build(materials))
+  bodyBatch.dispose()
   const head = new Batch()
   head.add('skin', ball(0.3, 22).scale(1, 0.94, 0.95), coat)
   head.add('skin', ball(0.13).scale(1.05, 1.2, 0.5), spot, 0.13, 0.08, 0.2, 0, 0.5)
@@ -103,15 +109,20 @@ function dog(materials: Materials) {
   head.add('skin', ball(0.13).scale(0.6, 1.4, 0.4), spot, -0.29, -0.02, 0, 0, 0, -0.25)
   head.add('skin', ball(0.13).scale(0.6, 1.4, 0.4), coat, 0.23, 0.3, 0, 0, 0, -0.4)
   const face = head.build(materials)
+  head.dispose()
   face.position.set(0, 0.83, 0.42)
   trunk.add(face)
   const legs = [[-1, 1], [1, 1], [-1, -1], [1, -1]].map(([x, z]) => {
-    const leg = new Batch().add('skin', new THREE.CapsuleGeometry(0.075, 0.14, 6, 12), coat, 0, -0.12, 0).build(materials)
+    const legBatch = new Batch().add('skin', new THREE.CapsuleGeometry(0.075, 0.14, 6, 12), coat, 0, -0.12, 0)
+    const leg = legBatch.build(materials)
+    legBatch.dispose()
     leg.position.set(x * 0.15, 0.27, z * 0.24 - 0.06)
     root.add(leg)
     return leg
   })
-  const tail = new Batch().add('skin', ball(0.11), spot).build(materials)
+  const tailBatch = new Batch().add('skin', ball(0.11), spot)
+  const tail = tailBatch.build(materials)
+  tailBatch.dispose()
   trunk.add(tail)
   return {
     root,
@@ -154,6 +165,7 @@ export function createCast({ scene, materials, font, sound, say, done, withTeeny
   for (const s of [-1, 1]) bow.add('cloth', ball(0.13).scale(1, 0.72, 0.5), '#e23b6b', s * 0.12, 0, 0, 0, 0, s * 0.35)
   bow.add('cloth', ball(0.06), '#b3244f', 0, 0, 0.03)
   const tied = bow.build(materials)
+  bow.dispose()
   tied.position.set(0.24, 1.37, 0.12)
   tied.rotation.z = -0.45
   girl.trunk.add(tied)
@@ -175,6 +187,7 @@ export function createCast({ scene, materials, font, sound, say, done, withTeeny
   const pet = { x: bed[0] as number, z: bed[1] as number, yaw: -0.7, speed: 0, joy: 0, awake: false, trail: [] as [number, number][] }
   pup.root.userData.head = 1.35
   let talks = 0
+  let disposed = false
 
   const cast: { id: CastId; root: THREE.Object3D }[] = [...standing, { id: 'patch', root: pup.root }]
 
@@ -237,10 +250,22 @@ export function createCast({ scene, materials, font, sound, say, done, withTeeny
       const gap = Math.hypot(px - pet.x, pz - pet.z)
       let go = 0
       if (pet.awake && pet.trail.length) {
-        // The nearest footstep it can walk to in a line, then on along the rest.
+        // The nearest footstep it can walk to in an unobstructed line, then on along the rest.
+        const clearLine = (tx: number, tz: number) => {
+          const [sx, sz] = slide(pet.x, pet.z, tx - pet.x, tz - pet.z, 0.28)
+          return Math.hypot(sx - tx, sz - tz) < 0.05
+        }
         if (Math.hypot(pet.trail[0][0] - pet.x, pet.trail[0][1] - pet.z) > 2) {
-          const i = pet.trail.reduce((best, p, k) => (Math.hypot(p[0] - pet.x, p[1] - pet.z) < Math.hypot(pet.trail[best][0] - pet.x, pet.trail[best][1] - pet.z) ? k : best), 0)
-          pet.trail.splice(0, i)
+          let best = -1
+          let bestDist = Number.POSITIVE_INFINITY
+          for (let k = 0; k < pet.trail.length; k++) {
+            const dist = Math.hypot(pet.trail[k][0] - pet.x, pet.trail[k][1] - pet.z)
+            if (dist < bestDist && clearLine(pet.trail[k][0], pet.trail[k][1])) {
+              best = k
+              bestDist = dist
+            }
+          }
+          if (best > 0) pet.trail.splice(0, best)
         }
         while (pet.trail.length > 1 && Math.hypot(pet.trail[0][0] - pet.x, pet.trail[0][1] - pet.z) < 0.3) pet.trail.shift()
         const [tx, tz] = pet.trail[0]
@@ -248,8 +273,11 @@ export function createCast({ scene, materials, font, sound, say, done, withTeeny
         if (gap > HEEL && far > 0.05) {
           go = Math.min(8.5, 2.5 + (gap - HEEL) * 3)
           const step = Math.min(far, go * dt)
-          pet.x += ((tx - pet.x) / far) * step
-          pet.z += ((tz - pet.z) / far) * step
+          const [nx, nz] = slide(pet.x, pet.z, ((tx - pet.x) / far) * step, ((tz - pet.z) / far) * step, 0.28)
+          if (canStand(nx, nz, 0.28)) {
+            pet.x = nx
+            pet.z = nz
+          }
           pet.yaw = near(pet.yaw, Math.atan2(tx - pet.x, tz - pet.z), dt * 10)
         }
       }
@@ -261,5 +289,31 @@ export function createCast({ scene, materials, font, sound, say, done, withTeeny
       pup.pose(clock, pet.speed / 4, pet.joy, !pet.awake)
     },
     dog: () => [pet.x, pet.z] as [number, number],
+    dispose() {
+      if (disposed) return
+      disposed = true
+      const sharedSet = new Set<THREE.Material>(Object.values(materials))
+      const roots: THREE.Object3D[] = [m.workers[0].root, m.group, d.crowd.workers[0].root, d.crowd.group, girl.root, pup.root]
+      const geos = new Set<THREE.BufferGeometry>()
+      const mats = new Set<THREE.Material>()
+      for (const r of roots) {
+        r.removeFromParent()
+        r.traverse((o) => {
+          if (o instanceof THREE.Mesh) {
+            geos.add(o.geometry)
+            const list = Array.isArray(o.material) ? o.material : [o.material]
+            for (const mat of list) {
+              if (mat && !sharedSet.has(mat)) {
+                const map = (mat as THREE.MeshStandardMaterial).map
+                if (map) map.dispose()
+                mats.add(mat)
+              }
+            }
+          }
+        })
+      }
+      for (const geo of geos) geo.dispose()
+      for (const mat of mats) mat.dispose()
+    },
   }
 }
