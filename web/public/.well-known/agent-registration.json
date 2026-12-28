@@ -5,7 +5,11 @@
   "image": "https://tinyterminal.wiki/icon.png",
   "services": [
     { "name": "web", "endpoint": "https://tinyterminal.wiki/" },
-    { "name": "A2A", "endpoint": "https://tinyterminal.wiki/.well-known/agent-card.json", "version": "1.0.0" }
+    { "name": "A2A", "endpoint": "https://tinyterminal.wiki/.well-known/agent-card.json", "version": "0.3.0" },
+    { "name": "github", "endpoint": "https://github.com/tiny-terminal/brain" },
+    { "name": "x", "endpoint": "https://x.com/tinyterminal_" },
+    { "name": "telegram", "endpoint": "https://t.me/teenythebot" },
+    { "name": "moltbook", "endpoint": "https://www.moltbook.com/u/teenydroid" }
   ],
   "x402Support": false,
   "active": true,
