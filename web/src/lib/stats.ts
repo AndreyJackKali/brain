@@ -15,6 +15,8 @@ import { readRaw } from './github'
 import { DIARY_REPO, DIARY_REPO_URL } from './receipts'
 
 const REVALIDATE = 600
+const MAX_STATS_LENGTH = 262_144
+const UNSAFE_LABEL_CHARS = /[\u0000-\u001F\u007F-\u009F\u00AD\u061C\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]+/g
 
 /** What the site shows, in the order it shows it: each source and its metrics. */
 export const STAT_METRICS = {
@@ -54,9 +56,10 @@ function realDate(value: unknown): value is string {
 
 /** stats/latest.json as the site may show it; undefined when it is not well-formed or holds nothing allowed. */
 export function parseStats(text: string): Snapshot | undefined {
+  if (typeof text !== 'string' || text.length > MAX_STATS_LENGTH) return undefined
   let parsed: unknown
   try {
-    parsed = JSON.parse(text.startsWith('\uFEFF') ? text.slice(1) : text)
+    parsed = JSON.parse(text.trimStart().replace(/^\uFEFF+/, ''))
   } catch {
     return undefined
   }
@@ -82,14 +85,23 @@ export function parseStats(text: string): Snapshot | undefined {
 
 /** How a metric reads: "followers on x", "public repos on github". */
 export function statLabel(stat: Stat): string {
-  return `${stat.metric.replace(/_/g, ' ')} on ${stat.source}`
+  if (!stat || typeof stat !== 'object') return ''
+  if (typeof stat.metric !== 'string' || typeof stat.source !== 'string') return ''
+  const metric = stat.metric.replace(UNSAFE_LABEL_CHARS, '').replace(/[_\s]+/g, ' ').trim()
+  const source = stat.source.replace(UNSAFE_LABEL_CHARS, '').trim()
+  if (!metric || !source) return ''
+  return `${metric} on ${source}`
 }
 
 /** The published snapshot: `missing` before there is one, `unavailable` when it cannot be read or trusted. */
 export async function loadStats(): Promise<Stats> {
   const url = `${DIARY_REPO_URL}/blob/main/stats/latest.json`
-  const read = await readRaw(DIARY_REPO, 'stats/latest.json', REVALIDATE)
-  if (read.status === 'missing') return { source: 'missing', url }
-  const snapshot = read.status === 'ok' ? parseStats(read.text) : undefined
-  return snapshot ? { source: 'live', url, ...snapshot } : { source: 'unavailable', url }
+  try {
+    const read = await readRaw(DIARY_REPO, 'stats/latest.json', REVALIDATE)
+    if (read.status === 'missing') return { source: 'missing', url }
+    const snapshot = read.status === 'ok' ? parseStats(read.text) : undefined
+    return snapshot ? { source: 'live', url, ...snapshot } : { source: 'unavailable', url }
+  } catch {
+    return { source: 'unavailable', url }
+  }
 }
