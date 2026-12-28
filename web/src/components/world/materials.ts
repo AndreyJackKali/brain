@@ -156,11 +156,16 @@ export function awaken<M extends THREE.MeshStandardMaterial>(material: M, shared
         .replace('#include <common>', FRAGMENT_HEAD)
         .replace('#include <opaque_fragment>', FRAGMENT_TAIL)
     }
-    if (state.glowing && !shader.fragmentShader.includes('totalEmissiveRadiance*=vColor.rgb;')) {
-      shader.fragmentShader = shader.fragmentShader.replace(
-        '#include <emissivemap_fragment>',
-        '#include <emissivemap_fragment>\n#ifdef USE_COLOR\n  totalEmissiveRadiance*=vColor.rgb;\n#endif',
-      )
+    const glowSnippet = '\n#ifdef USE_COLOR\n  totalEmissiveRadiance*=vColor.rgb;\n#endif'
+    if (state.glowing) {
+      if (!shader.fragmentShader.includes('totalEmissiveRadiance*=vColor.rgb;')) {
+        shader.fragmentShader = shader.fragmentShader.replace(
+          '#include <emissivemap_fragment>',
+          `#include <emissivemap_fragment>${glowSnippet}`,
+        )
+      }
+    } else if (shader.fragmentShader.includes(glowSnippet)) {
+      shader.fragmentShader = shader.fragmentShader.replace(glowSnippet, '')
     }
   }
   material.customProgramCacheKey = () => {
@@ -220,4 +225,21 @@ export function flowMaterial(shared: Shared) {
         gl_FragColor=vec4(mix(deep,lit*0.95,max(arrow*step(side,0.8),rim*0.9)),1.0);
       }`,
   })
+}
+
+/** Releases every material in a palette together with its procedural surface maps and optional glyph sheet. */
+export function disposeMaterials(materials: Partial<Materials> | null | undefined, shared?: Pick<Shared, 'uGlyphs'> | null): void {
+  const seen = new Set<{ dispose(): void }>()
+  if (materials && typeof materials === 'object') {
+    for (const mat of Object.values(materials)) {
+      if (!(mat instanceof THREE.Material)) continue
+      seen.add(mat)
+      for (const value of Object.values(mat)) {
+        if (value instanceof THREE.Texture) seen.add(value)
+      }
+    }
+  }
+  const glyphTex = shared?.uGlyphs?.value
+  if (glyphTex instanceof THREE.Texture) seen.add(glyphTex)
+  seen.forEach((item) => item.dispose())
 }
