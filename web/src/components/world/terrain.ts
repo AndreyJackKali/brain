@@ -180,7 +180,7 @@ function masonry(materials: Materials, conduits: [number, number, number][][]) {
 
   const group = new THREE.Group()
   for (const l of lots) if (l.size) group.add(l.build(materials.block))
-  return group
+  return { group, geometries: [slabShape, brickShape] }
 }
 
 /** Where the light runs: beside every bridge, and in elbows from the core out to the corners. */
@@ -608,18 +608,31 @@ export interface Terrain {
   tick(time: number, awake: number): void
   /** 0 shut, 1 open. */
   door(open: number): void
+  /** Releases owned boards, geometries, and materials. */
+  dispose?(): void
   pods: THREE.Vector3[]
 }
 
-export function buildTerrain(materials: Materials, shared: Shared, fonts: Fonts): Terrain {
+export function buildTerrain(materials: Materials, shared: Shared, fonts: Fonts): Terrain & { dispose(): void } {
   const group = new THREE.Group()
+  const ownedBoards: Board[] = []
+  const ownedGeometries: THREE.BufferGeometry[] = []
+  const ownedMaterials: THREE.Material[] = []
+  const keepBoard = (b: Board) => { ownedBoards.push(b); return b }
+  const keepMesh = <T extends THREE.BufferGeometry, M extends THREE.Material>(geo: T, mat: M) => {
+    ownedGeometries.push(geo)
+    ownedMaterials.push(mat)
+    return new THREE.Mesh(geo, mat)
+  }
   const random = seeded(77)
   const paths = conduitPaths()
-  group.add(masonry(materials, paths))
+  const builtMasonry = masonry(materials, paths)
+  ownedGeometries.push(...builtMasonry.geometries)
+  group.add(builtMasonry.group)
   const ribbons = paths.map(ribbon)
   const conduits = mergeGeometries(ribbons)
   ribbons.forEach((r) => r.dispose())
-  group.add(new THREE.Mesh(conduits, flowMaterial(shared)))
+  group.add(keepMesh(conduits, flowMaterial(shared)))
 
   const batches = Object.fromEntries(PLATFORMS.map((p) => [p.id, new Batch()])) as Record<PlatformId, Batch>
   const pods: THREE.Vector3[] = []
@@ -646,7 +659,8 @@ export function buildTerrain(materials: Materials, shared: Shared, fonts: Fonts)
       batch.box('stone', frame, 0.26, h + 0.1, 0.34, s * (w / 2 + 0.12), 0, 0)
     }
     batch.at.identity()
-    const face = new THREE.Mesh(
+    keepBoard(board)
+    const face = keepMesh(
       new THREE.PlaneGeometry(w, h),
       new THREE.MeshBasicMaterial({ map: board.texture, color: new THREE.Color().setScalar(gain) }),
     )
@@ -688,7 +702,7 @@ export function buildTerrain(materials: Materials, shared: Shared, fonts: Fonts)
   // What each screen at SHOUT is for.
   const { shout } = byId
   for (const [name, x, z, turn] of [['X', -3.9, -5, 0], ['TELEGRAM', 3.4, -5, 0], ['MAIL', -6, 3.2, 1], ['MOLTBOOK', 3.9, 2.7, 0]] as const) {
-    const plate = new THREE.Mesh(new THREE.PlaneGeometry(1.5, 0.44), new THREE.MeshBasicMaterial({ map: signBoard(name, shout.color, fonts).texture }))
+    const plate = keepMesh(new THREE.PlaneGeometry(1.5, 0.44), new THREE.MeshBasicMaterial({ map: keepBoard(signBoard(name, shout.color, fonts)).texture }))
     plate.position.set(shout.x + x, shout.y + 2.42, shout.z + z)
     plate.rotation.y = turn * Math.PI / 2
     group.add(plate)
@@ -716,29 +730,34 @@ export function buildTerrain(materials: Materials, shared: Shared, fonts: Fonts)
     const a = Math.PI * (i / 14)
     batch.box('stone', i % 2 ? '#a08a72' : '#8a7462', 0.95, 0.66, 1.5, g.x + Math.cos(a) * 2.75, g.y + 4.2 + Math.sin(a) * 2.6, doorZ, 0, 0, a)
   }
-  const sign = signBoard('NO EXIT', '#ff4f3d', fonts)
-  const signFace = new THREE.Mesh(new THREE.PlaneGeometry(3.4, 1), new THREE.MeshBasicMaterial({ map: sign.texture, color: new THREE.Color().setScalar(1.8) }))
+  const sign = keepBoard(signBoard('NO EXIT', '#ff4f3d', fonts))
+  const signFace = keepMesh(new THREE.PlaneGeometry(3.4, 1), new THREE.MeshBasicMaterial({ map: sign.texture, color: new THREE.Color().setScalar(1.8) }))
   signFace.position.set(g.x, g.y + 7.7, doorZ + 0.35)
   group.add(signFace)
   batch.box('stone', '#8a7462', 3.9, 1.4, 0.5, g.x, g.y + 7.7, doorZ + 0.05)
 
-  const beyond = new THREE.Mesh(new THREE.PlaneGeometry(4.7, 6.8), new THREE.MeshBasicMaterial({ color: new THREE.Color(5, 5.4, 6) }))
+  const beyond = keepMesh(new THREE.PlaneGeometry(4.7, 6.8), new THREE.MeshBasicMaterial({ color: new THREE.Color(5, 5.4, 6) }))
   beyond.position.set(g.x, g.y + 3.3, doorZ - 0.5)
   beyond.visible = false
   group.add(beyond)
+  const collectBatch = (built: THREE.Group) => {
+    built.traverse((o) => { if (o instanceof THREE.Mesh) ownedGeometries.push(o.geometry) })
+    return built
+  }
   const leaves = [-1, 1].map((s) => {
     const leaf = new Batch()
     leaf.box('metal', '#5a5f6b', 2.36, 6.7, 0.36, 0, 3.35, 0)
     for (let i = 0; i < 4; i++) leaf.box('metal', '#3b404d', 2.36, 0.22, 0.5, 0, 0.7 + i * 1.7, 0)
     for (let i = 0; i < 6; i++) leaf.box('metal', i % 2 ? '#1b1c22' : '#e0a91a', 0.42, 0.34, 0.06, -0.98 + i * 0.39, 2.4, 0.2, 0, 0, -0.5)
-    const mesh = leaf.build(materials)
+    const mesh = collectBatch(leaf.build(materials))
+    leaf.dispose()
     mesh.position.set(g.x + s * 1.19, g.y, doorZ)
     group.add(mesh)
     return mesh
   })
 
   // The core: a column of light up the well, a cut stone turning in it, and its slogan going round.
-  const column = new THREE.Mesh(
+  const column = keepMesh(
     new THREE.CylinderGeometry(1.5, 2.1, 30, 32, 1, true),
     new THREE.ShaderMaterial({
       uniforms: shared,
@@ -759,13 +778,13 @@ export function buildTerrain(materials: Materials, shared: Shared, fonts: Fonts)
   column.position.y = -4
   group.add(column)
   const stoneMaterial = new THREE.MeshPhysicalMaterial({ color: '#0d3550', emissive: '#1b9dff', emissiveIntensity: 1.3, roughness: 0.1, metalness: 0.2, flatShading: true, clearcoat: 1 })
-  const heart = new THREE.Mesh(new THREE.IcosahedronGeometry(1.05, 0), stoneMaterial)
-  const halo = new THREE.Mesh(new THREE.IcosahedronGeometry(1.5, 1), new THREE.MeshBasicMaterial({ color: new THREE.Color(0.3, 1.4, 2.4), wireframe: true, transparent: true, opacity: 0.35 }))
+  const heart = keepMesh(new THREE.IcosahedronGeometry(1.05, 0), stoneMaterial)
+  const halo = keepMesh(new THREE.IcosahedronGeometry(1.5, 1), new THREE.MeshBasicMaterial({ color: new THREE.Color(0.3, 1.4, 2.4), wireframe: true, transparent: true, opacity: 0.35 }))
   const ringGeometry = new THREE.CylinderGeometry(3.7, 3.7, 1.05, 56, 1, true)
-  const ring = new THREE.Mesh(ringGeometry, new THREE.MeshBasicMaterial({ map: ringBoard('RECURSIVE LEARNING', fonts).texture, side: THREE.DoubleSide, color: new THREE.Color().setScalar(1.35) }))
+  const ring = keepMesh(ringGeometry, new THREE.MeshBasicMaterial({ map: keepBoard(ringBoard('RECURSIVE LEARNING', fonts)).texture, side: THREE.DoubleSide, color: new THREE.Color().setScalar(1.35) }))
   const rims = new THREE.Group()
   for (const y of [-0.58, 0.58]) {
-    const rim = new THREE.Mesh(new THREE.TorusGeometry(3.7, 0.1, 8, 56).rotateX(Math.PI / 2), materials.metal.clone())
+    const rim = keepMesh(new THREE.TorusGeometry(3.7, 0.1, 8, 56).rotateX(Math.PI / 2), materials.metal.clone())
     ;(rim.material as THREE.MeshStandardMaterial).vertexColors = false
     ;(rim.material as THREE.MeshStandardMaterial).color.set('#8a7462')
     rim.position.y = y
@@ -777,10 +796,17 @@ export function buildTerrain(materials: Materials, shared: Shared, fonts: Fonts)
   ring.rotation.z = 0.05
   group.add(heart, halo, ring)
 
-  for (const b of Object.values(batches)) group.add(b.build(materials))
+  for (const p of Object.values(boards)) {
+    for (const board of p ?? []) if (board) keepBoard(board)
+  }
+  for (const b of Object.values(batches)) {
+    group.add(collectBatch(b.build(materials)))
+    b.dispose()
+  }
 
   const awakeColor = new THREE.Color('#1dff7a')
   let shown = 0
+  let disposed = false
   return {
     group,
     pods,
@@ -810,6 +836,14 @@ export function buildTerrain(materials: Materials, shared: Shared, fonts: Fonts)
       leaves[0].position.x = g.x - 1.19 - next * 2.3
       leaves[1].position.x = g.x + 1.19 + next * 2.3
       beyond.visible = next > 0
+    },
+    dispose() {
+      if (disposed) return
+      disposed = true
+      group.removeFromParent()
+      for (const b of new Set(ownedBoards)) b.texture.dispose()
+      for (const geo of new Set(ownedGeometries)) geo.dispose()
+      for (const mat of new Set(ownedMaterials)) mat.dispose()
     },
   }
 }
