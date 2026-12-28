@@ -6,10 +6,27 @@
 
 export const BRANCH = 'main'
 
+const MAX_DECODE_DEPTH = 8
+const MAX_REVALIDATE_SECONDS = 31_536_000
 const OWNER_RE = /^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$/
 const REPO_NAME_RE = /^[A-Za-z0-9._-]{1,100}$/
-const UNSAFE_PATH_CHAR = /[\x00-\x1f\x7f-\x9f\\\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/
+const UNSAFE_PATH_CHAR =
+  /[\x00-\x1f\x7f-\x9f\\\u00ad\u061c\u115f\u1160\u17b4\u17b5\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\u2800\u3164\ufeff\uffa0]/
 const TOKEN_RE = /^[\x21-\x7e]+$/
+
+function hasLoneSurrogate(text: string): boolean {
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i)
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < text.length ? text.charCodeAt(i + 1) : 0
+      if (next < 0xdc00 || next > 0xdfff) return true
+      i += 1
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true
+    }
+  }
+  return false
+}
 
 function isValidRepo(repo: string): boolean {
   if (typeof repo !== 'string') return false
@@ -23,24 +40,37 @@ function isValidRepo(repo: string): boolean {
 
 function hasUnsafeDecodedSegment(seg: string): boolean {
   let current = seg
-  for (let depth = 0; depth < 2 && current.includes('%'); depth += 1) {
+  for (let depth = 0; depth < MAX_DECODE_DEPTH && current.includes('%'); depth += 1) {
     try {
       const decoded = decodeURIComponent(current)
-      if (decoded === '.' || decoded === '..' || decoded.includes('/') || UNSAFE_PATH_CHAR.test(decoded)) {
+      if (
+        decoded === '.'
+        || decoded === '..'
+        || decoded.includes('/')
+        || hasLoneSurrogate(decoded)
+        || UNSAFE_PATH_CHAR.test(decoded)
+      ) {
         return true
       }
-      if (decoded === current) break
+      if (decoded === current) return false
       current = decoded
     } catch {
       // Literal '%' in a filename segment is safe because encodeURIComponent re-encodes it.
-      break
+      return false
+    }
+  }
+  if (current.includes('%')) {
+    try {
+      if (decodeURIComponent(current) !== current) return true
+    } catch {
+      return false
     }
   }
   return false
 }
 
 function normalizeSegments(path: string, allowEmpty: boolean): string[] | null {
-  if (typeof path !== 'string' || UNSAFE_PATH_CHAR.test(path)) return null
+  if (typeof path !== 'string' || hasLoneSurrogate(path) || UNSAFE_PATH_CHAR.test(path)) return null
   const trimmed = path.replace(/^\/+|\/+$/g, '')
   if (!trimmed) return allowEmpty ? [] : null
   const segments = trimmed.split('/')
@@ -56,15 +86,16 @@ function isSafeTreeEntryPath(entryPath: string): boolean {
 }
 
 function cacheOptions(revalidate: number): { cache: 'no-store' } | { next: { revalidate: number } } {
-  if (!Number.isFinite(revalidate)) return { cache: 'no-store' }
+  if (typeof revalidate !== 'number' || !Number.isFinite(revalidate)) return { cache: 'no-store' }
   const seconds = Math.floor(revalidate)
   if (seconds <= 0) return { cache: 'no-store' }
-  return { next: { revalidate: seconds } }
+  return { next: { revalidate: Math.min(seconds, MAX_REVALIDATE_SECONDS) } }
 }
 
 export function githubHeaders(): Record<string, string> {
   const headers: Record<string, string> = { accept: 'application/vnd.github+json' }
-  const token = process.env.GITHUB_TOKEN?.trim()
+  const rawToken = process.env.GITHUB_TOKEN
+  const token = typeof rawToken === 'string' ? rawToken.trim() : ''
   if (token && TOKEN_RE.test(token)) headers.authorization = `Bearer ${token}`
   return headers
 }
@@ -76,8 +107,8 @@ export async function readRaw(repo: string, path: string, revalidate: number): P
   if (!isValidRepo(repo)) return { status: 'unavailable' }
   const segments = normalizeSegments(path, false)
   if (!segments) return { status: 'unavailable' }
-  const encodedPath = segments.map(encodeURIComponent).join('/')
   try {
+    const encodedPath = segments.map(encodeURIComponent).join('/')
     const response = await fetch(`https://raw.githubusercontent.com/${repo}/${BRANCH}/${encodedPath}`, {
       ...cacheOptions(revalidate),
       signal: AbortSignal.timeout(6_000),
