@@ -133,6 +133,7 @@ const POSTED: (Outfit & { on: PlatformId; x: number; z: number; yaw: number; dan
 /** Clockwise from straight ahead. */
 const ARROWS = ['↑', '↗', '→', '↘', '↓', '↙', '←', '↖']
 const KEEPER = POSTED.length - 1
+const VALID_TOPICS = new Set<TopicId>(TOPICS.map((t) => t.id))
 
 const placeName = (id: PlatformId) => (id === 'core' ? 'the core' : id === 'gate' ? 'the front door' : byId[id].sign.toLowerCase())
 
@@ -172,7 +173,8 @@ export function createWorld(canvas: HTMLCanvasElement, overlay: Overlay, fonts: 
   renderer.shadowMap.type = THREE.PCFShadowMap
   renderer.toneMapping = THREE.NoToneMapping
   renderer.info.autoReset = false
-  let ratio = Math.min(window.devicePixelRatio, coarse ? 1.25 : 1.5)
+  const rawDpr = Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0 ? window.devicePixelRatio : 1
+  let ratio = Math.min(rawDpr, coarse ? 1.25 : 1.5)
 
   const scene = new THREE.Scene()
   scene.background = new THREE.Color('#020308')
@@ -310,8 +312,9 @@ export function createWorld(canvas: HTMLCanvasElement, overlay: Overlay, fonts: 
   for (let i = 0; i < 1500; i++) motes.set([(Math.random() - 0.5) * 140, Math.random() * 22 - 8, (Math.random() - 0.5) * 120 + 4], i * 3)
   const dustGeometry = new THREE.BufferGeometry()
   dustGeometry.setAttribute('position', new THREE.BufferAttribute(motes, 3))
+  const dustDpr = { value: ratio }
   const dust = new THREE.Points(dustGeometry, new THREE.ShaderMaterial({
-    uniforms: { ...shared, uDpr: { value: ratio } }, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    uniforms: { ...shared, uDpr: dustDpr }, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
     vertexShader: `uniform float uTime; uniform float uDpr; varying float vA; void main(){ vec3 p=position; float k=fract(p.x*7.13); p.y=mod(p.y+8.0+uTime*(0.12+k*0.3),22.0)-8.0; p.x+=sin(uTime*0.3+k*40.0)*0.8; vec4 mv=modelViewMatrix*vec4(p,1.0); vA=smoothstep(60.0,12.0,-mv.z)*(0.35+0.65*k); gl_PointSize=uDpr*(1.0+k*1.6)*24.0/-mv.z; gl_Position=projectionMatrix*mv; }`,
     fragmentShader: `uniform float uAwake; varying float vA; void main(){ float d=length(gl_PointCoord-0.5); gl_FragColor=vec4(mix(vec3(0.5,0.75,1.0),vec3(0.3,1.0,0.5),uAwake)*smoothstep(0.5,0.1,d)*vA*0.7,1.0); }`,
   }))
@@ -335,10 +338,13 @@ export function createWorld(canvas: HTMLCanvasElement, overlay: Overlay, fonts: 
   composer.addPass(new EffectPass(camera, bloom, new ToneMappingEffect({ mode: ToneMappingMode.ACES_FILMIC }), new VignetteEffect({ offset: 0.28, darkness: 0.62 }), grain))
   composer.addPass(new EffectPass(camera, new SMAAEffect()))
 
+  let disposed = false
   const resize = () => {
+    if (disposed) return
     const size = safeViewportSize(canvas.clientWidth, canvas.clientHeight, window.innerWidth, window.innerHeight)
     if (!size) return
     const [w, h] = size
+    dustDpr.value = ratio
     renderer.setPixelRatio(ratio)
     composer.setSize(w, h, false)
     camera.aspect = w / h
@@ -380,7 +386,9 @@ export function createWorld(canvas: HTMLCanvasElement, overlay: Overlay, fonts: 
   let thinkAt = 2
   let done: TodoId[] = []
   /** Something is open over the world: the hat stall, or a page about me. */
-  let shopping = false
+  let shopOpen = false
+  let openTopic: TopicId | null = null
+  const isModalOpen = () => shopOpen || openTopic !== null
   let view = { yaw: 0.72, pitch: 0.62, far: 17 }
   const want = { ...view }
   const stick = { x: 0, y: 0 }
@@ -415,18 +423,21 @@ export function createWorld(canvas: HTMLCanvasElement, overlay: Overlay, fonts: 
   }
   const nearTeeny = (d: number) => Math.hypot(mate.x - px, mate.z - pz) < d
   const read = (id: TopicId | null) => {
-    if (id) {
-      const seen = guide.see(id)
+    if (disposed) return
+    const nextTopic = id !== null && VALID_TOPICS.has(id) ? id : null
+    if (id !== null && nextTopic === null) return
+    if (nextTopic) {
+      const seen = guide.see(nextTopic)
       if (seen.length === TOPICS.length) finish('learn')
       onHud({ seen })
     }
-    shopping = id !== null
-    if (shopping) {
+    openTopic = nextTopic
+    if (isModalOpen()) {
       drag = null
       stick.x = stick.y = 0
     }
     keys.clear()
-    onHud({ topic: id })
+    onHud({ topic: nextTopic })
   }
   const guide = createGuide({ scene, fonts, open(id) { sound.spark(); read(id) } })
   guide.load(saved.seen)
@@ -436,7 +447,7 @@ export function createWorld(canvas: HTMLCanvasElement, overlay: Overlay, fonts: 
     company()
   }
   const call = () => {
-    if (phase !== 'play' || shopping || gateOpen(progress) || !(mind.following() || nearTeeny(4))) return
+    if (disposed || phase !== 'play' || isModalOpen() || gateOpen(progress) || !(mind.following() || nearTeeny(4))) return
     finish('meet')
     along(!mind.following())
     say('teeny', mind.following() ? LINES.come : LINES.back)
@@ -444,7 +455,7 @@ export function createWorld(canvas: HTMLCanvasElement, overlay: Overlay, fonts: 
   const fun = createFun({
     scene, materials, hero, sound, say, award, done: finish,
     withTeeny: () => nearTeeny(12),
-    shop() { shopping = true; drag = null; stick.x = stick.y = 0; keys.clear(); onHud({ shop: true }) },
+    shop() { if (disposed) return; shopOpen = true; drag = null; stick.x = stick.y = 0; keys.clear(); onHud({ shop: true }) },
   })
 
   const cast = createCast({
@@ -471,7 +482,7 @@ export function createWorld(canvas: HTMLCanvasElement, overlay: Overlay, fonts: 
   }
 
   const act = () => {
-    if (phase !== 'play' || shopping) return
+    if (disposed || phase !== 'play' || isModalOpen()) return
     const n = near()
     if (!n) return
     if (n.kind === 'gate') return say('teeny', LINES.gateShut)
@@ -514,11 +525,11 @@ export function createWorld(canvas: HTMLCanvasElement, overlay: Overlay, fonts: 
   }
 
   const wake = () => {
-    if (phase !== 'play' || shopping || clock < waveReady) return
+    if (disposed || phase !== 'play' || isModalOpen() || clock < waveReady) return
     waveReady = clock + 2.4
     wave(px, py + 0.8, pz, 1)
   }
-  const hop = () => { if (phase === 'play' && !shopping && !fun.sitting() && lift === 0) rise = 6.4 }
+  const hop = () => { if (!disposed && phase === 'play' && !isModalOpen() && !fun.sitting() && lift === 0) rise = 6.4 }
 
   const reset = () => {
     ;[px, pz] = SPAWN
@@ -530,11 +541,13 @@ export function createWorld(canvas: HTMLCanvasElement, overlay: Overlay, fonts: 
   }
 
   const mirror = () => {
+    if (disposed) return
     phase = 'dress'
     sound.start()
     onHud({ phase })
   }
   const begin = () => {
+    if (disposed) return
     sound.start()
     onHud({ purse })
     phase = 'play'
@@ -545,7 +558,13 @@ export function createWorld(canvas: HTMLCanvasElement, overlay: Overlay, fonts: 
     say('teeny', LINES.start)
   }
   const again = () => {
+    if (disposed) return
     clearTimers()
+    shopOpen = false
+    openTopic = null
+    drag = null
+    stick.x = stick.y = 0
+    keys.clear()
     progress = START
     leaving = 0
     talks = 0
@@ -558,14 +577,14 @@ export function createWorld(canvas: HTMLCanvasElement, overlay: Overlay, fonts: 
     reset()
     focus.set(px, 1, pz)
     view = { ...want }
-    onHud({ found: 0, done })
+    onHud({ found: 0, done, shop: false, topic: null })
     begin()
   }
 
   // --- hands
   const typing = (e: KeyboardEvent) => e.metaKey || e.ctrlKey || e.altKey
   const down = (e: KeyboardEvent) => {
-    if (typing(e) || phase !== 'play' || shopping) return
+    if (disposed || typing(e) || phase !== 'play' || isModalOpen()) return
     // A focused button keeps its own space and enter.
     if (e.target instanceof HTMLElement && e.target.closest('a,button') && (e.code === 'Space' || e.code === 'Enter')) return
     if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) e.preventDefault()
@@ -579,7 +598,7 @@ export function createWorld(canvas: HTMLCanvasElement, overlay: Overlay, fonts: 
   const up = (e: KeyboardEvent) => keys.delete(e.code)
   const blur = () => keys.clear()
   const grab = (e: PointerEvent) => {
-    if (!canOrbitCamera(phase, shopping) || drag !== null) return
+    if (disposed || !canOrbitCamera(phase, isModalOpen()) || drag !== null) return
     drag = { id: e.pointerId, x: e.clientX, y: e.clientY }
     try {
       canvas.setPointerCapture(e.pointerId)
@@ -588,7 +607,7 @@ export function createWorld(canvas: HTMLCanvasElement, overlay: Overlay, fonts: 
     }
   }
   const pull = (e: PointerEvent) => {
-    if (!drag || drag.id !== e.pointerId) return
+    if (disposed || !drag || drag.id !== e.pointerId) return
     if (!Number.isFinite(e.clientX) || !Number.isFinite(e.clientY)) return
     want.yaw -= (e.clientX - drag.x) * 0.005
     want.pitch = Math.min(1.2, Math.max(0.16, want.pitch + (e.clientY - drag.y) * 0.004))
@@ -605,9 +624,11 @@ export function createWorld(canvas: HTMLCanvasElement, overlay: Overlay, fonts: 
     }
   }
   const zoom = (e: WheelEvent) => {
-    if (!canOrbitCamera(phase, shopping)) return
+    if (disposed || !canOrbitCamera(phase, isModalOpen())) return
+    if (!Number.isFinite(e.deltaY)) return
     e.preventDefault()
-    want.far = Math.min(34, Math.max(7, want.far * Math.exp(e.deltaY * 0.001)))
+    const clampedExp = Math.min(2, Math.max(-2, e.deltaY * 0.001))
+    want.far = Math.min(34, Math.max(7, want.far * Math.exp(clampedExp)))
   }
   window.addEventListener('keydown', down)
   window.addEventListener('keyup', up)
@@ -626,7 +647,7 @@ export function createWorld(canvas: HTMLCanvasElement, overlay: Overlay, fonts: 
     if (keys.has('KeyS') || keys.has('ArrowDown')) iz += 1
     if (keys.has('KeyA') || keys.has('ArrowLeft')) ix -= 1
     if (keys.has('KeyD') || keys.has('ArrowRight')) ix += 1
-    if (shopping) ix = iz = 0
+    if (isModalOpen()) ix = iz = 0
     const push = Math.min(1, Math.hypot(ix, iz))
     if (push > 0.05) fun.stand()
     const run = keys.has('ShiftLeft') || keys.has('ShiftRight') || Math.hypot(stick.x, stick.y) > 0.92
@@ -734,7 +755,7 @@ export function createWorld(canvas: HTMLCanvasElement, overlay: Overlay, fonts: 
 
   const moveGuards = (dt: number) => {
     const mineNow = platformAt(px, pz)?.id
-    const chasing = phase === 'play' && !shopping && hunted(progress) && (!mineNow || PATROLLED.includes(mineNow)) && Math.abs(px) < 36 && pz < 36
+    const chasing = phase === 'play' && !isModalOpen() && hunted(progress) && (!mineNow || PATROLLED.includes(mineNow)) && Math.abs(px) < 36 && pz < 36
     guards.forEach((g, i) => {
       let tx: number = g.home[0]
       let tz: number = g.home[1]
@@ -851,7 +872,7 @@ export function createWorld(canvas: HTMLCanvasElement, overlay: Overlay, fonts: 
     hero.pose(clock, phase === 'play' ? speed / WALK : 0, Math.min(1, lift), fun.sitting())
     moveTeeny(dt)
     cast.tick(dt, clock, px, pz, phase === 'play')
-    fun.tick(dt, clock, px, pz, speed, phase === 'play' && !shopping)
+    fun.tick(dt, clock, px, pz, speed, phase === 'play' && !isModalOpen())
     guide.tick(clock, phase === 'play' ? view.yaw : 0.75)
     mine.position.set(px + Math.sin(view.yaw) * 1.8, py + 3, pz + Math.cos(view.yaw) * 1.8)
 
@@ -899,7 +920,7 @@ export function createWorld(canvas: HTMLCanvasElement, overlay: Overlay, fonts: 
 
     lightNear(centre.x, centre.z, phase !== 'play')
     if (phase === 'play') think()
-    bubbles.tick(dt, phase === 'play' && !shopping)
+    bubbles.tick(dt, phase === 'play' && !isModalOpen())
 
     if (phase === 'play') {
       let job = fun.job()
@@ -918,7 +939,6 @@ export function createWorld(canvas: HTMLCanvasElement, overlay: Overlay, fonts: 
     }
   }
 
-  let disposed = false
   let frame = 0
   let last = performance.now()
   let slow = 0
@@ -949,7 +969,7 @@ export function createWorld(canvas: HTMLCanvasElement, overlay: Overlay, fonts: 
   const world: World = {
     mirror, begin, again, act, wake, hop,
     stick(x, y) {
-      if (shopping || !Number.isFinite(x) || !Number.isFinite(y)) {
+      if (disposed || isModalOpen() || !Number.isFinite(x) || !Number.isFinite(y)) {
         stick.x = 0
         stick.y = 0
         return
@@ -957,8 +977,9 @@ export function createWorld(canvas: HTMLCanvasElement, overlay: Overlay, fonts: 
       stick.x = Math.min(1, Math.max(-1, x))
       stick.y = Math.min(1, Math.max(-1, y))
     },
-    dress(next) { look_ = next; hero.dress(look_, purse.wearing) },
+    dress(next) { if (disposed) return; look_ = next; hero.dress(look_, purse.wearing) },
     hat(id) {
+      if (disposed) return
       const next = pickHat(purse, id)
       if (next === purse) return sound.wrong()
       purse = next
@@ -967,11 +988,16 @@ export function createWorld(canvas: HTMLCanvasElement, overlay: Overlay, fonts: 
       sound.spark()
       onHud({ purse })
     },
-    leaveShop() { shopping = false; onHud({ shop: false }) },
+    leaveShop() {
+      if (disposed) return
+      shopOpen = false
+      onHud({ shop: false })
+    },
     read,
     call,
-    mute: sound.mute,
+    mute(on) { if (!disposed) sound.mute(on) },
     dispose() {
+      if (disposed) return
       disposed = true
       clearTimers()
       bubbles.dispose()
