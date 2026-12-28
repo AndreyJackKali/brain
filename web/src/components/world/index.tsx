@@ -23,8 +23,10 @@ const save = (key: string, value: unknown) => { try { localStorage.setItem(key, 
 
 /** The topics read before, less anything that isn't one. */
 export function readSeen(raw: string | null): TopicId[] {
+  if (typeof raw !== 'string') return []
   try {
-    const ids: unknown = JSON.parse(raw ?? '[]')
+    const clean = raw.startsWith('\uFEFF') ? raw.slice(1) : raw
+    const ids: unknown = JSON.parse(clean)
     return Array.isArray(ids) ? TOPICS.map((t) => t.id).filter((id) => ids.includes(id)) : []
   } catch {
     return []
@@ -37,7 +39,19 @@ export function computeStick(
   clientY: number,
   box: Pick<DOMRectReadOnly, 'left' | 'top' | 'width' | 'height'>,
 ): { x: number; y: number } {
-  if (box.width <= 0 || box.height <= 0) return { x: 0, y: 0 }
+  if (
+    !box
+    || !Number.isFinite(clientX)
+    || !Number.isFinite(clientY)
+    || !Number.isFinite(box.left)
+    || !Number.isFinite(box.top)
+    || !Number.isFinite(box.width)
+    || !Number.isFinite(box.height)
+    || box.width <= 0
+    || box.height <= 0
+  ) {
+    return { x: 0, y: 0 }
+  }
   let x = (clientX - box.left - box.width / 2) / (box.width / 2)
   let y = (clientY - box.top - box.height / 2) / (box.height / 2)
   const l = Math.hypot(x, y)
@@ -81,7 +95,11 @@ export function createStageSession(opts: {
 
   const followHash = (hash: string) => {
     const id = topicFor(hash)
-    if (id) read(id)
+    if (id) {
+      read(id)
+    } else if (typeof hash === 'string' && (hash.trim() === '' || hash.trim() === '#')) {
+      if (opts.worldRef.current || pendingTopic !== null) read(null)
+    }
   }
 
   const start = async (boot: StageBoot) => {
@@ -104,6 +122,7 @@ export function createStageSession(opts: {
         seen: readSeen(readKey(SEEN_KEY)),
       }
       opts.onLook(saved.look)
+      opts.worldRef.current?.dispose()
       opts.worldRef.current = createWorld(currentCanvas, overlay, fonts, still, saved, (change) => {
         if (change.purse) writeKey(PURSE_KEY, change.purse)
         if (change.seen) writeKey(SEEN_KEY, change.seen)
