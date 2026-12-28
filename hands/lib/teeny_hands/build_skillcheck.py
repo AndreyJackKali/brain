@@ -6,8 +6,8 @@ import re
 import shlex
 from typing import Any
 
-MAX_JOBS_LIMIT = 200
-BUILD_JOB_STATUSES = frozenset({"queued", "running", "succeeded", "failed", "cancelled", "all"})
+MAX_JOBS_LIMIT = 500
+BUILD_JOB_STATUSES = frozenset({"claimed", "ok", "failed", "shipped", "gave_up"})
 
 VERB_KINDS: dict[str, str] = {
     "jobs": "R",
@@ -18,8 +18,38 @@ _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _SECRET_FLAG_RE = re.compile(r"^--(?:api[-_]?key|secret|token|password|private[-_]?key)(?:=|$)", re.IGNORECASE)
 
 
+def _strip_shell_continuations(command: str) -> str:
+    """Remove unquoted and double-quoted backslash-newline continuations, preserving single quotes."""
+    out: list[str] = []
+    quote: str | None = None
+    i = 0
+    n = len(command)
+    while i < n:
+        ch = command[i]
+        if quote == "'":
+            out.append(ch)
+            if ch == "'":
+                quote = None
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            if command[i + 1] == "\n":
+                i += 2
+                continue
+            out.append(command[i : i + 2])
+            i += 2
+            continue
+        if quote is None and ch in ("'", '"'):
+            quote = ch
+        elif quote == '"' and ch == '"':
+            quote = None
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def _scan_single_shell_command(command: str) -> str | None:
-    """Reject unquoted separators, active substitutions, subshells, and redirections."""
+    """Reject unquoted separators, shell comments, active substitutions, subshells, and redirections."""
     quote: str | None = None
     i = 0
     n = len(command)
@@ -51,6 +81,8 @@ def _scan_single_shell_command(command: str) -> str | None:
             quote = ch
             i += 1
             continue
+        if ch == "#" and (i == 0 or command[i - 1].isspace()):
+            return "unsupported_shell_syntax"
         if ch in (";", "|", "&", "\n"):
             return "chained_command_forbidden"
         if ch in ("`", "(", ")", "<", ">", "{", "}") or (ch == "$" and i + 1 < n and command[i + 1] == "("):
@@ -75,11 +107,14 @@ def validate_build_command(command: str) -> dict[str, Any]:
     """Validate a mind shell invocation of hands/build from the repository root."""
     if not isinstance(command, str) or not command.strip():
         return {"ok": False, "reason": "empty_command"}
-    syntax_err = _scan_single_shell_command(command.strip())
+    normalized = _strip_shell_continuations(command).strip()
+    if not normalized:
+        return {"ok": False, "reason": "empty_command"}
+    syntax_err = _scan_single_shell_command(normalized)
     if syntax_err is not None:
         return {"ok": False, "reason": syntax_err}
     try:
-        tokens = shlex.split(command.strip(), posix=True)
+        tokens = shlex.split(normalized, posix=True)
     except ValueError:
         return {"ok": False, "reason": "malformed_shell_quoting"}
     if not tokens:

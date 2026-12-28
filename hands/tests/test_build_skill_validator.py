@@ -1,4 +1,4 @@
-"""Tests for brain.skills.hands.build validator."""
+"""Tests for teeny_hands.build_skillcheck validator."""
 
 from __future__ import annotations
 
@@ -6,11 +6,11 @@ import sys
 import unittest
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[2]
-if str(REPO) not in sys.path:
-    sys.path.insert(0, str(REPO))
+LIB = Path(__file__).resolve().parents[1] / "lib"
+if str(LIB) not in sys.path:
+    sys.path.insert(0, str(LIB))
 
-from brain.skills.hands.build import (  # noqa: E402
+from teeny_hands.build_skillcheck import (  # noqa: E402
     BUILD_JOB_STATUSES,
     MAX_JOBS_LIMIT,
     classify_build_verb,
@@ -22,21 +22,30 @@ from brain.skills.hands.build import (  # noqa: E402
 
 class BuildSkillValidatorTests(unittest.TestCase):
     def test_verb_classification_and_constants(self):
-        self.assertEqual(MAX_JOBS_LIMIT, 200)
-        self.assertIn("succeeded", BUILD_JOB_STATUSES)
+        self.assertEqual(MAX_JOBS_LIMIT, 500)
+        self.assertEqual(
+            BUILD_JOB_STATUSES,
+            frozenset({"claimed", "ok", "failed", "shipped", "gave_up"}),
+        )
         self.assertEqual(classify_build_verb("jobs"), "R")
         self.assertEqual(classify_build_verb("frozen"), "R")
         self.assertEqual(classify_build_verb("self-sync"), "J")
         with self.assertRaises(ValueError):
             classify_build_verb("compile")
 
-    def test_validate_build_command_blocks_self_sync_and_bad_flags(self):
+    def test_validate_build_command_blocks_self_sync_and_enforces_cli_contract(self):
         self.assertTrue(validate_build_command("hands/build frozen")["ok"])
-        self.assertTrue(validate_build_command("hands/build jobs --status failed --limit 25")["ok"])
+        for status in ("claimed", "ok", "failed", "shipped", "gave_up"):
+            self.assertTrue(validate_build_command(f"hands/build jobs --status {status} --limit 25")["ok"])
+        self.assertTrue(validate_build_command("hands/build jobs --limit 500")["ok"])
+        self.assertTrue(validate_build_command("hands/build jobs \\\n --limit 500")["ok"])
+
         self.assertEqual(validate_build_command("hands/build self-sync")["reason"], "job_only_verb")
+        self.assertEqual(validate_build_command("hands/build jobs --status succeeded")["reason"], "invalid_job_status")
         self.assertEqual(validate_build_command("hands/build jobs --status unknown")["reason"], "invalid_job_status")
-        self.assertEqual(validate_build_command("hands/build jobs --limit 500")["reason"], "invalid_limit")
+        self.assertEqual(validate_build_command("hands/build jobs --limit 501")["reason"], "invalid_limit")
         self.assertEqual(validate_build_command("hands/build frozen --extra")["reason"], "unexpected_argument")
+        self.assertEqual(validate_build_command("hands/build self-sync # --help")["reason"], "unsupported_shell_syntax")
         self.assertEqual(validate_build_command("DRY_RUN=0 hands/build frozen")["reason"], "env_override_forbidden")
         self.assertEqual(validate_build_command("hands/build frozen | cat")["reason"], "chained_command_forbidden")
 
