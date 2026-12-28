@@ -35,16 +35,21 @@ export type HatId = (typeof HATS)[number]['id']
 
 export interface Purse { sparks: number; owned: HatId[]; wearing: HatId | null }
 
-export const EMPTY_PURSE: Purse = { sparks: 0, owned: [], wearing: null }
+export const EMPTY_PURSE: Purse = Object.freeze({
+  sparks: 0,
+  owned: Object.freeze([]) as unknown as HatId[],
+  wearing: null,
+})
 
 /** Buys a hat and puts it on. One already owned goes on or comes off. Too few sparks changes nothing. */
 export function pickHat(purse: Purse, id: HatId): Purse {
   const hat = HATS.find((h) => h.id === id)
   if (!hat) return purse
-  if (purse.owned.includes(id)) return { ...purse, wearing: purse.wearing === id ? null : id }
+  const owned = Array.isArray(purse.owned) ? [...new Set(purse.owned)] : []
+  if (owned.includes(id)) return { ...purse, owned, wearing: purse.wearing === id ? null : id }
   if (!Number.isFinite(purse.sparks) || purse.sparks < hat.cost) return purse
   const sparks = Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.floor(purse.sparks - hat.cost)))
-  return { sparks, owned: [...purse.owned, id], wearing: id }
+  return { sparks, owned: [...owned, id], wearing: id }
 }
 
 /** Reads a purse back from storage, dropping anything that isn't one. */
@@ -179,24 +184,42 @@ export interface Ball { x: number; z: number; vx: number; vz: number }
 
 /** Rolls the ball: it slows, and comes back off the edges. True when it is over the line between the posts. */
 export function roll(b: Ball, dt: number): boolean {
-  if (!Number.isFinite(dt) || dt <= 0) return false
-  b.x += b.vx * dt
-  b.z += b.vz * dt
-  const drag = Math.exp(-0.85 * dt)
-  b.vx *= drag
-  b.vz *= drag
-  const mouth = Math.abs(b.z - byId.play.z) < PITCH.half - BALL_RADIUS
-  if (mouth && b.x > PITCH.line) return true
-  const x1 = mouth ? PITCH.x1 : PITCH.line - BALL_RADIUS
-  if (b.x < PITCH.x0) { b.x = PITCH.x0; b.vx = Math.abs(b.vx) * 0.7 }
-  if (b.x > x1) { b.x = x1; b.vx = -Math.abs(b.vx) * 0.7 }
-  if (b.z < PITCH.z0) { b.z = PITCH.z0; b.vz = Math.abs(b.vz) * 0.7 }
-  if (b.z > PITCH.z1) { b.z = PITCH.z1; b.vz = -Math.abs(b.vz) * 0.7 }
+  if (
+    !b
+    || !Number.isFinite(dt)
+    || dt <= 0
+    || !Number.isFinite(b.x)
+    || !Number.isFinite(b.z)
+    || !Number.isFinite(b.vx)
+    || !Number.isFinite(b.vz)
+  ) {
+    return false
+  }
+  const travel = Math.hypot(b.vx, b.vz) * dt
+  const steps = Math.max(1, Math.min(256, Math.ceil(travel / 0.2)))
+  const stepDt = dt / steps
+  const drag = Math.exp(-0.85 * stepDt)
+  for (let i = 0; i < steps; i++) {
+    b.x += b.vx * stepDt
+    b.z += b.vz * stepDt
+    b.vx *= drag
+    b.vz *= drag
+    const mouth = Math.abs(b.z - byId.play.z) < PITCH.half - BALL_RADIUS
+    if (mouth && b.x > PITCH.line) return true
+    const x1 = mouth ? PITCH.x1 : PITCH.line - BALL_RADIUS
+    if (b.x < PITCH.x0) { b.x = PITCH.x0; b.vx = Math.abs(b.vx) * 0.7 }
+    if (b.x > x1) { b.x = x1; b.vx = -Math.abs(b.vx) * 0.7 }
+    if (b.z < PITCH.z0) { b.z = PITCH.z0; b.vz = Math.abs(b.vz) * 0.7 }
+    if (b.z > PITCH.z1) { b.z = PITCH.z1; b.vz = -Math.abs(b.vz) * 0.7 }
+  }
   return false
 }
 
 /** Resting so close to an edge that nobody could get behind it without stepping off. */
 export function stranded(b: Ball): boolean {
+  if (!b || !Number.isFinite(b.x) || !Number.isFinite(b.z) || !Number.isFinite(b.vx) || !Number.isFinite(b.vz)) {
+    return true
+  }
   const near = 1.3
   return Math.hypot(b.vx, b.vz) < 0.4 && (b.x < PITCH.x0 + near || b.x > PITCH.line - near || b.z < PITCH.z0 + near || b.z > PITCH.z1 - near)
 }
