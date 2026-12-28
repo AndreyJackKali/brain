@@ -5,7 +5,7 @@
  */
 
 import { readApi } from './api'
-import { isValidTotals, type Totals } from './ledger'
+import { isValidTotals, type LaneTotals, type Tokens, type Totals } from './ledger'
 
 export type Trigger = 'mention' | 'chart' | 'morning' | 'moon' | 'calendar' | 'task' | 'narrative' | 'article' | 'quote' | 'lore'
 export type Tone = 'friendly' | 'neutral' | 'negative' | 'hostile' | 'confused'
@@ -57,8 +57,9 @@ export interface MindFeed {
 }
 
 const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/
-const ISO_TIMESTAMP = /^(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/
+const ISO_TIMESTAMP = /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|([+-])(\d{2}):(\d{2}))$/
 const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f]/
+const UNSAFE_PROSE_CONTROLS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -68,7 +69,12 @@ function isValidIsoTimestamp(v: unknown): v is string {
   if (typeof v !== 'string') return false
   const match = ISO_TIMESTAMP.exec(v)
   if (!match) return false
-  const datePart = match[1]
+  const [, datePart, hh, mm, ss, zone, , offH, offM] = match
+  const hour = Number(hh)
+  const minute = Number(mm)
+  const second = ss === undefined ? 0 : Number(ss)
+  if (hour > 23 || minute > 59 || second > 59) return false
+  if (zone !== 'Z' && (Number(offH) > 23 || Number(offM) > 59)) return false
   const dm = ISO_DATE.exec(datePart)
   if (!dm || Number(dm[1]) < 1) return false
   const day = new Date(`${datePart}T00:00:00Z`)
@@ -80,16 +86,20 @@ function isCleanNonEmptyToken(v: unknown): v is string {
   return typeof v === 'string' && v.trim().length > 0 && !CONTROL_CHARS.test(v)
 }
 
+function isSafeProse(v: unknown): v is string {
+  return typeof v === 'string' && !UNSAFE_PROSE_CONTROLS.test(v)
+}
+
 function isWholeCount(v: unknown): v is number {
   return typeof v === 'number' && Number.isSafeInteger(v) && v >= 0
 }
 
-function isStringArray(v: unknown): v is string[] {
-  return Array.isArray(v) && v.every((item) => typeof item === 'string')
+function isSafeStringArray(v: unknown): v is string[] {
+  return Array.isArray(v) && v.every(isSafeProse)
 }
 
 function isValidToolCall(v: unknown): v is ToolCall {
-  return isPlainObject(v) && isCleanNonEmptyToken(v.name) && typeof v.result === 'string'
+  return isPlainObject(v) && isCleanNonEmptyToken(v.name) && isSafeProse(v.result)
 }
 
 function isValidReflection(v: unknown): v is Reflection {
@@ -99,10 +109,10 @@ function isValidReflection(v: unknown): v is Reflection {
   if (!TRIGGERS.has(v.trigger as Trigger) || !TONES.has(v.tone as Tone) || !OUTCOMES.has(v.outcome as Outcome)) {
     return false
   }
-  if (typeof v.incoming !== 'string' || typeof v.thinking !== 'string' || typeof v.said !== 'string') return false
-  if (!isStringArray(v.recalled) || !isStringArray(v.declined)) return false
+  if (!isSafeProse(v.incoming) || !isSafeProse(v.thinking) || !isSafeProse(v.said)) return false
+  if (!isSafeStringArray(v.recalled) || !isSafeStringArray(v.declined)) return false
   if (!Array.isArray(v.tools) || !v.tools.every(isValidToolCall)) return false
-  if (v.outcomeNote !== undefined && typeof v.outcomeNote !== 'string') return false
+  if (v.outcomeNote !== undefined && !isSafeProse(v.outcomeNote)) return false
   return true
 }
 
@@ -110,6 +120,11 @@ function isValidMindPayload(body: unknown): body is MindFeed {
   if (!isPlainObject(body)) return false
   if (!isValidIsoTimestamp(body.generatedAt)) return false
   if (!Array.isArray(body.reflections) || !body.reflections.every(isValidReflection)) return false
+  const seenIds = new Set<string>()
+  for (const r of body.reflections) {
+    if (seenIds.has(r.id)) return false
+    seenIds.add(r.id)
+  }
   if (body.totals !== undefined && !isValidTotals(body.totals)) return false
   if (!isPlainObject(body.status)) return false
   const status = body.status
@@ -118,6 +133,49 @@ function isValidMindPayload(body: unknown): body is MindFeed {
   if (!isPlainObject(status.queue)) return false
   const queue = status.queue
   return isWholeCount(queue.pending) && isWholeCount(queue.done) && isWholeCount(queue.failed)
+}
+
+function cloneTokens(t: Tokens): Tokens {
+  return { input: t.input, output: t.output, reasoning: t.reasoning, cached: t.cached, total: t.total }
+}
+
+function cloneLaneTotals(lt: LaneTotals): LaneTotals {
+  const out: LaneTotals = { calls: lt.calls, tokens: cloneTokens(lt.tokens) }
+  if (lt.first !== undefined) out.first = lt.first
+  if (lt.last !== undefined) out.last = lt.last
+  return out
+}
+
+function cloneTotals(totals: Totals): Totals {
+  const sources: Record<string, LaneTotals> = {}
+  for (const [k, v] of Object.entries(totals.sources)) {
+    sources[k] = cloneLaneTotals(v)
+  }
+  return {
+    lanes: {
+      mascot: cloneLaneTotals(totals.lanes.mascot),
+      brain: cloneLaneTotals(totals.lanes.brain),
+    },
+    sources,
+  }
+}
+
+function cloneReflection(r: Reflection): Reflection {
+  const out: Reflection = {
+    id: r.id,
+    at: r.at,
+    trigger: r.trigger,
+    incoming: r.incoming,
+    tone: r.tone,
+    recalled: [...r.recalled],
+    tools: r.tools.map((t) => ({ name: t.name, result: t.result })),
+    thinking: r.thinking,
+    said: r.said,
+    declined: [...r.declined],
+    outcome: r.outcome,
+  }
+  if (r.outcomeNote !== undefined) out.outcomeNote = r.outcomeNote
+  return out
 }
 
 /** The live feed is GET /mind on the bot. Unreachable, it is empty and says so. */
@@ -133,5 +191,21 @@ export async function loadMind(): Promise<MindFeed> {
       reflections: [],
     }
   }
-  return { ...feed, source: 'live' }
+  const result: MindFeed = {
+    source: 'live',
+    generatedAt: feed.generatedAt,
+    status: {
+      mode: feed.status.mode,
+      dryRun: feed.status.dryRun,
+      model: feed.status.model,
+      queue: {
+        pending: feed.status.queue.pending,
+        done: feed.status.queue.done,
+        failed: feed.status.queue.failed,
+      },
+    },
+    reflections: feed.reflections.map(cloneReflection),
+  }
+  if (feed.totals !== undefined) result.totals = cloneTotals(feed.totals)
+  return result
 }
