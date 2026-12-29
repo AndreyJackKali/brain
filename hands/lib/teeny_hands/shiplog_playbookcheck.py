@@ -18,6 +18,7 @@ _MARKET_TALK_RE = re.compile(
 )
 _DAY_OPEN_RE = re.compile(r"^day\s+(\d+)\b")
 _NUMBER_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_])[+-]?\d+(?:,\d{3})*(?:\.\d+)?%?")
+_SIGNED_DELTA_RE = re.compile(r"(?<![A-Za-z0-9_])[+-]\d+(?:,\d{3})*(?:\.\d+)?(?!%)")
 _COMMIT_SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
 _CHORE_KINDS = frozenset({"chore", "ci", "style", "build"})
 
@@ -56,19 +57,23 @@ def collect_input_numbers(value: Any) -> set[str]:
 
 
 def valid_github_anchors(github_input: Any) -> set[str]:
-    """Collect shippable PR numbers and commit SHAs from the `hands/gh activity` input."""
+    """Collect shippable PR numbers and commit SHAs from `hands/gh activity` output."""
     anchors: set[str] = set()
     if not isinstance(github_input, dict):
         return anchors
-    items = github_input.get("items") or github_input.get("merged") or github_input.get("shipped") or []
-    if not isinstance(items, list):
-        return anchors
-    for row in items:
+    rows: list[Any] = []
+    for key in ("merged", "prs", "commits", "items", "shipped"):
+        bucket = github_input.get(key)
+        if isinstance(bucket, list):
+            rows.extend(bucket)
+    for row in rows:
         if not isinstance(row, dict):
             continue
         kind = str(row.get("kind") or row.get("type") or "").strip().lower()
-        title = str(row.get("title") or "").strip().lower()
-        if kind in _CHORE_KINDS or any(title.startswith(f"{c}:") or title.startswith(f"{c}(") for c in _CHORE_KINDS):
+        subject = str(row.get("title") or row.get("message") or "").strip().lower()
+        if kind in _CHORE_KINDS or any(
+            subject.startswith(f"{c}:") or subject.startswith(f"{c}(") for c in _CHORE_KINDS
+        ):
             continue
         pr_num = row.get("number") if row.get("number") is not None else row.get("pr")
         if not isinstance(pr_num, bool) and isinstance(pr_num, (int, str)) and str(pr_num).strip().isdigit():
@@ -79,6 +84,7 @@ def valid_github_anchors(github_input: Any) -> set[str]:
         if isinstance(sha, str) and _COMMIT_SHA_RE.match(sha.strip()):
             full = sha.strip()
             anchors.add(full)
+            anchors.add(full[:12])
             anchors.add(full[:7])
     return anchors
 
@@ -106,7 +112,7 @@ def validate_shiplog_draft(
     if set(draft) != {"action", "anchor", "text"}:
         errors.append("invalid_post_keys")
 
-    if isinstance(slot_input, dict) and slot_input.get("open") is False:
+    if not isinstance(slot_input, dict) or slot_input.get("open") is not True:
         errors.append("slot_closed_must_skip")
 
     anchors = valid_github_anchors(github_input)
@@ -149,6 +155,9 @@ def validate_shiplog_draft(
     else:
         if day_match is not None:
             errors.append("must_omit_day_number_when_missing_or_zero")
+
+    if len(_SIGNED_DELTA_RE.findall(text)) > MAX_MOVED_STATS:
+        errors.append("too_many_moved_stats")
 
     allowed_numbers = collect_input_numbers(github_input) | collect_input_numbers(stats_input)
     text_numbers = _NUMBER_TOKEN_RE.findall(text)
