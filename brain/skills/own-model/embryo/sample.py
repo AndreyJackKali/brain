@@ -41,6 +41,7 @@ _INVISIBLE_EDGE = " \t\r\n\v\f\u00a0\u00ad\x85\ufeff\u200b\u200c\u200d\u200e\u20
 _LINE_BREAKS = ("\r\n", "\r", "\u2028", "\u2029", "\x85")
 _MAX_THREADS = 1024
 _MAX_ARGV = 128
+_MAX_CANDIDATES = 128
 
 
 def _is_variation_selector(code: int) -> bool:
@@ -97,23 +98,53 @@ def _clean_prompt_text(text: str) -> str:
     return cleaned
 
 
+def _fd_is_closed(stream) -> bool:
+    try:
+        fd = stream.fileno()
+    except (AttributeError, OSError, ValueError):
+        return False
+    if not isinstance(fd, int) or fd < 0:
+        return False
+    try:
+        os.fstat(fd)
+    except OSError:
+        return True
+    return False
+
+
 def _silence_broken_stdout(stream) -> None:
     try:
         fd = stream.fileno()
     except (AttributeError, OSError, ValueError):
         return
+    if not isinstance(fd, int) or fd < 0:
+        return
     devnull = -1
     try:
         devnull = os.open(os.devnull, os.O_WRONLY)
-        os.dup2(devnull, fd)
+        if devnull != fd:
+            os.dup2(devnull, fd)
     except OSError:
         pass
     finally:
-        if devnull >= 0:
+        if devnull >= 0 and devnull != fd:
             try:
                 os.close(devnull)
             except OSError:
                 pass
+
+
+def _write_line_safe(stream, text: str) -> None:
+    encoding = getattr(stream, "encoding", None)
+    line = text + "\n"
+    if isinstance(encoding, str) and encoding:
+        try:
+            line.encode(encoding, errors="strict")
+        except LookupError:
+            pass
+        except UnicodeEncodeError:
+            line = line.encode(encoding, errors="backslashreplace").decode(encoding)
+    stream.write(line)
 
 
 def _split_lines(text: str) -> list[str]:
@@ -132,8 +163,8 @@ def _positive_int(value: str) -> int:
     if not isinstance(value, str) or not value or len(value) > 9 or not value.isascii() or not value.isdigit():
         raise argparse.ArgumentTypeError("-n must be a positive ASCII integer")
     number = int(value)
-    if number < 1:
-        raise argparse.ArgumentTypeError("-n must be at least 1")
+    if number < 1 or number > _MAX_CANDIDATES:
+        raise argparse.ArgumentTypeError(f"-n must be between 1 and {_MAX_CANDIDATES}")
     return number
 
 
@@ -299,18 +330,31 @@ def main(argv: list[str]) -> int:
             prompts.append(ask(args.mode, text))
         except ValueError as exc:
             ap.error(str(exc))
-    model, tok = load()
     out = sys.stdout
     if out is None or getattr(out, "closed", False):
         return 1
-    try:
-        for user in prompts:
-            print(f"=== {user}", file=out)
-            for line in unique(candidates(model, tok, user, args.n)):
-                print(f"  - {line}", file=out)
-        out.flush()
-    except (BrokenPipeError, OSError, ValueError):
+    if _fd_is_closed(out):
         _silence_broken_stdout(out)
+        return 1
+    try:
+        model, tok = load()
+        rendered_groups = [(user, unique(candidates(model, tok, user, args.n))) for user in prompts]
+    except KeyboardInterrupt:
+        return 130
+    try:
+        for user, lines in rendered_groups:
+            _write_line_safe(out, f"=== {user}")
+            for line in lines:
+                _write_line_safe(out, f"  - {line}")
+        out.flush()
+    except KeyboardInterrupt:
+        return 130
+    except (BrokenPipeError, OSError):
+        _silence_broken_stdout(out)
+        return 1
+    except ValueError:
+        if _fd_is_closed(out):
+            _silence_broken_stdout(out)
         return 1
     return 0
 
