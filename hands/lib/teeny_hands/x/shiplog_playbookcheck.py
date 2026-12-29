@@ -8,17 +8,20 @@ from typing import Any
 MAX_SHIPLOG_CHARS = 260
 MAX_MOVED_STATS = 2
 
-_HASHTAG_RE = re.compile(r"(?:^|\s)#[A-Za-z_][A-Za-z0-9_]*")
-_PR_LEAK_RE = re.compile(r"(?:\bpr\s*#?\d+\b|(?:^|\s)#\d+\b|\bpull\s+request\s+\d+\b)", re.IGNORECASE)
-_FILE_LEAK_RE = re.compile(r"\b[A-Za-z0-9_./-]+\.(?:py|ts|tsx|js|toml|md|json|jsonl|sh|yml|yaml)\b")
+_HASHTAG_RE = re.compile(r"(?<![A-Za-z0-9_])#[A-Za-z_][A-Za-z0-9_]*")
+_PR_LEAK_RE = re.compile(r"(?:\bpr\s*#?\d+\b|(?<![A-Za-z0-9_])#\d+\b|\bpull\s+request\s+\d+\b)", re.IGNORECASE)
+_FILE_LEAK_RE = re.compile(
+    r"(?:\b(?:hands|bin|brain|docs|home|core|evals|state)/[A-Za-z0-9_./-]+|\b[A-Za-z0-9_/-]+\.[a-z]{1,6}\b)"
+)
 _TEST_COUNT_RE = re.compile(r"\b\d+\s+(?:unit\s+|regression\s+)?tests?\b", re.IGNORECASE)
 _MARKET_TALK_RE = re.compile(
-    r"(?:\$[A-Za-z]{2,10}\b|\bmarket\s+cap\b|\bmcap\b|\btoken\s+price\b)",
+    r"(?:\$[A-Za-z]{2,10}\b|\bmarket\s+cap\b|\bmcap\b|\b(?:token|coin|asset|bitcoin|btc|eth|sol|tiny)\s+price\b|\bprice\s+(?:reached|hit|at|is)\b)",
     re.IGNORECASE,
 )
-_DAY_OPEN_RE = re.compile(r"^day\s+(\d+)\b")
-_NUMBER_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_])[+-]?\d+(?:,\d{3})*(?:\.\d+)?%?")
-_SIGNED_DELTA_RE = re.compile(r"(?<![A-Za-z0-9_])[+-]\d+(?:,\d{3})*(?:\.\d+)?(?!%)")
+_DAY_OPEN_RE = re.compile(r"^day\s+(\d+(?:\.\d+)?)(?![A-Za-z0-9_])")
+_NUMBER_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_.])[+-]?\d+(?:,\d{3})*(?:\.\d+)?(?:[eE][+-]?\d+)?%?")
+_SIGNED_DELTA_RE = re.compile(r"(?<![A-Za-z0-9_.])[+-]\d+(?:,\d{3})*(?:\.\d+)?(?:[eE][+-]?\d+)?(?!%)")
+_PAREN_STAT_RE = re.compile(r"\b\d+(?:,\d{3})*(?:\.\d+)?\s*\([+-]?\d+(?:,\d{3})*(?:\.\d+)?\)")
 _COMMIT_SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
 _CHORE_KINDS = frozenset({"chore", "ci", "style", "build"})
 
@@ -30,20 +33,23 @@ def collect_input_numbers(value: Any) -> set[str]:
         return found
     if isinstance(value, int):
         found.add(str(value))
-        found.add(f"{value:,}")
         if value > 0:
             found.add(f"+{value}")
         return found
     if isinstance(value, float):
-        text = f"{value:g}"
-        found.add(text)
-        if value > 0:
-            found.add(f"+{text}")
+        for text in {repr(value), str(value)}:
+            found.add(text)
+            found.add(text.lower())
+            if value > 0:
+                found.add(f"+{text}")
+                found.add(f"+{text.lower()}")
         return found
     if isinstance(value, str):
         for match in _NUMBER_TOKEN_RE.findall(value):
             found.add(match)
+            found.add(match.lower())
             found.add(match.lstrip("+"))
+            found.add(match.lstrip("+").lower())
         return found
     if isinstance(value, dict):
         for item in value.values():
@@ -57,35 +63,38 @@ def collect_input_numbers(value: Any) -> set[str]:
 
 
 def valid_github_anchors(github_input: Any) -> set[str]:
-    """Collect shippable PR numbers and commit SHAs from `hands/gh activity` output."""
+    """Collect shippable merged PR numbers and commit SHAs from `hands/gh activity` output."""
     anchors: set[str] = set()
     if not isinstance(github_input, dict):
         return anchors
-    rows: list[Any] = []
     for key in ("merged", "prs", "commits", "items", "shipped"):
         bucket = github_input.get(key)
-        if isinstance(bucket, list):
-            rows.extend(bucket)
-    for row in rows:
-        if not isinstance(row, dict):
+        if not isinstance(bucket, list):
             continue
-        kind = str(row.get("kind") or row.get("type") or "").strip().lower()
-        subject = str(row.get("title") or row.get("message") or "").strip().lower()
-        if kind in _CHORE_KINDS or any(
-            subject.startswith(f"{c}:") or subject.startswith(f"{c}(") for c in _CHORE_KINDS
-        ):
-            continue
-        pr_num = row.get("number") if row.get("number") is not None else row.get("pr")
-        if not isinstance(pr_num, bool) and isinstance(pr_num, (int, str)) and str(pr_num).strip().isdigit():
-            raw_num = str(pr_num).strip()
-            anchors.add(raw_num)
-            anchors.add(f"#{raw_num}")
-        sha = row.get("sha") or row.get("commit")
-        if isinstance(sha, str) and _COMMIT_SHA_RE.match(sha.strip()):
-            full = sha.strip()
-            anchors.add(full)
-            anchors.add(full[:12])
-            anchors.add(full[:7])
+        for row in bucket:
+            if not isinstance(row, dict):
+                continue
+            if key == "prs":
+                state = str(row.get("state") or "").strip().lower()
+                if not row.get("merged_at") and state != "merged" and row.get("merged") is not True:
+                    continue
+            kind = str(row.get("kind") or row.get("type") or "").strip().lower()
+            subject = str(row.get("title") or row.get("message") or "").strip().lower()
+            if kind in _CHORE_KINDS or any(
+                subject.startswith(f"{c}:") or subject.startswith(f"{c}(") for c in _CHORE_KINDS
+            ):
+                continue
+            pr_num = row.get("number") if row.get("number") is not None else row.get("pr")
+            if not isinstance(pr_num, bool) and isinstance(pr_num, (int, str)) and str(pr_num).strip().isdigit():
+                raw_num = str(pr_num).strip()
+                anchors.add(raw_num)
+                anchors.add(f"#{raw_num}")
+            sha = row.get("sha") or row.get("commit")
+            if isinstance(sha, str) and _COMMIT_SHA_RE.match(sha.strip()):
+                full = sha.strip()
+                anchors.add(full)
+                anchors.add(full[:12])
+                anchors.add(full[:7])
     return anchors
 
 
@@ -150,22 +159,29 @@ def validate_shiplog_draft(
     )
     day_match = _DAY_OPEN_RE.match(text.strip())
     if has_positive_day:
-        if day_match is None or int(day_match.group(1)) != days_recorded:
+        if day_match is None or "." in day_match.group(1) or int(day_match.group(1)) != days_recorded:
             errors.append("must_open_with_exact_days_recorded")
     else:
         if day_match is not None:
             errors.append("must_omit_day_number_when_missing_or_zero")
 
-    if len(_SIGNED_DELTA_RE.findall(text)) > MAX_MOVED_STATS:
+    moved_count = max(len(_SIGNED_DELTA_RE.findall(text)), len(_PAREN_STAT_RE.findall(text)))
+    if moved_count > MAX_MOVED_STATS:
         errors.append("too_many_moved_stats")
 
     allowed_numbers = collect_input_numbers(github_input) | collect_input_numbers(stats_input)
     text_numbers = _NUMBER_TOKEN_RE.findall(text)
     for token in text_numbers:
-        if token.endswith("%") and token not in allowed_numbers:
+        low = token.lower()
+        if low.endswith("%") and low not in allowed_numbers and token not in allowed_numbers:
             errors.append("computed_percentage_forbidden")
             break
-        if token not in allowed_numbers and token.lstrip("+") not in allowed_numbers:
+        if (
+            token not in allowed_numbers
+            and low not in allowed_numbers
+            and token.lstrip("+") not in allowed_numbers
+            and low.lstrip("+") not in allowed_numbers
+        ):
             errors.append("ungrounded_number")
             break
 

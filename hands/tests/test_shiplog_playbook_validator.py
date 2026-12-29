@@ -1,4 +1,4 @@
-"""Tests for teeny_hands.shiplog_playbookcheck validator."""
+"""Tests for teeny_hands.x.shiplog_playbookcheck validator."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ LIB = Path(__file__).resolve().parents[1] / "lib"
 if str(LIB) not in sys.path:
     sys.path.insert(0, str(LIB))
 
-from teeny_hands.shiplog_playbookcheck import (  # noqa: E402
+from teeny_hands.x.shiplog_playbookcheck import (  # noqa: E402
     MAX_MOVED_STATS,
     MAX_SHIPLOG_CHARS,
     collect_input_numbers,
@@ -23,7 +23,7 @@ class ShiplogPlaybookValidatorTests(unittest.TestCase):
     def setUp(self):
         self.slot_open = {"open": True}
         self.github = {
-            "prs": [{"number": 4620, "title": "draft follow-up queue"}],
+            "prs": [{"number": 4620, "state": "merged", "merged_at": "2026-12-29T12:00:00Z", "title": "draft follow-up queue"}, {"number": 4621, "state": "open", "merged_at": None, "title": "open draft pr"}],
             "merged": [
                 {"number": 4618, "sha": "a596c810714b", "title": "schedule evening original"},
             ],
