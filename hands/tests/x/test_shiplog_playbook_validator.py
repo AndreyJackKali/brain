@@ -6,7 +6,7 @@ import sys
 import unittest
 from pathlib import Path
 
-LIB = Path(__file__).resolve().parents[1] / "lib"
+LIB = Path(__file__).resolve().parents[2] / "lib"
 if str(LIB) not in sys.path:
     sys.path.insert(0, str(LIB))
 
@@ -23,7 +23,16 @@ class ShiplogPlaybookValidatorTests(unittest.TestCase):
     def setUp(self):
         self.slot_open = {"open": True}
         self.github = {
-            "prs": [{"number": 4620, "state": "merged", "merged_at": "2026-12-29T12:00:00Z", "title": "draft follow-up queue"}, {"number": 4621, "state": "open", "merged_at": None, "title": "open draft pr"}],
+            "prs": [
+                {
+                    "number": 4620,
+                    "state": "merged",
+                    "merged_at": "2026-12-29T12:00:00Z",
+                    "url": "https://github.com/tiny-terminal/brain/pull/4620",
+                    "title": "draft follow-up queue",
+                },
+                {"number": 4621, "state": "open", "merged_at": None, "title": "open draft pr"},
+            ],
             "merged": [
                 {"number": 4618, "sha": "a596c810714b", "title": "schedule evening original"},
             ],
@@ -35,9 +44,9 @@ class ShiplogPlaybookValidatorTests(unittest.TestCase):
         self.stats = {
             "days_recorded": 34,
             "metrics": [
-                {"name": "followers", "value": 412, "delta": "+9"},
-                {"name": "replies_answered", "value": 18, "delta": "+3"},
-                {"name": "karma", "value": 64, "delta": "+5"},
+                {"name": "followers", "value": 412, "delta": 9},
+                {"name": "replies_answered", "value": 18, "delta": 3},
+                {"name": "karma", "value": 64, "delta": 5},
             ],
         }
 
@@ -47,6 +56,7 @@ class ShiplogPlaybookValidatorTests(unittest.TestCase):
         anchors = valid_github_anchors(self.github)
         self.assertIn("4618", anchors)
         self.assertIn("4620", anchors)
+        self.assertNotIn("4621", anchors)
         self.assertIn("7cd081eab123", anchors)
         self.assertIn("7cd081e", anchors)
         self.assertNotIn("deadbeef1234", anchors)
@@ -81,7 +91,7 @@ class ShiplogPlaybookValidatorTests(unittest.TestCase):
             },
             slot_input=self.slot_open,
             github_input=self.github,
-            stats_input={"days_recorded": 0, "metrics": [{"value": 412, "delta": "+9"}]},
+            stats_input={"days_recorded": 0, "metrics": [{"name": "followers", "value": 412, "delta": "+9"}]},
         )
         self.assertTrue(no_days["ok"], no_days)
 
@@ -98,7 +108,7 @@ class ShiplogPlaybookValidatorTests(unittest.TestCase):
         self.assertFalse(invented["ok"])
         self.assertIn("must_omit_day_number_when_missing_or_zero", invented["errors"])
 
-    def test_rejects_shut_slot_without_open_key_and_moved_stats_overflow(self):
+    def test_rejects_shut_slot_without_open_key_and_mixed_moved_stats_overflow(self):
         shut_real = validate_shiplog_draft(
             {
                 "action": "post",
@@ -112,18 +122,60 @@ class ShiplogPlaybookValidatorTests(unittest.TestCase):
         self.assertFalse(shut_real["ok"])
         self.assertIn("slot_closed_must_skip", shut_real["errors"])
 
-        three_moved = validate_shiplog_draft(
-            {
-                "action": "post",
-                "anchor": "4618",
-                "text": "day 34. i shipped wake counts. followers 412 (+9), replies 18 (+3), karma 64 (+5).",
-            },
+        for overflow_text in (
+            "day 34. i shipped wake counts. followers 412 (+9), replies 18 (+3), karma 64 (+5).",
+            "day 34. i shipped wake counts. followers 412 (9), replies 18 +3, karma 64 +5.",
+            "day 34. i shipped wake counts. followers 412 up 9, replies 18 up 3, karma 64 up 5.",
+        ):
+            got = validate_shiplog_draft(
+                {"action": "post", "anchor": "4618", "text": overflow_text},
+                slot_input=self.slot_open,
+                github_input=self.github,
+                stats_input=self.stats,
+            )
+            self.assertFalse(got["ok"], overflow_text)
+            self.assertIn("too_many_moved_stats", got["errors"], overflow_text)
+
+    def test_leading_dot_fractions_paths_outside_repo_and_stats_only_metric_grounding(self):
+        ungrounded_dot = validate_shiplog_draft(
+            {"action": "post", "anchor": "4618", "text": "day 34. i cut the wait to .5 seconds."},
             slot_input=self.slot_open,
             github_input=self.github,
             stats_input=self.stats,
         )
-        self.assertFalse(three_moved["ok"])
-        self.assertIn("too_many_moved_stats", three_moved["errors"])
+        self.assertFalse(ungrounded_dot["ok"])
+        self.assertIn("ungrounded_number", ungrounded_dot["errors"])
+
+        grounded_dot = validate_shiplog_draft(
+            {"action": "post", "anchor": "7cd081eab123", "text": "day 34. i cut the wait to .5 seconds."},
+            slot_input=self.slot_open,
+            github_input={"commits": [{"sha": "7cd081eab123", "message": "cut retry wait to .5 seconds"}]},
+            stats_input=self.stats,
+        )
+        self.assertTrue(grounded_dot["ok"], grounded_dot)
+
+        for path_text in (
+            "day 34. i moved the cache to /tmp/cache.",
+            "day 34. i moved the cache to state/cache.",
+            "day 34. i moved the cache to logs/cache.",
+        ):
+            leaked = validate_shiplog_draft(
+                {"action": "post", "anchor": "4618", "text": path_text},
+                slot_input=self.slot_open,
+                github_input=self.github,
+                stats_input=self.stats,
+            )
+            self.assertFalse(leaked["ok"], path_text)
+            self.assertIn("filename_in_text_forbidden", leaked["errors"], path_text)
+
+        github_timestamp_stat = validate_shiplog_draft(
+            {"action": "post", "anchor": "4620", "text": "day 34. followers reached 2026 today."},
+            slot_input=self.slot_open,
+            github_input=self.github,
+            stats_input=self.stats,
+        )
+        self.assertFalse(github_timestamp_stat["ok"])
+        self.assertIn("ungrounded_stat_number", github_timestamp_stat["errors"])
 
     def test_rejects_internal_leaks_ungrounded_numbers_hashtags_and_chore_anchors(self):
         cases = [
@@ -137,6 +189,10 @@ class ShiplogPlaybookValidatorTests(unittest.TestCase):
             ),
             (
                 {"action": "post", "anchor": "4618", "text": "day 34. $tiny market cap moved while followers hit 412."},
+                {"price_or_mcap_forbidden"},
+            ),
+            (
+                {"action": "post", "anchor": "4618", "text": "day 34. bitcoin price reached 412."},
                 {"price_or_mcap_forbidden"},
             ),
             (

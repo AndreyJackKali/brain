@@ -8,10 +8,18 @@ from typing import Any
 MAX_SHIPLOG_CHARS = 260
 MAX_MOVED_STATS = 2
 
+_NUM_UNSIGNED = r"(?:\d+(?:,\d{3})*(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?"
+_NUM_CORE = rf"[+-]?{_NUM_UNSIGNED}"
+
 _HASHTAG_RE = re.compile(r"(?<![A-Za-z0-9_])#[A-Za-z_][A-Za-z0-9_]*")
 _PR_LEAK_RE = re.compile(r"(?:\bpr\s*#?\d+\b|(?<![A-Za-z0-9_])#\d+\b|\bpull\s+request\s+\d+\b)", re.IGNORECASE)
 _FILE_LEAK_RE = re.compile(
-    r"(?:\b(?:hands|bin|brain|docs|home|core|evals|state)/[A-Za-z0-9_./-]+|\b[A-Za-z0-9_/-]+\.[a-z]{1,6}\b)"
+    r"(?:"
+    r"(?:^|(?<=[\s(\"'`]))(?:/|\.{1,2}/|~/)[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*"
+    r"|(?!(?:and/or|either/or|yes/no|on/off|in/out|up/down)\b)\b[A-Za-z_][A-Za-z0-9_.-]*/[A-Za-z0-9_./-]+"
+    r"|\b[A-Za-z0-9_-]{2,}\.[a-z][a-z0-9]{0,7}\b"
+    r"|[A-Za-z0-9_/-]+/[A-Za-z0-9_.-]+\.[a-z][a-z0-9]{0,7}\b"
+    r")"
 )
 _TEST_COUNT_RE = re.compile(r"\b\d+\s+(?:unit\s+|regression\s+)?tests?\b", re.IGNORECASE)
 _MARKET_TALK_RE = re.compile(
@@ -19,11 +27,29 @@ _MARKET_TALK_RE = re.compile(
     re.IGNORECASE,
 )
 _DAY_OPEN_RE = re.compile(r"^day\s+(\d+(?:\.\d+)?)(?![A-Za-z0-9_])")
-_NUMBER_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_.])[+-]?\d+(?:,\d{3})*(?:\.\d+)?(?:[eE][+-]?\d+)?%?")
-_SIGNED_DELTA_RE = re.compile(r"(?<![A-Za-z0-9_.])[+-]\d+(?:,\d{3})*(?:\.\d+)?(?:[eE][+-]?\d+)?(?!%)")
-_PAREN_STAT_RE = re.compile(r"\b\d+(?:,\d{3})*(?:\.\d+)?\s*\([+-]?\d+(?:,\d{3})*(?:\.\d+)?\)")
+_NUMBER_TOKEN_RE = re.compile(rf"(?<![A-Za-z0-9_.]){_NUM_CORE}%?")
+_SIGNED_DELTA_RE = re.compile(rf"(?<![A-Za-z0-9_.])[+-]{_NUM_UNSIGNED}(?!%)")
+_PAREN_DELTA_RE = re.compile(rf"\(\s*(?P<delta>{_NUM_CORE}%?)\s*\)")
 _COMMIT_SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
 _CHORE_KINDS = frozenset({"chore", "ci", "style", "build"})
+_DEFAULT_METRIC_NOUNS = frozenset(
+    {
+        "followers",
+        "karma",
+        "impressions",
+        "likes",
+        "reposts",
+        "replies",
+        "mentions",
+        "views",
+        "subscribers",
+        "users",
+    }
+)
+_MOVE_VERBS = (
+    r"(?:reached|hit|at|is|are|stood\s+at|moved\s+to|climbed\s+to|"
+    r"grew\s+to|rose\s+to|fell\s+to|dropped\s+to)"
+)
 
 
 def collect_input_numbers(value: Any) -> set[str]:
@@ -60,6 +86,153 @@ def collect_input_numbers(value: Any) -> set[str]:
             found |= collect_input_numbers(item)
         return found
     return found
+
+
+def _extract_stats_grounding(stats_input: Any) -> tuple[set[str], set[str], set[str], set[str], set[str]]:
+    """Return (stat_values, exact_deltas, up_deltas, down_deltas, metric_names) from stats_input."""
+    stat_values: set[str] = set()
+    exact_deltas: set[str] = set()
+    up_deltas: set[str] = set()
+    down_deltas: set[str] = set()
+    metric_names: set[str] = set(_DEFAULT_METRIC_NOUNS)
+    if not isinstance(stats_input, dict):
+        return stat_values, exact_deltas, up_deltas, down_deltas, metric_names
+    metrics = stats_input.get("metrics")
+    if not isinstance(metrics, list):
+        return stat_values, exact_deltas, up_deltas, down_deltas, metric_names
+    for row in metrics:
+        if not isinstance(row, dict):
+            continue
+        for key in ("name", "metric"):
+            raw_name = row.get(key)
+            if isinstance(raw_name, str) and raw_name.strip():
+                clean = raw_name.strip().lower()
+                metric_names.add(clean)
+                for part in clean.replace("-", "_").split("_"):
+                    if len(part) >= 4:
+                        metric_names.add(part)
+        if "value" in row and row["value"] is not None:
+            stat_values |= collect_input_numbers(row["value"])
+        if "delta" in row and row["delta"] is not None:
+            d_tokens = collect_input_numbers(row["delta"])
+            exact_deltas |= d_tokens
+            for tok in d_tokens:
+                if tok.startswith("-"):
+                    if tok[1:]:
+                        down_deltas.add(tok[1:])
+                else:
+                    bare = tok.lstrip("+")
+                    if bare:
+                        up_deltas.add(bare)
+    return stat_values, exact_deltas, up_deltas, down_deltas, metric_names
+
+
+def _token_in(token: str, pool: set[str], *, allow_strip_plus: bool = True) -> bool:
+    low = token.lower()
+    if token in pool or low in pool:
+        return True
+    if allow_strip_plus and (token.lstrip("+") in pool or low.lstrip("+") in pool):
+        return True
+    return False
+
+
+def _analyze_moved_stats(text: str, stats_input: Any) -> tuple[int, bool]:
+    """Return (distinct_moved_stat_count, all_stat_claims_grounded_in_stats)."""
+    stat_values, exact_deltas, up_deltas, down_deltas, metric_names = _extract_stats_grounding(stats_input)
+    metric_alt = "|".join(sorted((re.escape(m) for m in metric_names), key=len, reverse=True))
+
+    pair_re = re.compile(
+        rf"(?:\b(?:{metric_alt})\s+(?:{_MOVE_VERBS}\s+)?)?"
+        rf"(?<![A-Za-z0-9_.])(?P<val>{_NUM_CORE}%?)\s*"
+        rf"(?:"
+        rf"\(\s*(?P<pdelta>{_NUM_CORE}%?)\s*\)"
+        rf"|(?P<sdelta>[+-]{_NUM_UNSIGNED}(?!%))"
+        rf"|(?P<wdir>up|down|gained|lost|plus|minus)\s+(?P<wdelta>{_NUM_UNSIGNED}%?)"
+        rf")"
+    )
+    metric_val_re = re.compile(
+        rf"\b(?:(?:{metric_alt})\s+{_MOVE_VERBS}|(?!i\b|we\b|it\b)[a-z][a-z0-9_-]{{2,}}\s+(?:reached|hit|grew\s+to|rose\s+to|climbed\s+to))\s+"
+        rf"(?P<val>{_NUM_CORE}%?)"
+    )
+    metric_delta_re = re.compile(
+        rf"\b(?:{metric_alt})\s+"
+        rf"(?:"
+        rf"(?P<wdir>up|down|grew(?:\s+by)?|rose(?:\s+by)?|fell(?:\s+by)?|dropped(?:\s+by)?)\s+(?P<wdelta>{_NUM_UNSIGNED}%?)"
+        rf"|(?P<sdelta>[+-]{_NUM_UNSIGNED}(?!%))"
+        rf")"
+    )
+
+    occupied: list[tuple[int, int]] = []
+
+    def overlaps(span: tuple[int, int]) -> bool:
+        return any(span[0] < end and start < span[1] for start, end in occupied)
+
+    count = 0
+    grounded = True
+
+    for m in pair_re.finditer(text):
+        occupied.append(m.span())
+        count += 1
+        val = m.group("val")
+        if not _token_in(val, stat_values):
+            grounded = False
+        pdelta = m.group("pdelta")
+        sdelta = m.group("sdelta")
+        wdelta = m.group("wdelta")
+        wdir = m.group("wdir")
+        if pdelta is not None:
+            if not _token_in(pdelta, exact_deltas, allow_strip_plus=False):
+                grounded = False
+        elif sdelta is not None:
+            if not _token_in(sdelta, exact_deltas, allow_strip_plus=False):
+                grounded = False
+        elif wdelta is not None and wdir is not None:
+            pool = down_deltas if wdir in ("down", "lost", "minus") else up_deltas
+            if not _token_in(wdelta, pool, allow_strip_plus=False):
+                grounded = False
+
+    for m in metric_val_re.finditer(text):
+        if overlaps(m.span()):
+            continue
+        occupied.append(m.span())
+        count += 1
+        if not _token_in(m.group("val"), stat_values):
+            grounded = False
+
+    for m in metric_delta_re.finditer(text):
+        if overlaps(m.span()):
+            continue
+        occupied.append(m.span())
+        count += 1
+        sdelta = m.group("sdelta")
+        wdelta = m.group("wdelta")
+        wdir = m.group("wdir") or ""
+        if sdelta is not None:
+            if not _token_in(sdelta, exact_deltas, allow_strip_plus=False):
+                grounded = False
+        elif wdelta is not None:
+            is_down = wdir.startswith(("down", "fell", "dropped"))
+            pool = down_deltas if is_down else up_deltas
+            if not _token_in(wdelta, pool, allow_strip_plus=False):
+                grounded = False
+
+    for m in _PAREN_DELTA_RE.finditer(text):
+        if overlaps(m.span()):
+            continue
+        occupied.append(m.span())
+        count += 1
+        if not _token_in(m.group("delta"), exact_deltas, allow_strip_plus=False):
+            grounded = False
+
+    for m in _SIGNED_DELTA_RE.finditer(text):
+        if overlaps(m.span()):
+            continue
+        occupied.append(m.span())
+        count += 1
+        if not _token_in(m.group(0), exact_deltas, allow_strip_plus=False):
+            grounded = False
+
+    return count, grounded
 
 
 def valid_github_anchors(github_input: Any) -> set[str]:
@@ -165,7 +338,7 @@ def validate_shiplog_draft(
         if day_match is not None:
             errors.append("must_omit_day_number_when_missing_or_zero")
 
-    moved_count = max(len(_SIGNED_DELTA_RE.findall(text)), len(_PAREN_STAT_RE.findall(text)))
+    moved_count, stats_grounded = _analyze_moved_stats(text, stats_input)
     if moved_count > MAX_MOVED_STATS:
         errors.append("too_many_moved_stats")
 
@@ -184,5 +357,8 @@ def validate_shiplog_draft(
         ):
             errors.append("ungrounded_number")
             break
+
+    if not stats_grounded and "ungrounded_number" not in errors:
+        errors.append("ungrounded_stat_number")
 
     return {"ok": not errors, "action": "post", "errors": errors}
