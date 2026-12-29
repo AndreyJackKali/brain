@@ -6,7 +6,8 @@ import re
 import shlex
 from typing import Any, Iterable
 
-MAX_DEPLOY_LIST = 100
+MAX_DEPLOY_LIST = 500
+MAX_PUBLISH_JOB = 2**62
 SITE_FOLDERS = ("site", "public", "dist", "docs")
 DEFAULT_DEPLOY_ROOT = "state/sites/"
 
@@ -16,13 +17,26 @@ VERB_KINDS: dict[str, str] = {
     "unpublish": "O",
 }
 
-_JOB_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+_ASCII_INT_RE = re.compile(r"^[+-]?[0-9]+$")
 _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _SECRET_FLAG_RE = re.compile(r"^--(?:api[-_]?key|secret|token|password|private[-_]?key)(?:=|$)", re.IGNORECASE)
 
 
+def _parse_bounded_int(raw: str, low: int, high: int) -> int | None:
+    """Parse an ASCII base-10 integer within [low, high], matching CLI _bounded()."""
+    if not isinstance(raw, str):
+        return None
+    stripped = raw.strip()
+    if not stripped or len(stripped) > 25 or not _ASCII_INT_RE.match(stripped):
+        return None
+    value = int(stripped, 10)
+    if not low <= value <= high:
+        return None
+    return value
+
+
 def _scan_single_shell_command(command: str) -> str | None:
-    """Reject unquoted separators, active substitutions, subshells, and redirections."""
+    """Reject unquoted separators, comments, active substitutions, subshells, and redirections."""
     quote: str | None = None
     i = 0
     n = len(command)
@@ -54,6 +68,8 @@ def _scan_single_shell_command(command: str) -> str | None:
             quote = ch
             i += 1
             continue
+        if ch == "#" and (i == 0 or command[i - 1].isspace()):
+            return "unsupported_shell_syntax"
         if ch in (";", "|", "&", "\n"):
             return "chained_command_forbidden"
         if ch in ("`", "(", ")", "<", ">", "{", "}") or (ch == "$" and i + 1 < n and command[i + 1] == "("):
@@ -91,9 +107,9 @@ def validate_deploy_command(command: str) -> dict[str, Any]:
         return {"ok": False, "reason": "env_override_forbidden"}
     if tokens[0] != "hands/deploy":
         return {"ok": False, "reason": "must_run_from_repo_root"}
-    if len(tokens) < 2 or not tokens[1].strip():
+    if len(tokens) < 2 or tokens[1] == "":
         return {"ok": False, "reason": "missing_verb"}
-    verb = tokens[1].strip()
+    verb = tokens[1]
     args = tokens[2:]
     for arg in tokens[1:]:
         if _SECRET_FLAG_RE.match(arg):
@@ -105,26 +121,45 @@ def validate_deploy_command(command: str) -> dict[str, Any]:
     kind = VERB_KINDS[verb]
     if kind == "O":
         return {"ok": False, "reason": "operator_only_verb", "verb": verb}
-    if any(a in ("--help", "-h") for a in args):
-        return {"ok": True, "verb": verb, "args": args, "kind": "R"}
 
     if verb == "publish":
-        if len(args) != 1 or not _JOB_ID_RE.match(args[0]):
+        job_token: str | None = None
+        end_opts = False
+        for tok in args:
+            if not end_opts and tok in ("--help", "-h"):
+                return {"ok": True, "verb": verb, "args": args, "kind": "R"}
+            if not end_opts and tok == "--":
+                end_opts = True
+                continue
+            if not end_opts and tok.startswith("-") and tok != "-":
+                return {"ok": False, "reason": "unexpected_argument"}
+            if job_token is not None:
+                return {"ok": False, "reason": "invalid_publish_job"}
+            if _parse_bounded_int(tok, 1, MAX_PUBLISH_JOB) is None:
+                return {"ok": False, "reason": "invalid_publish_job"}
+            job_token = tok
+        if job_token is None:
             return {"ok": False, "reason": "invalid_publish_job"}
-        return {"ok": True, "verb": verb, "args": args, "kind": kind, "job": args[0]}
+        return {"ok": True, "verb": verb, "args": args, "kind": kind, "job": job_token}
 
     i = 0
+    end_opts = False
     while i < len(args):
         tok = args[i]
-        if tok == "--max" or tok.startswith("--max="):
-            raw = tok.split("=", 1)[1] if "=" in tok else (args[i + 1] if i + 1 < len(args) else "")
-            if not raw or len(raw) > 6:
-                return {"ok": False, "reason": "invalid_max_limit"}
-            try:
-                limit = int(raw, 10)
-            except ValueError:
-                return {"ok": False, "reason": "invalid_max_limit"}
-            if not 1 <= limit <= MAX_DEPLOY_LIST:
+        if not end_opts and tok in ("--help", "-h"):
+            return {"ok": True, "verb": verb, "args": args, "kind": "R"}
+        if not end_opts and tok == "--":
+            end_opts = True
+            i += 1
+            continue
+        if not end_opts and (tok == "--max" or tok.startswith("--max=")):
+            if "=" in tok:
+                raw = tok.split("=", 1)[1]
+            else:
+                if i + 1 >= len(args):
+                    return {"ok": False, "reason": "invalid_max_limit"}
+                raw = args[i + 1]
+            if _parse_bounded_int(raw, 1, MAX_DEPLOY_LIST) is None:
                 return {"ok": False, "reason": "invalid_max_limit"}
             i += 1 if "=" in tok else 2
             continue
@@ -133,7 +168,7 @@ def validate_deploy_command(command: str) -> dict[str, Any]:
 
 
 def resolve_publish_folder(present_entries: Iterable[str]) -> str | None:
-    """Return the first static folderhands/deploy publish selects: site, public, dist, or docs."""
+    """Return the first static folder hands/deploy publish selects: site, public, dist, or docs."""
     normalized = {
         entry.strip().rstrip("/")
         for entry in present_entries
@@ -151,7 +186,13 @@ def interpret_deploy_exit(exit_code: int, stdout_obj: Any = None) -> dict[str, A
         raise TypeError("exit_code must be an integer")
     body = stdout_obj if isinstance(stdout_obj, dict) else {}
     if exit_code == 0:
-        url = body.get("url") if isinstance(body.get("url"), str) else None
+        published = body.get("published")
+        if isinstance(published, dict) and isinstance(published.get("url"), str):
+            url: str | None = published["url"]
+        elif isinstance(body.get("url"), str):
+            url = body["url"]
+        else:
+            url = None
         return {"outcome": "ok", "retry_unchanged": False, "url": url, "rule": None, "reason": None}
     if exit_code == 2:
         msg = body.get("refused") if isinstance(body.get("refused"), str) else body.get("reason")
