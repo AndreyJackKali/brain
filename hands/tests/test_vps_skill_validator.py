@@ -1,4 +1,4 @@
-"""Tests for teeny_hands.vps_skillcheck validator."""
+"""Tests for teeny_hands.vps.skillcheck validator."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ LIB = Path(__file__).resolve().parents[1] / "lib"
 if str(LIB) not in sys.path:
     sys.path.insert(0, str(LIB))
 
-from teeny_hands.vps_skillcheck import (  # noqa: E402
+from teeny_hands.vps.skillcheck import (  # noqa: E402
     VPS_CHAINS,
     VPS_PROVIDERS,
     classify_vps_verb,

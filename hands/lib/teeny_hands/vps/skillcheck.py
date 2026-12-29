@@ -136,13 +136,21 @@ def _valid_positive_usd(raw: str) -> bool:
     if not isinstance(raw, str) or not raw.strip() or len(raw.strip()) > 20:
         return False
     text = raw.strip()
-    if not re.match(r"^[0-9]+(?:\.[0-9]{1,6})?$", text):
+    if text.startswith(("+", "-")):
         return False
     try:
         dec = Decimal(text)
     except InvalidOperation:
         return False
     return dec > 0 and dec.is_finite()
+
+
+def _opt_val(tok: str, args: list[str], i: int) -> tuple[str | None, int]:
+    if "=" in tok:
+        return tok.split("=", 1)[1], 1
+    if i + 1 >= len(args) or args[i + 1].startswith("-"):
+        return None, 1
+    return args[i + 1], 2
 
 
 def validate_vps_command(command: str, *, caller: str = "mind") -> dict[str, Any]:
@@ -196,26 +204,28 @@ def validate_vps_command(command: str, *, caller: str = "mind") -> dict[str, Any
         while i < len(args):
             tok = args[i]
             if tok == "--provider" or tok.startswith("--provider="):
-                val = tok.split("=", 1)[1] if "=" in tok else (args[i + 1] if i + 1 < len(args) else "")
-                if val not in VPS_PROVIDERS:
+                val, step = _opt_val(tok, args, i)
+                if val is None or val not in VPS_PROVIDERS:
                     return {"ok": False, "reason": "invalid_provider"}
-                i += 1 if "=" in tok else 2
+                i += step
                 continue
             if tok == "--max-usd" or tok.startswith("--max-usd="):
-                val = tok.split("=", 1)[1] if "=" in tok else (args[i + 1] if i + 1 < len(args) else "")
+                val, step = _opt_val(tok, args, i)
+                if val is None:
+                    return {"ok": False, "reason": "invalid_max_usd"}
                 try:
                     num = float(val)
                 except ValueError:
                     return {"ok": False, "reason": "invalid_max_usd"}
                 if not math.isfinite(num) or num <= 0:
                     return {"ok": False, "reason": "invalid_max_usd"}
-                i += 1 if "=" in tok else 2
+                i += step
                 continue
             if tok == "--region" or tok.startswith("--region="):
-                val = tok.split("=", 1)[1] if "=" in tok else (args[i + 1] if i + 1 < len(args) else "")
-                if not val.strip():
+                val, step = _opt_val(tok, args, i)
+                if val is None or not val.strip():
                     return {"ok": False, "reason": "invalid_region"}
-                i += 1 if "=" in tok else 2
+                i += step
                 continue
             return {"ok": False, "reason": "unexpected_argument"}
         return {"ok": True, "verb": verb, "args": args, "kind": kind}
@@ -227,15 +237,23 @@ def validate_vps_command(command: str, *, caller: str = "mind") -> dict[str, Any
         while i < len(args):
             tok = args[i]
             if tok == "--usd" or tok.startswith("--usd="):
-                usd_val = tok.split("=", 1)[1] if "=" in tok else (args[i + 1] if i + 1 < len(args) else "")
-                i += 1 if "=" in tok else 2
+                val, step = _opt_val(tok, args, i)
+                if val is None:
+                    return {"ok": False, "reason": "invalid_topup_usd"}
+                usd_val = val
+                i += step
                 continue
             if tok == "--reason" or tok.startswith("--reason="):
-                reason_val = tok.split("=", 1)[1] if "=" in tok else (args[i + 1] if i + 1 < len(args) else "")
-                i += 1 if "=" in tok else 2
+                val, step = _opt_val(tok, args, i)
+                if val is None:
+                    return {"ok": False, "reason": "missing_reason"}
+                reason_val = val
+                i += step
                 continue
             return {"ok": False, "reason": "unexpected_argument"}
-        if usd_val is None or not _ASCII_POS_INT_RE.match(usd_val):
+        if usd_val is None or not re.fullmatch(r"\+?[0-9]{1,12}", usd_val.strip()):
+            return {"ok": False, "reason": "invalid_topup_usd"}
+        if int(usd_val.strip()) <= 0:
             return {"ok": False, "reason": "invalid_topup_usd"}
         if reason_val is None or not reason_val.strip():
             return {"ok": False, "reason": "missing_reason"}
@@ -375,9 +393,11 @@ def validate_vps_command(command: str, *, caller: str = "mind") -> dict[str, Any
             key_name = next((k for k in flag_map if tok == k or tok.startswith(f"{k}=")), None)
             if key_name is None:
                 return {"ok": False, "reason": "unexpected_argument"}
-            val = tok.split("=", 1)[1] if "=" in tok else (args[i + 1] if i + 1 < len(args) and not args[i + 1].startswith("-") else "")
+            val, step = _opt_val(tok, args, i)
+            if val is None:
+                return {"ok": False, "reason": f"missing_{flag_map[key_name]}"}
             rec[flag_map[key_name]] = val
-            i += 1 if "=" in tok else 2
+            i += step
         for req_key in ("provider", "invoice", "usd", "pay_to", "due"):
             if req_key not in rec:
                 return {"ok": False, "reason": f"missing_{req_key}"}
@@ -397,7 +417,8 @@ def validate_vps_invoice_record(record: Any) -> dict[str, Any]:
     allowed = {"provider", "invoice", "usd", "chain", "pay_to", "due", "note"}
     if set(record) - allowed:
         errors.append("unknown_fields")
-    if record.get("provider") not in VPS_PROVIDERS:
+    prov = record.get("provider")
+    if not isinstance(prov, str) or prov not in VPS_PROVIDERS:
         errors.append("invalid_provider")
     inv = record.get("invoice")
     if not isinstance(inv, str) or not _INVOICE_ID_RE.fullmatch(inv):
@@ -411,7 +432,7 @@ def validate_vps_invoice_record(record: Any) -> dict[str, Any]:
     due = record.get("due")
     if not isinstance(due, str) or not _valid_iso_date(due):
         errors.append("invalid_due_date")
-    if "chain" in record and record["chain"] is not None:
+    if "chain" in record:
         chain = record["chain"]
         if not isinstance(chain, str) or chain not in VPS_CHAINS:
             errors.append("invalid_chain")
