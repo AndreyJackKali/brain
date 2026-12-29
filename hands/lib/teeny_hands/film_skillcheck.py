@@ -8,6 +8,8 @@ from typing import Any
 
 FILM_STEPS = ("narration", "score", "effects", "plates", "clips", "cut")
 FILM_STATUSES = frozenset({"claimed", *FILM_STEPS, "done", "failed"})
+MIN_FILM_BEATS = 3
+MAX_FILM_BEATS = 8
 
 VERB_KINDS: dict[str, str] = {
     "due": "R",
@@ -170,7 +172,11 @@ def validate_film_make_payload(payload: Any) -> dict[str, Any]:
         errors.append("invalid_film_object")
     else:
         beats = film.get("beats")
-        if not isinstance(beats, list) or not beats or not all(isinstance(b, dict) for b in beats):
+        if (
+            not isinstance(beats, list)
+            or not (MIN_FILM_BEATS <= len(beats) <= MAX_FILM_BEATS)
+            or not all(isinstance(b, dict) for b in beats)
+        ):
             errors.append("invalid_film_beats")
     story = payload.get("story")
     if story is not None and not isinstance(story, (dict, str)):

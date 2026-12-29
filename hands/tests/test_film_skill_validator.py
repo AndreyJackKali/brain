@@ -13,6 +13,8 @@ if str(LIB) not in sys.path:
 from teeny_hands.film_skillcheck import (  # noqa: E402
     FILM_STATUSES,
     FILM_STEPS,
+    MAX_FILM_BEATS,
+    MIN_FILM_BEATS,
     classify_film_verb,
     interpret_film_exit,
     validate_film_command,
@@ -62,8 +64,20 @@ class FilmSkillValidatorTests(unittest.TestCase):
         self.assertEqual(validate_film_command("hands/film due | cat")["reason"], "chained_command_forbidden")
 
     def test_make_payload_and_exit_interpreter(self) -> None:
-        good = validate_film_make_payload({"film": {"beats": [{"id": "b1"}]}, "story": {"id": 7}})
+        self.assertEqual((MIN_FILM_BEATS, MAX_FILM_BEATS), (3, 8))
+        three_beats = [{"id": "b1"}, {"id": "b2"}, {"id": "b3"}]
+        good = validate_film_make_payload({"film": {"beats": three_beats}, "story": {"id": 7}})
         self.assertTrue(good["ok"])
+
+        too_few = validate_film_make_payload({"film": {"beats": [{"id": "b1"}]}, "story": {"id": 7}})
+        self.assertFalse(too_few["ok"])
+        self.assertIn("invalid_film_beats", too_few["errors"])
+
+        too_many = validate_film_make_payload(
+            {"film": {"beats": [{"id": f"b{i}"} for i in range(9)]}, "story": {"id": 7}}
+        )
+        self.assertFalse(too_many["ok"])
+        self.assertIn("invalid_film_beats", too_many["errors"])
 
         bad = validate_film_make_payload({"film": {"beats": []}, "story": "   ", "extra": True})
         self.assertFalse(bad["ok"])
