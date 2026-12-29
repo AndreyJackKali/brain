@@ -1,0 +1,97 @@
+"""Tests for teeny_hands.vps_skillcheck validator."""
+
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+
+LIB = Path(__file__).resolve().parents[1] / "lib"
+if str(LIB) not in sys.path:
+    sys.path.insert(0, str(LIB))
+
+from teeny_hands.vps_skillcheck import (  # noqa: E402
+    VPS_PROVIDERS,
+    classify_vps_verb,
+    interpret_vps_exit,
+    validate_vps_command,
+    validate_vps_invoice_record,
+)
+
+
+class VpsSkillValidatorTests(unittest.TestCase):
+    def test_verb_classification_and_providers(self) -> None:
+        self.assertEqual(VPS_PROVIDERS, frozenset({"vultr", "eqvps"}))
+        for r_verb in ("plans", "account", "servers", "server", "invoices"):
+            self.assertEqual(classify_vps_verb(r_verb), "R")
+        for a_verb in ("order", "topup"):
+            self.assertEqual(classify_vps_verb(a_verb), "A")
+        self.assertEqual(classify_vps_verb("pay-due"), "J")
+        for o_verb in ("destroy", "release", "register", "invoice"):
+            self.assertEqual(classify_vps_verb(o_verb), "O")
+        with self.assertRaises(ValueError):
+            classify_vps_verb("reboot")
+
+    def test_validate_vps_command_enforces_mind_exec_fence_and_role_guards(self) -> None:
+        self.assertEqual(validate_vps_command("hands/vps plans")["reason"], "exec_denied_hand")
+        self.assertEqual(
+            validate_vps_command("hands/vps destroy srv-1 --note gone", caller="job")["reason"],
+            "operator_only_verb",
+        )
+        self.assertTrue(
+            validate_vps_command("hands/vps plans --provider vultr --max-usd 24 --region ewr", caller="job")["ok"]
+        )
+        self.assertTrue(validate_vps_command("hands/vps pay-due", caller="job")["ok"])
+        self.assertTrue(validate_vps_command("hands/vps topup --usd 25 --reason runway", caller="operator")["ok"])
+
+        self.assertEqual(
+            validate_vps_command("hands/vps plans --provider aws", caller="job")["reason"],
+            "invalid_provider",
+        )
+        self.assertEqual(
+            validate_vps_command("hands/vps plans --max-usd nan", caller="job")["reason"],
+            "invalid_max_usd",
+        )
+        self.assertEqual(
+            validate_vps_command("hands/vps topup --usd 12.5 --reason fractional", caller="operator")["reason"],
+            "invalid_topup_usd",
+        )
+        self.assertEqual(
+            validate_vps_command("DRY_RUN=0 hands/vps plans", caller="operator")["reason"],
+            "env_override_forbidden",
+        )
+
+    def test_invoice_validator_and_exit_interpreter(self) -> None:
+        valid = validate_vps_invoice_record(
+            {
+                "provider": "eqvps",
+                "invoice": "INV-2026-12",
+                "usd": "24.00",
+                "chain": "solana",
+                "pay_to": "VendorSolAddress11111111111111111111111111",
+                "due": "2026-12-31",
+            }
+        )
+        self.assertTrue(valid["ok"])
+
+        bad = validate_vps_invoice_record(
+            {
+                "provider": "hetzner",
+                "invoice": " ",
+                "usd": "-5",
+                "pay_to": "",
+                "due": "2026-02-30",
+            }
+        )
+        self.assertFalse(bad["ok"])
+        self.assertIn("invalid_provider", bad["errors"])
+        self.assertIn("invalid_usd", bad["errors"])
+        self.assertIn("invalid_due_date", bad["errors"])
+
+        refused = interpret_vps_exit(2, {"rule": "orders_off", "reason": "VPS_ORDERS is off"})
+        self.assertEqual(refused["outcome"], "refused")
+        self.assertEqual(refused["rule"], "orders_off")
+
+
+if __name__ == "__main__":
+    unittest.main()
