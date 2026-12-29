@@ -17,22 +17,35 @@ VERB_KINDS: dict[str, str] = {
     "unpublish": "O",
 }
 
-_ASCII_INT_RE = re.compile(r"^[+-]?[0-9]+$")
 _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _SECRET_FLAG_RE = re.compile(r"^--(?:api[-_]?key|secret|token|password|private[-_]?key)(?:=|$)", re.IGNORECASE)
 
 
 def _parse_bounded_int(raw: str, low: int, high: int) -> int | None:
-    """Parse an ASCII base-10 integer within [low, high], matching CLI _bounded()."""
+    """Parse a base-10 integer within [low, high], matching CLI _bounded() int() semantics."""
     if not isinstance(raw, str):
         return None
     stripped = raw.strip()
-    if not stripped or len(stripped) > 25 or not _ASCII_INT_RE.match(stripped):
+    if not stripped or len(stripped) > 64:
         return None
-    value = int(stripped, 10)
+    try:
+        value = int(raw)
+    except ValueError:
+        return None
     if not low <= value <= high:
         return None
     return value
+
+
+def _is_help_option(token: str) -> bool:
+    """Match -h and unambiguous argparse prefixes of --help (--h, --he, --hel, --help)."""
+    return token == "-h" or (token.startswith("--h") and "--help".startswith(token))
+
+
+def _is_max_option(token: str) -> bool:
+    """Match --max and unambiguous argparse prefixes (--m, --ma, --max), with or without =value."""
+    opt = token.split("=", 1)[0] if "=" in token else token
+    return opt.startswith("--m") and "--max".startswith(opt)
 
 
 def _scan_single_shell_command(command: str) -> str | None:
@@ -114,7 +127,7 @@ def validate_deploy_command(command: str) -> dict[str, Any]:
     for arg in tokens[1:]:
         if _SECRET_FLAG_RE.match(arg):
             return {"ok": False, "reason": "secret_argument_forbidden"}
-    if verb in ("--help", "-h"):
+    if _is_help_option(verb):
         return {"ok": True, "verb": verb, "args": args, "kind": "R"}
     if verb not in VERB_KINDS:
         return {"ok": False, "reason": "unknown_verb"}
@@ -123,56 +136,76 @@ def validate_deploy_command(command: str) -> dict[str, Any]:
         return {"ok": False, "reason": "operator_only_verb", "verb": verb}
 
     if verb == "publish":
-        job_token: str | None = None
+        positionals: list[str] = []
+        deferred_err: str | None = None
         end_opts = False
         for tok in args:
-            if not end_opts and tok in ("--help", "-h"):
+            if not end_opts and _is_help_option(tok):
                 return {"ok": True, "verb": verb, "args": args, "kind": "R"}
             if not end_opts and tok == "--":
                 end_opts = True
                 continue
             if not end_opts and tok.startswith("-") and tok != "-":
-                return {"ok": False, "reason": "unexpected_argument"}
-            if job_token is not None:
-                return {"ok": False, "reason": "invalid_publish_job"}
-            if _parse_bounded_int(tok, 1, MAX_PUBLISH_JOB) is None:
-                return {"ok": False, "reason": "invalid_publish_job"}
-            job_token = tok
-        if job_token is None:
+                if deferred_err is None:
+                    deferred_err = "unexpected_argument"
+                continue
+            if not positionals:
+                if _parse_bounded_int(tok, 1, MAX_PUBLISH_JOB) is None:
+                    return {"ok": False, "reason": "invalid_publish_job"}
+                positionals.append(tok)
+            else:
+                positionals.append(tok)
+                if deferred_err is None:
+                    deferred_err = "invalid_publish_job"
+        if not positionals:
             return {"ok": False, "reason": "invalid_publish_job"}
-        return {"ok": True, "verb": verb, "args": args, "kind": kind, "job": job_token}
+        if deferred_err is not None:
+            return {"ok": False, "reason": deferred_err}
+        return {"ok": True, "verb": verb, "args": args, "kind": kind, "job": positionals[0]}
 
     i = 0
     end_opts = False
+    deferred_err = None
     while i < len(args):
         tok = args[i]
-        if not end_opts and tok in ("--help", "-h"):
+        if not end_opts and _is_help_option(tok):
             return {"ok": True, "verb": verb, "args": args, "kind": "R"}
         if not end_opts and tok == "--":
             end_opts = True
+            if deferred_err is None:
+                deferred_err = "unexpected_argument"
             i += 1
             continue
-        if not end_opts and (tok == "--max" or tok.startswith("--max=")):
+        if not end_opts and _is_max_option(tok):
             if "=" in tok:
                 raw = tok.split("=", 1)[1]
+                step = 1
             else:
                 if i + 1 >= len(args):
                     return {"ok": False, "reason": "invalid_max_limit"}
                 raw = args[i + 1]
+                step = 2
             if _parse_bounded_int(raw, 1, MAX_DEPLOY_LIST) is None:
                 return {"ok": False, "reason": "invalid_max_limit"}
-            i += 1 if "=" in tok else 2
+            i += step
             continue
-        return {"ok": False, "reason": "unexpected_argument"}
+        if deferred_err is None:
+            deferred_err = "unexpected_argument"
+        i += 1
+    if deferred_err is not None:
+        return {"ok": False, "reason": deferred_err}
     return {"ok": True, "verb": verb, "args": args, "kind": kind}
 
 
 def resolve_publish_folder(present_entries: Iterable[str]) -> str | None:
-    """Return the first static folder hands/deploy publish selects: site, public, dist, or docs."""
+    """Return the first static folder hands/deploy publish selects: site, public, dist, or docs.
+
+    Callers should pass real non-symlink directory names; exact names are matched without stripping whitespace.
+    """
     normalized = {
-        entry.strip().rstrip("/")
+        entry.rstrip("/")
         for entry in present_entries
-        if isinstance(entry, str) and entry.strip()
+        if isinstance(entry, str) and entry.rstrip("/")
     }
     for candidate in SITE_FOLDERS:
         if candidate in normalized:
