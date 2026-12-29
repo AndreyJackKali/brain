@@ -11,6 +11,7 @@ if str(LIB) not in sys.path:
     sys.path.insert(0, str(LIB))
 
 from teeny_hands.vps_skillcheck import (  # noqa: E402
+    VPS_CHAINS,
     VPS_PROVIDERS,
     classify_vps_verb,
     interpret_vps_exit,
@@ -43,6 +44,38 @@ class VpsSkillValidatorTests(unittest.TestCase):
         )
         self.assertTrue(validate_vps_command("hands/vps pay-due", caller="job")["ok"])
         self.assertTrue(validate_vps_command("hands/vps topup --usd 25 --reason runway", caller="operator")["ok"])
+        self.assertTrue(validate_vps_command("hands/vps server --provider vultr srv-42", caller="job")["ok"])
+        self.assertTrue(
+            validate_vps_command("hands/vps order --plan vc2-1c-1gb --reason worker", caller="operator")["ok"]
+        )
+        self.assertTrue(validate_vps_command("hands/vps destroy srv-42 --note retired", caller="operator")["ok"])
+        self.assertTrue(validate_vps_command("hands/vps release 12 --note done", caller="operator")["ok"])
+        self.assertTrue(
+            validate_vps_command(
+                "hands/vps register --first Teeny --last Bot --email teeny@example.com", caller="operator"
+            )["ok"]
+        )
+        self.assertTrue(
+            validate_vps_command(
+                "hands/vps invoice add --provider eqvps --invoice INV_12 --usd 24.00 --chain base --pay-to 0xabc --due 2026-12-31",
+                caller="operator",
+            )["ok"]
+        )
+
+        self.assertEqual(validate_vps_command("hands/vps server", caller="job")["reason"], "missing_server_id")
+        self.assertEqual(validate_vps_command("hands/vps order --plan p1", caller="operator")["reason"], "missing_reason")
+        self.assertEqual(
+            validate_vps_command("hands/vps release not-int --note done", caller="operator")["reason"],
+            "invalid_release_id",
+        )
+        self.assertEqual(
+            validate_vps_command("hands/vps register --first A --last B", caller="operator")["reason"],
+            "missing_email",
+        )
+        self.assertEqual(
+            validate_vps_command("hands/vps invoice", caller="operator")["reason"],
+            "missing_invoice_subcommand",
+        )
 
         self.assertEqual(
             validate_vps_command("hands/vps plans --provider aws", caller="job")["reason"],
@@ -74,17 +107,21 @@ class VpsSkillValidatorTests(unittest.TestCase):
         )
         self.assertTrue(valid["ok"])
 
+        self.assertEqual(VPS_CHAINS, frozenset({"solana", "base", "arbitrum", "ethereum", "optimism"}))
         bad = validate_vps_invoice_record(
             {
                 "provider": "hetzner",
-                "invoice": " ",
+                "invoice": "bad/invoice id",
                 "usd": "-5",
+                "chain": "bitcoin",
                 "pay_to": "",
                 "due": "2026-02-30",
             }
         )
         self.assertFalse(bad["ok"])
         self.assertIn("invalid_provider", bad["errors"])
+        self.assertIn("invalid_invoice_id", bad["errors"])
+        self.assertIn("invalid_chain", bad["errors"])
         self.assertIn("invalid_usd", bad["errors"])
         self.assertIn("invalid_due_date", bad["errors"])
 

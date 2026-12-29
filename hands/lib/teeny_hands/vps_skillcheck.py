@@ -10,6 +10,8 @@ import shlex
 from typing import Any
 
 VPS_PROVIDERS = frozenset({"vultr", "eqvps"})
+VPS_CHAINS = frozenset({"solana", "base", "arbitrum", "ethereum", "optimism"})
+_INVOICE_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
 VERB_KINDS: dict[str, str] = {
     "plans": "R",
@@ -239,7 +241,152 @@ def validate_vps_command(command: str, *, caller: str = "mind") -> dict[str, Any
             return {"ok": False, "reason": "missing_reason"}
         return {"ok": True, "verb": verb, "args": args, "kind": kind}
 
-    return {"ok": True, "verb": verb, "args": args, "kind": kind}
+    if verb == "server":
+        server_id: str | None = None
+        i = 0
+        while i < len(args):
+            tok = args[i]
+            if tok == "--provider" or tok.startswith("--provider="):
+                val = tok.split("=", 1)[1] if "=" in tok else (args[i + 1] if i + 1 < len(args) else "")
+                if val not in VPS_PROVIDERS:
+                    return {"ok": False, "reason": "invalid_provider"}
+                i += 1 if "=" in tok else 2
+                continue
+            if not tok.startswith("-") and server_id is None:
+                if not tok.strip():
+                    return {"ok": False, "reason": "invalid_server_id"}
+                server_id = tok
+                i += 1
+                continue
+            return {"ok": False, "reason": "unexpected_argument"}
+        if server_id is None:
+            return {"ok": False, "reason": "missing_server_id"}
+        return {"ok": True, "verb": verb, "args": args, "kind": kind}
+
+    if verb == "order":
+        plan_val: str | None = None
+        reason_val = None
+        i = 0
+        while i < len(args):
+            tok = args[i]
+            if tok == "--provider" or tok.startswith("--provider="):
+                val = tok.split("=", 1)[1] if "=" in tok else (args[i + 1] if i + 1 < len(args) else "")
+                if val not in VPS_PROVIDERS:
+                    return {"ok": False, "reason": "invalid_provider"}
+                i += 1 if "=" in tok else 2
+                continue
+            if tok == "--plan" or tok.startswith("--plan="):
+                val = tok.split("=", 1)[1] if "=" in tok else (args[i + 1] if i + 1 < len(args) and not args[i + 1].startswith("-") else "")
+                if not val.strip():
+                    return {"ok": False, "reason": "missing_plan"}
+                plan_val = val
+                i += 1 if "=" in tok else 2
+                continue
+            if tok == "--reason" or tok.startswith("--reason="):
+                val = tok.split("=", 1)[1] if "=" in tok else (args[i + 1] if i + 1 < len(args) and not args[i + 1].startswith("-") else "")
+                if not val.strip():
+                    return {"ok": False, "reason": "missing_reason"}
+                reason_val = val
+                i += 1 if "=" in tok else 2
+                continue
+            if tok in ("--region", "--os") or tok.startswith("--region=") or tok.startswith("--os="):
+                val = tok.split("=", 1)[1] if "=" in tok else (args[i + 1] if i + 1 < len(args) and not args[i + 1].startswith("-") else "")
+                if not val.strip():
+                    return {"ok": False, "reason": "invalid_option_value"}
+                i += 1 if "=" in tok else 2
+                continue
+            return {"ok": False, "reason": "unexpected_argument"}
+        if plan_val is None:
+            return {"ok": False, "reason": "missing_plan"}
+        if reason_val is None:
+            return {"ok": False, "reason": "missing_reason"}
+        return {"ok": True, "verb": verb, "args": args, "kind": kind}
+
+    if verb in ("destroy", "release"):
+        target_id: str | None = None
+        note_val: str | None = None
+        i = 0
+        while i < len(args):
+            tok = args[i]
+            if verb == "destroy" and (tok == "--provider" or tok.startswith("--provider=")):
+                val = tok.split("=", 1)[1] if "=" in tok else (args[i + 1] if i + 1 < len(args) else "")
+                if val not in VPS_PROVIDERS:
+                    return {"ok": False, "reason": "invalid_provider"}
+                i += 1 if "=" in tok else 2
+                continue
+            if tok == "--note" or tok.startswith("--note="):
+                val = tok.split("=", 1)[1] if "=" in tok else (args[i + 1] if i + 1 < len(args) and not args[i + 1].startswith("-") else "")
+                if not val.strip():
+                    return {"ok": False, "reason": "missing_note"}
+                note_val = val
+                i += 1 if "=" in tok else 2
+                continue
+            if not tok.startswith("-") and target_id is None:
+                target_id = tok
+                i += 1
+                continue
+            return {"ok": False, "reason": "unexpected_argument"}
+        if target_id is None or not target_id.strip():
+            return {"ok": False, "reason": "missing_server_id"}
+        if verb == "release" and not _ASCII_POS_INT_RE.match(target_id):
+            return {"ok": False, "reason": "invalid_release_id"}
+        if note_val is None:
+            return {"ok": False, "reason": "missing_note"}
+        return {"ok": True, "verb": verb, "args": args, "kind": kind}
+
+    if verb == "register":
+        fields: dict[str, str] = {}
+        i = 0
+        while i < len(args):
+            tok = args[i]
+            matched = False
+            for flag in ("--first", "--last", "--email"):
+                if tok == flag or tok.startswith(f"{flag}="):
+                    val = tok.split("=", 1)[1] if "=" in tok else (args[i + 1] if i + 1 < len(args) and not args[i + 1].startswith("-") else "")
+                    if not val.strip():
+                        return {"ok": False, "reason": f"missing_{flag[2:]}"}
+                    fields[flag[2:]] = val
+                    i += 1 if "=" in tok else 2
+                    matched = True
+                    break
+            if not matched:
+                return {"ok": False, "reason": "unexpected_argument"}
+        for req in ("first", "last", "email"):
+            if req not in fields:
+                return {"ok": False, "reason": f"missing_{req}"}
+        return {"ok": True, "verb": verb, "args": args, "kind": kind}
+
+    if verb == "invoice":
+        if not args or args[0] != "add":
+            return {"ok": False, "reason": "missing_invoice_subcommand"}
+        rec: dict[str, Any] = {"chain": "solana"}
+        i = 1
+        flag_map = {
+            "--provider": "provider",
+            "--invoice": "invoice",
+            "--usd": "usd",
+            "--chain": "chain",
+            "--pay-to": "pay_to",
+            "--due": "due",
+            "--note": "note",
+        }
+        while i < len(args):
+            tok = args[i]
+            key_name = next((k for k in flag_map if tok == k or tok.startswith(f"{k}=")), None)
+            if key_name is None:
+                return {"ok": False, "reason": "unexpected_argument"}
+            val = tok.split("=", 1)[1] if "=" in tok else (args[i + 1] if i + 1 < len(args) and not args[i + 1].startswith("-") else "")
+            rec[flag_map[key_name]] = val
+            i += 1 if "=" in tok else 2
+        for req_key in ("provider", "invoice", "usd", "pay_to", "due"):
+            if req_key not in rec:
+                return {"ok": False, "reason": f"missing_{req_key}"}
+        check = validate_vps_invoice_record(rec)
+        if not check["ok"]:
+            return {"ok": False, "reason": check["errors"][0], "errors": check["errors"]}
+        return {"ok": True, "verb": verb, "args": args, "kind": kind}
+
+    return {"ok": False, "reason": "unknown_verb"}
 
 
 def validate_vps_invoice_record(record: Any) -> dict[str, Any]:
@@ -253,7 +400,7 @@ def validate_vps_invoice_record(record: Any) -> dict[str, Any]:
     if record.get("provider") not in VPS_PROVIDERS:
         errors.append("invalid_provider")
     inv = record.get("invoice")
-    if not isinstance(inv, str) or not inv.strip():
+    if not isinstance(inv, str) or not _INVOICE_ID_RE.fullmatch(inv):
         errors.append("invalid_invoice_id")
     usd = record.get("usd")
     if not isinstance(usd, str) or not _valid_positive_usd(usd):
@@ -266,7 +413,7 @@ def validate_vps_invoice_record(record: Any) -> dict[str, Any]:
         errors.append("invalid_due_date")
     if "chain" in record and record["chain"] is not None:
         chain = record["chain"]
-        if not isinstance(chain, str) or not chain.strip():
+        if not isinstance(chain, str) or chain not in VPS_CHAINS:
             errors.append("invalid_chain")
     return {"ok": not errors, "errors": errors}
 
