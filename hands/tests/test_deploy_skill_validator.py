@@ -1,4 +1,4 @@
-"""Tests for brain.skills.hands.deploy validator."""
+"""Tests for teeny_hands.deploy_skillcheck validator."""
 
 from __future__ import annotations
 
@@ -6,11 +6,11 @@ import sys
 import unittest
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[2]
-if str(REPO) not in sys.path:
-    sys.path.insert(0, str(REPO))
+LIB = Path(__file__).resolve().parents[1] / "lib"
+if str(LIB) not in sys.path:
+    sys.path.insert(0, str(LIB))
 
-from brain.skills.hands.deploy import (  # noqa: E402
+from teeny_hands.deploy_skillcheck import (  # noqa: E402
     DEFAULT_DEPLOY_ROOT,
     MAX_DEPLOY_LIST,
     SITE_FOLDERS,
