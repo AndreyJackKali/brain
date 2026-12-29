@@ -258,6 +258,9 @@ def validate_video_command(command: str) -> dict[str, Any]:
     return {"ok": False, "reason": "unknown_verb"}
 
 
+MAX_PROMPT_CHARS = 1500
+
+
 def validate_clip_payload(payload: Any) -> dict[str, Any]:
     """Validate stdin JSON payload for `hands/video clip make` / `generate`."""
     if not isinstance(payload, dict):
@@ -268,11 +271,11 @@ def validate_clip_payload(payload: Any) -> dict[str, Any]:
     if extra:
         errors.append("unexpected_fields")
     prompt = payload.get("prompt")
-    if not isinstance(prompt, str) or not prompt.strip():
+    if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > MAX_PROMPT_CHARS:
         errors.append("invalid_prompt")
     if "image_prompt" in payload and payload["image_prompt"] is not None:
         ip = payload["image_prompt"]
-        if not isinstance(ip, str) or not ip.strip():
+        if not isinstance(ip, str) or not ip.strip() or len(ip) > MAX_PROMPT_CHARS:
             errors.append("invalid_image_prompt")
     return {"ok": not errors, "errors": errors}
 
@@ -322,16 +325,13 @@ def validate_skit_payload(payload: Any) -> dict[str, Any]:
 
 
 def validate_remake_drop_payload(payload: Any) -> dict[str, Any]:
-    """Validate stdin JSON payload for `hands/video remake drop`: `{remake_id}` and nothing else."""
+    """Validate stdin JSON payload for `hands/video remake drop`: `{remake_id}` (positive int) and nothing else."""
     if not isinstance(payload, dict):
         return {"ok": False, "errors": ["payload_not_object"]}
     if set(payload) != {"remake_id"}:
         return {"ok": False, "errors": ["must_contain_only_remake_id"]}
     rid = payload["remake_id"]
-    if isinstance(rid, bool) or (
-        not (isinstance(rid, int) and rid > 0)
-        and not (isinstance(rid, str) and rid.strip())
-    ):
+    if isinstance(rid, bool) or not isinstance(rid, int) or rid < 1:
         return {"ok": False, "errors": ["invalid_remake_id"]}
     return {"ok": True, "errors": []}
 

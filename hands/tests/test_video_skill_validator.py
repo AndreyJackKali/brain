@@ -11,6 +11,7 @@ if str(LIB) not in sys.path:
     sys.path.insert(0, str(LIB))
 
 from teeny_hands.video_skillcheck import (  # noqa: E402
+    MAX_PROMPT_CHARS,
     MAX_SHOT_PROMPT_CHARS,
     MAX_SKIT_SHOTS,
     MAX_VIDEO_LIST,
@@ -78,8 +79,14 @@ class VideoSkillValidatorTests(unittest.TestCase):
         self.assertEqual(validate_video_command("hands/video list --api-key=abc")["reason"], "secret_argument_forbidden")
 
     def test_payload_validators_and_exit_interpreter(self):
+        self.assertEqual(MAX_PROMPT_CHARS, 1500)
         self.assertTrue(validate_clip_payload({"prompt": "Teeny waves", "image_prompt": "Teeny standing"})["ok"])
         self.assertIn("unexpected_fields", validate_clip_payload({"prompt": "ok", "extra": 1})["errors"])
+        self.assertIn("invalid_prompt", validate_clip_payload({"prompt": "p" * 1501})["errors"])
+        self.assertIn(
+            "invalid_image_prompt",
+            validate_clip_payload({"prompt": "ok", "image_prompt": "i" * 1501})["errors"],
+        )
 
         good_skit = {
             "shots": [{"prompt": "Teeny types at a desk", "seconds": 5}],
@@ -98,8 +105,10 @@ class VideoSkillValidatorTests(unittest.TestCase):
             validate_skit_payload({**good_skit, "shots": []})["errors"],
         )
 
-        self.assertTrue(validate_remake_drop_payload({"remake_id": "rmk-7"})["ok"])
-        self.assertFalse(validate_remake_drop_payload({"remake_id": "rmk-7", "force": True})["ok"])
+        self.assertTrue(validate_remake_drop_payload({"remake_id": 7})["ok"])
+        self.assertFalse(validate_remake_drop_payload({"remake_id": "rmk-7"})["ok"])
+        self.assertFalse(validate_remake_drop_payload({"remake_id": 0})["ok"])
+        self.assertFalse(validate_remake_drop_payload({"remake_id": 7, "force": True})["ok"])
 
         refused = interpret_video_exit(2, {"rule": "cap", "reason": "daily skit cap spent"})
         self.assertEqual(refused["status"], "refused")
