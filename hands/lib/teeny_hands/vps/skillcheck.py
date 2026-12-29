@@ -12,6 +12,7 @@ from typing import Any
 VPS_PROVIDERS = frozenset({"vultr", "eqvps"})
 VPS_CHAINS = frozenset({"solana", "base", "arbitrum", "ethereum", "optimism"})
 _INVOICE_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+_NEG_NUM_ARG_RE = re.compile(r"^-(?:\d+|\d*\.\d+)(?:[eE][+-]?\d+)?$")
 
 VERB_KINDS: dict[str, str] = {
     "plans": "R",
@@ -33,8 +34,8 @@ _SECRET_FLAG_RE = re.compile(
     r"^--(?:api[-_]?key|secret|token|password|private[-_]?key)(?:=|$)",
     re.IGNORECASE,
 )
-_ASCII_POS_INT_RE = re.compile(r"^[1-9][0-9]{0,11}$")
 _ISO_DATE_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+_MICRO = 1_000_000
 
 
 def _strip_shell_continuations(command: str) -> str:
@@ -133,16 +134,48 @@ def _valid_iso_date(raw: str) -> bool:
 
 
 def _valid_positive_usd(raw: str) -> bool:
-    if not isinstance(raw, str) or not raw.strip() or len(raw.strip()) > 20:
+    """Match wallet.caps.dollars_to_micro() + bills.add() positive check."""
+    if not isinstance(raw, str):
         return False
     text = raw.strip()
-    if not re.match(r"^[0-9]+(?:\.[0-9]{1,6})?$", text):
+    if not text or len(text) > 64:
         return False
     try:
         dec = Decimal(text)
-    except InvalidOperation:
+    except (InvalidOperation, ValueError):
         return False
-    return dec > 0 and dec.is_finite()
+    if not dec.is_finite():
+        return False
+    micro = dec * _MICRO
+    if micro != micro.to_integral_value():
+        return False
+    return int(micro) > 0
+
+
+def _parse_positive_cli_int(raw: str) -> int | None:
+    """Match vps/cli.py `type=int` parsing, requiring a positive integer."""
+    if not isinstance(raw, str):
+        return None
+    stripped = raw.strip()
+    if not stripped or len(stripped) > 64:
+        return None
+    try:
+        val = int(raw)
+    except ValueError:
+        return None
+    return val if val > 0 else None
+
+
+def _take_opt_value(args: list[str], index: int, token: str) -> tuple[str | None, int]:
+    """Extract an option's value from `--flag=value` or the following non-option token."""
+    if "=" in token:
+        return token.split("=", 1)[1], 1
+    if index + 1 >= len(args):
+        return None, 0
+    nxt = args[index + 1]
+    if nxt.startswith("--") or (nxt.startswith("-") and nxt != "-" and not _NEG_NUM_ARG_RE.match(nxt)):
+        return None, 0
+    return nxt, 2
 
 
 def validate_vps_command(command: str, *, caller: str = "mind") -> dict[str, Any]:
@@ -174,7 +207,7 @@ def validate_vps_command(command: str, *, caller: str = "mind") -> dict[str, Any
         return {"ok": False, "reason": "exec_denied_hand"}
     if len(tokens) < 2 or not tokens[1].strip():
         return {"ok": False, "reason": "missing_verb"}
-    verb = tokens[1].strip()
+    verb = tokens[1]
     args = tokens[2:]
     if verb in ("--help", "-h"):
         return {"ok": True, "verb": verb, "args": args, "kind": "R"}
@@ -196,26 +229,28 @@ def validate_vps_command(command: str, *, caller: str = "mind") -> dict[str, Any
         while i < len(args):
             tok = args[i]
             if tok == "--provider" or tok.startswith("--provider="):
-                val = tok.split("=", 1)[1] if "=" in tok else (args[i + 1] if i + 1 < len(args) else "")
-                if val not in VPS_PROVIDERS:
+                val, step = _take_opt_value(args, i, tok)
+                if val is None or val not in VPS_PROVIDERS:
                     return {"ok": False, "reason": "invalid_provider"}
-                i += 1 if "=" in tok else 2
+                i += step
                 continue
             if tok == "--max-usd" or tok.startswith("--max-usd="):
-                val = tok.split("=", 1)[1] if "=" in tok else (args[i + 1] if i + 1 < len(args) else "")
+                val, step = _take_opt_value(args, i, tok)
+                if val is None:
+                    return {"ok": False, "reason": "invalid_max_usd"}
                 try:
                     num = float(val)
                 except ValueError:
                     return {"ok": False, "reason": "invalid_max_usd"}
                 if not math.isfinite(num) or num <= 0:
                     return {"ok": False, "reason": "invalid_max_usd"}
-                i += 1 if "=" in tok else 2
+                i += step
                 continue
             if tok == "--region" or tok.startswith("--region="):
-                val = tok.split("=", 1)[1] if "=" in tok else (args[i + 1] if i + 1 < len(args) else "")
-                if not val.strip():
+                val, step = _take_opt_value(args, i, tok)
+                if val is None or not val.strip():
                     return {"ok": False, "reason": "invalid_region"}
-                i += 1 if "=" in tok else 2
+                i += step
                 continue
             return {"ok": False, "reason": "unexpected_argument"}
         return {"ok": True, "verb": verb, "args": args, "kind": kind}
@@ -227,15 +262,21 @@ def validate_vps_command(command: str, *, caller: str = "mind") -> dict[str, Any
         while i < len(args):
             tok = args[i]
             if tok == "--usd" or tok.startswith("--usd="):
-                usd_val = tok.split("=", 1)[1] if "=" in tok else (args[i + 1] if i + 1 < len(args) else "")
-                i += 1 if "=" in tok else 2
+                val, step = _take_opt_value(args, i, tok)
+                if val is None:
+                    return {"ok": False, "reason": "invalid_topup_usd"}
+                usd_val = val
+                i += step
                 continue
             if tok == "--reason" or tok.startswith("--reason="):
-                reason_val = tok.split("=", 1)[1] if "=" in tok else (args[i + 1] if i + 1 < len(args) else "")
-                i += 1 if "=" in tok else 2
+                val, step = _take_opt_value(args, i, tok)
+                if val is None or not val.strip():
+                    return {"ok": False, "reason": "missing_reason"}
+                reason_val = val
+                i += step
                 continue
             return {"ok": False, "reason": "unexpected_argument"}
-        if usd_val is None or not _ASCII_POS_INT_RE.match(usd_val):
+        if usd_val is None or _parse_positive_cli_int(usd_val) is None:
             return {"ok": False, "reason": "invalid_topup_usd"}
         if reason_val is None or not reason_val.strip():
             return {"ok": False, "reason": "missing_reason"}
@@ -247,10 +288,10 @@ def validate_vps_command(command: str, *, caller: str = "mind") -> dict[str, Any
         while i < len(args):
             tok = args[i]
             if tok == "--provider" or tok.startswith("--provider="):
-                val = tok.split("=", 1)[1] if "=" in tok else (args[i + 1] if i + 1 < len(args) else "")
-                if val not in VPS_PROVIDERS:
+                val, step = _take_opt_value(args, i, tok)
+                if val is None or val not in VPS_PROVIDERS:
                     return {"ok": False, "reason": "invalid_provider"}
-                i += 1 if "=" in tok else 2
+                i += step
                 continue
             if not tok.startswith("-") and server_id is None:
                 if not tok.strip():
@@ -270,30 +311,30 @@ def validate_vps_command(command: str, *, caller: str = "mind") -> dict[str, Any
         while i < len(args):
             tok = args[i]
             if tok == "--provider" or tok.startswith("--provider="):
-                val = tok.split("=", 1)[1] if "=" in tok else (args[i + 1] if i + 1 < len(args) else "")
-                if val not in VPS_PROVIDERS:
+                val, step = _take_opt_value(args, i, tok)
+                if val is None or val not in VPS_PROVIDERS:
                     return {"ok": False, "reason": "invalid_provider"}
-                i += 1 if "=" in tok else 2
+                i += step
                 continue
             if tok == "--plan" or tok.startswith("--plan="):
-                val = tok.split("=", 1)[1] if "=" in tok else (args[i + 1] if i + 1 < len(args) and not args[i + 1].startswith("-") else "")
-                if not val.strip():
+                val, step = _take_opt_value(args, i, tok)
+                if val is None or not val.strip():
                     return {"ok": False, "reason": "missing_plan"}
                 plan_val = val
-                i += 1 if "=" in tok else 2
+                i += step
                 continue
             if tok == "--reason" or tok.startswith("--reason="):
-                val = tok.split("=", 1)[1] if "=" in tok else (args[i + 1] if i + 1 < len(args) and not args[i + 1].startswith("-") else "")
-                if not val.strip():
+                val, step = _take_opt_value(args, i, tok)
+                if val is None or not val.strip():
                     return {"ok": False, "reason": "missing_reason"}
                 reason_val = val
-                i += 1 if "=" in tok else 2
+                i += step
                 continue
             if tok in ("--region", "--os") or tok.startswith("--region=") or tok.startswith("--os="):
-                val = tok.split("=", 1)[1] if "=" in tok else (args[i + 1] if i + 1 < len(args) and not args[i + 1].startswith("-") else "")
-                if not val.strip():
+                val, step = _take_opt_value(args, i, tok)
+                if val is None or not val.strip():
                     return {"ok": False, "reason": "invalid_option_value"}
-                i += 1 if "=" in tok else 2
+                i += step
                 continue
             return {"ok": False, "reason": "unexpected_argument"}
         if plan_val is None:
@@ -309,17 +350,17 @@ def validate_vps_command(command: str, *, caller: str = "mind") -> dict[str, Any
         while i < len(args):
             tok = args[i]
             if verb == "destroy" and (tok == "--provider" or tok.startswith("--provider=")):
-                val = tok.split("=", 1)[1] if "=" in tok else (args[i + 1] if i + 1 < len(args) else "")
-                if val not in VPS_PROVIDERS:
+                val, step = _take_opt_value(args, i, tok)
+                if val is None or val not in VPS_PROVIDERS:
                     return {"ok": False, "reason": "invalid_provider"}
-                i += 1 if "=" in tok else 2
+                i += step
                 continue
             if tok == "--note" or tok.startswith("--note="):
-                val = tok.split("=", 1)[1] if "=" in tok else (args[i + 1] if i + 1 < len(args) and not args[i + 1].startswith("-") else "")
-                if not val.strip():
+                val, step = _take_opt_value(args, i, tok)
+                if val is None or not val.strip():
                     return {"ok": False, "reason": "missing_note"}
                 note_val = val
-                i += 1 if "=" in tok else 2
+                i += step
                 continue
             if not tok.startswith("-") and target_id is None:
                 target_id = tok
@@ -328,7 +369,7 @@ def validate_vps_command(command: str, *, caller: str = "mind") -> dict[str, Any
             return {"ok": False, "reason": "unexpected_argument"}
         if target_id is None or not target_id.strip():
             return {"ok": False, "reason": "missing_server_id"}
-        if verb == "release" and not _ASCII_POS_INT_RE.match(target_id):
+        if verb == "release" and _parse_positive_cli_int(target_id) is None:
             return {"ok": False, "reason": "invalid_release_id"}
         if note_val is None:
             return {"ok": False, "reason": "missing_note"}
@@ -342,11 +383,11 @@ def validate_vps_command(command: str, *, caller: str = "mind") -> dict[str, Any
             matched = False
             for flag in ("--first", "--last", "--email"):
                 if tok == flag or tok.startswith(f"{flag}="):
-                    val = tok.split("=", 1)[1] if "=" in tok else (args[i + 1] if i + 1 < len(args) and not args[i + 1].startswith("-") else "")
-                    if not val.strip():
+                    val, step = _take_opt_value(args, i, tok)
+                    if val is None or not val.strip():
                         return {"ok": False, "reason": f"missing_{flag[2:]}"}
                     fields[flag[2:]] = val
-                    i += 1 if "=" in tok else 2
+                    i += step
                     matched = True
                     break
             if not matched:
@@ -375,9 +416,11 @@ def validate_vps_command(command: str, *, caller: str = "mind") -> dict[str, Any
             key_name = next((k for k in flag_map if tok == k or tok.startswith(f"{k}=")), None)
             if key_name is None:
                 return {"ok": False, "reason": "unexpected_argument"}
-            val = tok.split("=", 1)[1] if "=" in tok else (args[i + 1] if i + 1 < len(args) and not args[i + 1].startswith("-") else "")
+            val, step = _take_opt_value(args, i, tok)
+            if val is None:
+                return {"ok": False, "reason": "invalid_option_value"}
             rec[flag_map[key_name]] = val
-            i += 1 if "=" in tok else 2
+            i += step
         for req_key in ("provider", "invoice", "usd", "pay_to", "due"):
             if req_key not in rec:
                 return {"ok": False, "reason": f"missing_{req_key}"}
@@ -397,7 +440,8 @@ def validate_vps_invoice_record(record: Any) -> dict[str, Any]:
     allowed = {"provider", "invoice", "usd", "chain", "pay_to", "due", "note"}
     if set(record) - allowed:
         errors.append("unknown_fields")
-    if record.get("provider") not in VPS_PROVIDERS:
+    provider = record.get("provider")
+    if not isinstance(provider, str) or provider not in VPS_PROVIDERS:
         errors.append("invalid_provider")
     inv = record.get("invoice")
     if not isinstance(inv, str) or not _INVOICE_ID_RE.fullmatch(inv):
@@ -411,10 +455,12 @@ def validate_vps_invoice_record(record: Any) -> dict[str, Any]:
     due = record.get("due")
     if not isinstance(due, str) or not _valid_iso_date(due):
         errors.append("invalid_due_date")
-    if "chain" in record and record["chain"] is not None:
+    if "chain" in record:
         chain = record["chain"]
         if not isinstance(chain, str) or chain not in VPS_CHAINS:
             errors.append("invalid_chain")
+    if "note" in record and record["note"] is not None and not isinstance(record["note"], str):
+        errors.append("invalid_note")
     return {"ok": not errors, "errors": errors}
 
 
